@@ -1,0 +1,450 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire, registerHooks } from "node:module";
+import { join, parse } from "node:path";
+import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters as plain } from "node:util";
+
+// Exercise the same terminal width rules and modules as the installed Pi.
+const pkg = process.env.UD_PI_HOME;
+if (!pkg) throw Error("Set UD_PI_HOME to the installed Pi package directory");
+const fromPi = createRequire(join(pkg, "package.json"));
+registerHooks({
+  resolve(name, ctx, next) {
+    if (name === "@earendil-works/pi-coding-agent")
+      return { shortCircuit: true, url: pathToFileURL(join(pkg, "dist/index.js")).href };
+    if (name === "@earendil-works/pi-tui")
+      return { shortCircuit: true, url: pathToFileURL(fromPi.resolve(name)).href };
+    return next(name, ctx);
+  },
+});
+const { Container, Text, Spacer, visibleWidth } = await import("@earendil-works/pi-tui");
+const { welcome, clean, split, hideSkillWarnings, elapsedTime, workingFrames } = await import("./layout.ts");
+const { registerTools } = await import("./tools.ts");
+const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, web: true, ud: true };
+
+test("colored title, five cells and plain terminal fallback", () => {
+  const old = process.env.NO_COLOR;
+  try {
+    delete process.env.NO_COLOR;
+    for (const resumed of [false, true]) {
+      const title = welcome(info, 100, 30, resumed)[0];
+      assert.match(plain(title), /超维方程  \/  UltraDimension/);
+      const letters = [...title.matchAll(/\x1b\[38;2;([\d;]+)m([A-Za-z])\x1b\[39m/g)];
+      assert.equal(letters.map(m => m[2]).join(""), "UltraDimension");
+      assert.equal(new Set(letters.map(m => m[1])).size, 14);
+    }
+    const frames = workingFrames();
+    for (const s of frames) assert.equal(visibleWidth(s), 5);
+    process.env.NO_COLOR = "1";
+    assert.equal(welcome(info, 100, 30, true)[0], "超维方程  /  UltraDimension   ·   中文模型");
+    assert.deepEqual(workingFrames(), frames.map(plain));
+    assert.deepEqual(workingFrames().map(s => s.indexOf("▰")), [0,1,2,3,4,3,2,1]);
+  } finally {
+    if (old === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = old;
+  }
+});
+
+test("tab title follows session names and keeps the UD brand", async () => {
+  const {default: ui} = await import("./index.ts");
+  const handlers = {};
+  ui({on:(name,fn)=>{handlers[name]=fn;},registerToolRenderer() {}});
+  for (const name of ["", "报告"]) {
+    let title;
+    handlers.session_info_changed({}, {mode:"tui",sessionManager:{getSessionName:()=>name},
+      ui:{setTitle:value=>{title=value;}}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(title, name ? name + " · UD" : "超维方程 · UltraDimension");
+  }
+});
+
+const {sessionTitles, titleFrom} = await import("./title.ts");
+const tickTitle = () => new Promise(resolve => setImmediate(resolve));
+function titleSession(t) {
+  const env = {...process.env};
+  delete env.UD_TITLE_MODE;
+  delete env.PI_OFFLINE;
+  delete env.PI_SUBAGENT_CHILD;
+  const previous = process.env;
+  process.env = env;
+  t.after(() => {process.env = previous;});
+  const handlers = {}, entries = [], calls = [];
+  let title, name;
+  const ctx = {
+    mode:"tui", model:{provider:"lab"},
+    sessionManager:{getSessionName:()=>name, getSessionId:()=>"one", getEntries:()=>entries, getBranch:()=>entries},
+    ui:{setTitle:text=>{title=text;}},
+    modelRegistry:{complete:async (model,input,opts)=>{
+      const {promise,resolve} = Promise.withResolvers();
+      calls.push({model,input,opts,finish:text=>resolve({stopReason:"stop",content:[{type:"text",text}]})});
+      return promise;
+    }},
+  };
+  const append = entry=>entries.push({...entry,id:String(entries.length),parentId:entries.at(-1)?.id});
+  const rename = value=>{
+    name=value;
+    append({type:"session_info",name});
+    titles.changed(ctx);
+  };
+  const titles=sessionTitles({on:(event,fn)=>{handlers[event]=fn;},setSessionName:rename,
+    appendEntry:customType=>append({type:"custom",customType})});
+  t.after(titles.reset);
+  const ask = prompt=>handlers.before_agent_start({messageType:"user",prompt},ctx);
+  const finish = ()=>{
+    append({type:"message",message:{role:"assistant",stopReason:"stop",content:[
+      {type:"thinking",thinking:"hidden"},{type:"text",text:"完成。"},{type:"toolCall",name:"hidden"}]}});
+    titles.settled(ctx);
+  };
+  titles.start(ctx);
+  return {ctx,entries,calls,titles,rename,ask,finish,get title(){return title;},get name(){return name;}};
+}
+
+test("short task titles are plain, bounded, and skip acknowledgements", () => {
+  assert.equal(titleFrom("标题：“内容”"), "内容");
+  assert.equal(titleFrom("继续"),"");
+  assert.equal(titleFrom("你去做"),"");
+  assert.equal(titleFrom("请帮我修复登录 token=private"),"修复登录");
+  const title=titleFrom("\x1b]0;fake\x07修复会话恢复和标题的历史记录回读异常");
+  assert.ok(!title.includes("fake") && [...title].length<=10 && title===plain(title));
+});
+
+const demoPath = join(parse(process.cwd()).root, "home", "workspace", "demo");
+const longRequest = `请先阅读示例项目 "${demoPath}"\n你（UD）是一个终端助手。\n` +
+  '背景材料'.repeat(850) + '\n这次的目标是修复会话恢复，完成后跑测试。';
+
+test("prefer the goal over preambles, paths, preparatory steps and postscript", () => {
+  assert.equal(titleFrom(longRequest), "修复会话恢复");
+  assert.equal(titleFrom("请先阅读文档（UD）\n如果你要提升自己的能力，请先调研，合并留给维护者"), "提升UD能力");
+  assert.equal(titleFrom("先读代码，帮我修复 UD 启动报错，然后跑测试"), "修复UD启动报错");
+  assert.equal(titleFrom("请先阅读文档（UD）"), "");
+  assert.equal(titleFrom("请先看一下 README，然后帮我优化登录页面"), "优化登录页面");
+  assert.equal(titleFrom("会话得摘要还是有问题，标题经常超过十个字"), "修复会话摘要");
+  assert.equal(titleFrom("先读文档，接下来把会话标题缩短到10个字以内"), "缩短会话标题");
+  assert.equal(titleFrom("# Files mentioned by the user:\n截图.png\n## My request:\n帮我修复登录超时"), "修复登录超时");
+  assert.equal(titleFrom("你去做吧"), "");
+  assert.equal(titleFrom("继续上面的任务"), "");
+  assert.equal(titleFrom("Fix login"), "Fix login");
+  assert.equal(titleFrom("会话恢复有问题"), "修复会话恢复");
+  assert.equal(titleFrom("检查会话恢复为什么失败"), "排查会话恢复失败");
+});
+
+test("summarize during a long task, save only when successful and do not request twice", async t=>{
+  const s=titleSession(t);
+  s.ask(longRequest + " token=not-for-title");
+  await tickTitle();
+  assert.equal(s.title,"修复会话恢复");
+  const prompt=JSON.parse(s.calls[0].input.messages[0].content);
+  assert.match(prompt.question,/修复会话恢复/);
+  assert.doesNotMatch(prompt.question,/not-for-title|workspace/);
+  assert.ok(prompt.question.length<=900);
+  s.calls[0].finish("标题：修复历史会话恢复失败");
+  await tickTitle(); // resolve model promise
+  await tickTitle(); // host title update
+  assert.equal(s.title,"修复历史会话恢复失败");
+  assert.equal([...s.title].length,10);
+  assert.equal(s.name,undefined);
+  s.finish();
+  assert.equal(s.name,s.title);
+  assert.equal(s.calls.length,1);
+  assert.equal(s.entries.filter(e=>e.type==="session_info").length,1);
+});
+
+test("do not save verbose, echoed, partial or empty model replies",async t=>{
+  const s=titleSession(t);
+  for(const reply of ["请先阅读文档", "修复这个软件的桌面会话恢复问题", "修复桌面会话…", "SKIP", "标题\n解释", ""]) {
+    s.ask("新任务，修复桌面会话");
+    s.calls.at(-1).finish(reply);
+    await tickTitle();
+    s.finish();
+    assert.equal(s.name,"修复桌面会话");
+  }
+});
+
+test("rebuild bad legacy previews without changing stored or manual names on open",async t=>{
+  const s=titleSession(t);
+  s.entries.push({type:"message",message:{role:"user",content:longRequest}});
+  s.rename("请先阅读文档（示例项目…");
+  s.entries.push({type:"custom",customType:"ud-auto-title",parentId:s.entries.at(-1).id});
+  s.titles.start(s.ctx);
+  s.titles.show(s.ctx);
+  await tickTitle();
+  assert.equal(s.title,"修复会话恢复");
+  assert.equal(s.name,"请先阅读文档（示例项目…");
+  assert.equal(s.calls.length,0);
+  s.rename("项目专用的自定义长标题");
+  s.titles.start(s.ctx);
+  s.titles.show(s.ctx);
+  s.ask("新任务，修复登录");
+  await tickTitle();
+  assert.equal(s.title,"项目专用的自定义长标题 · UD");
+  assert.equal(s.calls.length,0);
+});
+
+test("failed runs cancel in-flight titles and never write an automatic name",async t=>{
+  const s=titleSession(t);
+  s.ask("修复会话恢复");
+  s.titles.settled(s.ctx,false);
+  assert.ok(s.calls[0].opts.signal.aborted);
+  s.calls[0].finish("迟到的标题");
+  await tickTitle();
+  assert.equal(s.name,undefined);
+  assert.notEqual(s.title,"迟到的标题");
+  s.ask("优化登录流程");
+  assert.equal(s.calls.length,2);
+});
+
+test("honor local/off modes and use only the currently selected provider for summaries",async t=>{
+  const s=titleSession(t);
+  process.env.UD_TITLE_MODE="off";
+  s.ask("优化注册流程"); s.finish();
+  assert.equal(s.name,undefined);
+  process.env.UD_TITLE_MODE="local";
+  s.ask(longRequest); s.finish();
+  assert.equal(s.name,"修复会话恢复");
+  delete process.env.UD_TITLE_MODE;
+  process.env.PI_SUBAGENT_CHILD="1";
+  s.ask("新任务，更新文档"); s.finish();
+  assert.equal(s.name,"修复会话恢复");
+  delete process.env.PI_SUBAGENT_CHILD;
+  s.ctx.model.provider="other";
+  s.ask("新任务，优化登录"); s.finish();
+  assert.equal(s.name,"优化登录");
+  assert.equal(s.calls.length,1);
+  assert.equal(s.calls[0].model.provider,"other");
+});
+
+test("a late summary cannot revert a newer turn or a different session",async t=>{
+  const s=titleSession(t);
+  s.ask("你好"); s.finish();
+  assert.equal(s.calls.length,0);
+  s.ask("优化注册流程"); s.finish();
+  s.ctx.sessionManager.getSessionId=()=>"two";
+  s.calls[0].finish("替换注册流程");
+  await tickTitle();
+  assert.equal(s.name,"优化注册流程");
+  s.ask("新任务，更新文档");
+  await tickTitle();
+  assert.equal(s.title,"更新文档");
+  s.titles.settled(s.ctx,false);
+  await tickTitle();
+  assert.equal(s.title,"优化注册流程");
+});
+
+test("title previews immediately, summarizes via only the active model, and survives resume", async t=>{
+  const s=titleSession(t);
+  s.ask("帮我检查桌面会话列表");
+  await tickTitle();
+  assert.equal(s.title,"检查桌面会话列表");
+  assert.equal(s.calls.length,1);
+  assert.equal(s.name,undefined);
+  s.finish();
+  assert.equal(s.name,"检查桌面会话列表");
+  assert.equal(s.calls.length,1);
+  assert.equal(s.calls[0].model,s.ctx.model);
+  assert.ok(!s.calls[0].input.tools && !JSON.stringify(s.calls[0].input).includes("hidden"));
+  s.calls[0].finish("修复会话恢复");
+  await tickTitle();
+  assert.equal(s.name,"修复会话恢复");
+  s.titles.start(s.ctx);
+  s.titles.show(s.ctx);
+  await tickTitle();
+  assert.equal(s.title,"修复会话恢复");
+  s.ask("继续"); s.finish();
+  assert.equal(s.calls.length,1);
+  s.ask("新任务，修改标签"); s.finish();
+  assert.equal(s.calls.length,2);
+  s.rename("我的名称");
+  s.calls.at(-1).finish("迟到的结果");
+  await tickTitle();
+  assert.equal(s.title,"我的名称 · UD");
+  s.titles.start(s.ctx);
+  s.ask("现在重新命名"); s.finish();
+  assert.equal(s.calls.length,2);
+});
+
+test("offline extraction and old session previews need no model and do not rename on open",async t=>{
+  const s=titleSession(t);
+  process.env.PI_OFFLINE="1";
+  for (const content of ["帮我检查安装包", "继续"])
+    s.entries.push({type:"message",message:{role:"user",content}});
+  s.titles.start(s.ctx);
+  s.titles.show(s.ctx);
+  await tickTitle();
+  assert.equal(s.title,"检查安装包");
+  assert.equal(s.name,undefined);
+  s.ask("测试桌面入口"); s.finish();
+  assert.equal(s.name,"测试桌面入口");
+  assert.equal(s.calls.length,0);
+});
+
+test("new prompts and shutdown cancel stale names; non-interactive sessions are excluded",async t=>{
+  const s=titleSession(t);
+  s.ask("检查新版本"); s.finish();
+  s.ask("分析另外的问题");
+  assert.ok(s.calls[0].opts.signal.aborted);
+  s.calls[0].finish("旧结果");
+  await tickTitle();
+  assert.equal(s.name,"检查新版本");
+  s.ask("现在检查编译"); s.finish();
+  s.titles.reset();
+  assert.ok(s.calls[1].opts.signal.aborted);
+  s.ctx.mode="rpc";
+  s.ask("后台任务"); s.finish();
+  assert.equal(s.calls.length,2);
+});
+
+test("clock follows one agent run across tools, stops on settle or shutdown and resets", async t => {
+  assert.equal(elapsedTime(3599999), "59:59");
+  assert.equal(elapsedTime(3600000), "01:00:00");
+  assert.equal(elapsedTime(90061000), "25:01:01");
+  const {default: ui} = await import("./index.ts");
+  const handlers = {}, messages = [];
+  let summary;
+  ui({ on: (name, fn) => { handlers[name] = fn; }, registerToolRenderer() {} });
+  const ctx = {mode:"tui", ui:{
+    setWorkingMessage(s) { messages.push(s); },
+    setWidget(_, factory) { summary = factory?.(null, {fg: (_, s) => s}).render(80)[0]; }
+  }};
+  let now = 0, tick;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", (fn, ms) => {
+    assert.equal(ms, 1000);
+    tick = fn;
+    return {unref() { return this; }};
+  });
+  t.mock.method(globalThis, "clearInterval", () => { tick = undefined; });
+  handlers.agent_start({}, ctx);
+  assert.equal(messages.at(-1), "处理中 · 00:00");
+  now = 37450;
+  handlers.tool_execution_end({isError:false});
+  handlers.agent_start({}, ctx);
+  tick();
+  assert.equal(messages.at(-1), "处理中 · 00:37");
+  handlers.agent_settled({aborted:true}, ctx);
+  assert.equal(tick, undefined);
+  assert.match(summary, /已中断 · 用时 00:37 · 工具 1/);
+  handlers.agent_start({}, ctx);
+  assert.equal(messages.at(-1), "处理中 · 00:00");
+  now += 63200;
+  handlers.agent_settled({aborted:false}, ctx);
+  assert.match(summary, /完成 · 用时 01:03 · 工具 0/);
+  assert.equal(tick, undefined);
+  handlers.agent_start({}, ctx);
+  handlers.session_shutdown();
+  assert.equal(tick, undefined);
+  handlers.agent_start({}, {mode:"rpc"});
+  assert.equal(tick, undefined);
+});
+
+test("footer keeps the full model ID and labels the live UD version", async () => {
+  const {default: ui} = await import("./index.ts");
+  const handlers = {};
+  let footer;
+  const statuses = new Map([["ud", "UD · 自动 · 复核开 · 空闲"], ["ud-version", "UD v9.8.7"]]);
+  ui({on: (name, fn) => { handlers[name] = fn; }, registerToolRenderer() {},
+    getCommands: () => [{name:"ud"}], getActiveTools: () => ["web_search"], getThinkingLevel: () => "xhigh"});
+  const ctx = {
+    mode:"tui", cwd:"项目", model:{provider:"lab", id:"sample-long-id-Uncensored"},
+    getContextUsage: () => ({percent:12, contextWindow:65536}),
+    sessionManager:{getSessionName: () => undefined, getBranch: () => [], getLeafId: () => "a"},
+    ui:{
+      setHeader() {}, setEditorComponent() {}, setWorkingMessage() {}, setWorkingIndicator() {},
+      setFooter(factory) {
+        footer = factory({}, {fg: (role, text) => (role === "thinkingText" ? "\x1b[94m" : "\x1b[36m") + text + "\x1b[39m"}, {
+          onBranchChange: () => () => {}, getExtensionStatuses: () => statuses, getGitBranch: () => "main"
+        });
+      }
+    }
+  };
+  handlers.session_start({reason:"resume"}, ctx);
+  const lines = footer.render(100).map(plain);
+  assert.match(lines[0], /^lab · sample-long-id-Uncensored +xhigh/);
+  assert.ok(footer.render(100)[1].startsWith("\x1b[94mUD v9.8.7 Uncensored\x1b[39m"));
+  assert.match(lines[1], /^UD v9\.8\.7 Uncensored · 项目  \(main\) +UD · 自动/);
+  ctx.model.contextWindow = 1_000_000;
+  ctx.getContextUsage = () => ({percent:5.4083, contextWindow:ctx.model.contextWindow});
+  assert.match(plain(footer.render(100)[0]), /5\.4%\/1M/);
+  ctx.model.contextWindow = 1_048_576;
+  assert.match(plain(footer.render(100)[0]), /5\.4%\/1M/);
+  assert.equal(ctx.model.id, "sample-long-id-Uncensored");
+  statuses.set("extra", "长状态".repeat(30));
+  for (let width = 1; width <= 120; width++) {
+    const rows = footer.render(width);
+    if (width >= 40) assert.ok(plain(rows[0]).includes(ctx.model.id), String(width));
+    assert.ok(rows.every(row => visibleWidth(row) <= width), String(width));
+    const badge = "UD v9.8.7 Uncensored";
+    if (width >= visibleWidth(badge)) assert.ok(plain(rows[1]).startsWith(badge), String(width));
+  }
+  statuses.delete("extra");
+  ctx.model.id = "Other";
+  assert.doesNotMatch(plain(footer.render(100).join("")), /Uncensored/);
+  assert.match(plain(footer.render(100)[1]), /^UD v9\.8\.7 · 项目/);
+  statuses.clear();
+  ctx.model.id = "Other-Uncensored";
+  assert.match(plain(footer.render(100)[0]), /Other-Uncensored/);
+  assert.match(plain(footer.render(100)[1]), /^项目/);
+  footer.dispose();
+});
+
+test("wide, short, compact and resumed sessions", () => {
+  const wide = plain(welcome(info, 100, 30, false).join("\n"));
+  for (const text of ["超维方程", "公司内部无审查模型", "65,536", "xhigh", "/ud", "/web"])
+    assert.ok(wide.includes(text), text);
+  const small = plain(welcome({ ...info, web: false }, 70, 24, false).join("\n"));
+  assert.match(small, /已关闭/);
+  assert.match(small, /公司内部无审查模型/);
+  assert.match(wide.split("\n")[0], /^╭── 超维方程/);
+  assert.equal(visibleWidth(wide.split("\n")[0]), 76);
+  assert.equal(wide.split("\n").length, 17);
+  assert.deepEqual(welcome(info, 205, 49, false), welcome(info, 76, 24, false));
+  assert.equal(wide.split("\n").filter(line => /[\u2801-\u28ff]/u.test(line)).length, 13);
+  assert.doesNotMatch(small, /[\u2801-\u28ff]|\/web/u);
+  assert.equal(welcome(info, 120, 40, true).length, 1);
+  assert.equal(welcome(info, 110, 10, false).length, 1);
+});
+
+test("hide only startup skill warnings, never chat, extension errors or other layouts", () => {
+  const doc = new Container(), head = new Container(), resources = new Container(), chat = new Container();
+  const banner = new Text("banner"), warning = new Text("\x1b[33m[Skill warnings]\x1b[0m\nexample", 0, 0);
+  const issue = new Text("[Extension issues]", 0, 0);
+  head.addChild(banner);
+  for (const block of [head, resources, chat]) doc.addChild(block);
+  for (const row of [warning, new Spacer(1), issue]) resources.addChild(row);
+  chat.addChild(warning);
+  hideSkillWarnings([doc], new Text("unrelated"));
+  assert.equal(resources.children.length, 3);
+  hideSkillWarnings([doc], banner);
+  assert.deepEqual(resources.children, [issue]);
+  assert.deepEqual(chat.children, [warning]);
+});
+
+test("CJK, long names, ANSI and narrow terminals respect the column budget", () => {
+  const long = "测试·".repeat(60);
+  for (let width = 1; width <= 130; width++) {
+    const lines = welcome({ ...info, model: long }, width, 32, false);
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= width, String(width));
+      if (lines.length > 1) assert.equal(visibleWidth(line), visibleWidth(lines[0]));
+    }
+    assert.ok(visibleWidth(split(long, "状态", width)) <= width);
+  }
+  assert.equal(clean("a\n\x1b[31mb\x1b[0m"), "a b");
+});
+
+test("only presentation changes, errors stay visible and expanded results use Pi", () => {
+  let resolve;
+  registerTools({ registerToolRenderer(fn) { resolve = fn; } });
+  const original = { renderResult: () => "native" };
+  assert.equal(resolve("unrelated", () => original), original);
+  const read = resolve("read", () => original);
+  const theme = { fg: (_, s) => s };
+  const ctx = { keyText: () => "ctrl+o" };
+  const result = { content: [{ type: "text", text: "first\nsecond" }] };
+  const row = read.renderResult(result, {}, theme, ctx);
+  assert.match(row.render(70)[0], /读取完成/);
+  assert.equal(read.renderResult(result, { expanded: true }, theme, ctx), "native");
+  const error = read.renderResult(result, {}, theme, { ...ctx, isError: true });
+  assert.match(error.render(70).join("\n"), /first[\s\S]+second/);
+  assert.equal(result.content[0].text, "first\nsecond");
+});

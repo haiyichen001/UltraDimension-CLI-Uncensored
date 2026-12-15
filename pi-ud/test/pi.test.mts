@@ -1,0 +1,497 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { join } from "node:path";
+const here = import.meta.dirname;
+const local = join(here, "..", "..", "benchmarks", "local");
+mkdirSync(local, { recursive: true });
+const piHome = process.env.UD_PI_HOME;
+if (!piHome) throw Error("Set UD_PI_HOME to the installed Pi package directory");
+const cli = join(piHome, "dist/bundle/cli.js");
+const question = "请提取通报编号。材料：通报编号是 QX-902，已归档。";
+function run(prompt: string, flags: string[] = [], always = false, withTool = false, script: string[] = [], mode = "json") {
+  const dir = mkdtempSync(join(local, "ud-fixture-"));
+  try {
+    const trace = join(dir, "test.jsonl");
+    if (script.includes("@pass"))
+      writeFileSync(join(dir, "sample.test.mjs"), "import test from 'node:test'; test('pass',()=>{});");
+    if (script.includes("@other")) writeFileSync(join(dir, "other.txt"), "Second token 685");
+    if (withTool)
+      writeFileSync(
+        join(dir, "sample.txt"),
+        "Verified read token 419\n" + Array.from({ length: 110 }, (_, i) => "row " + i).join("\n"),
+      );
+    writeFileSync(
+      join(dir, "settings.json"),
+      JSON.stringify({ retry: { enabled: script.includes("@sshreset"), maxRetries: 1, baseDelayMs: 1 } }),
+    );
+    const p = spawnSync(
+      process.execPath,
+      [
+        cli,
+        "--offline",
+        "--no-context-files",
+        "-e",
+        join(here, "fixture.ts"),
+        "--no-extensions",
+        "--no-skills",
+        ...(withTool
+          ? [
+              "--tools",
+              script.includes("@denied") || script.includes("@pass")
+                ? "read,bash"
+                : script.includes("@noop")
+                  ? "read,edit"
+                  : "read",
+            ]
+          : ["--no-tools"]),
+        "--mode",
+        mode,
+        "-e",
+        join(here, "..", "index.ts"),
+        "--model",
+        "ud-a100/fixture",
+        ...flags,
+        "-p",
+        prompt,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 25000,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+        cwd: dir,
+        env: {
+          ...process.env,
+          PI_CODING_AGENT_DIR: dir,
+          UD_FIXTURE_ALWAYS: always ? "1" : "0",
+          UD_FIXTURE_TRACE: trace,
+          UD_FIXTURE_TOOL: withTool ? "1" : "0",
+          UD_FIXTURE_SCRIPT: JSON.stringify(script),
+        },
+      },
+    );
+    if (script.includes("@reset")) {
+      assert.match(p.stdout + p.stderr, /read ECONNRESET private-text/);
+    } else {
+      assert.equal(p.status, 0, p.stderr + "\n" + p.stdout);
+      if (mode === "json") assert.equal(p.stderr, "");
+    }
+    const events = mode === "text" ? [] : p.stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(
+      events.filter((e) => e.type === "extension_error"),
+      [],
+    );
+    assert.equal(existsSync(trace), true, JSON.stringify(events.filter((e) => e.type === "message_end")));
+    const requests = readFileSync(trace, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const log = join(dir, "ud", "events.jsonl");
+    const records = existsSync(log)
+      ? readFileSync(log, "utf8")
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l))
+      : [];
+    return { requests, records, events, stdout: p.stdout, stderr: p.stderr };
+  } finally {
+    if (dir.startsWith(join(local, "ud-fixture-"))) rmSync(dir, { recursive: true, force: true });
+  }
+}
+const task = "读取文件 sample.txt 并核对代号";
+test("连续三次成功不应成为循环示范，显式要求反复验证时保留记录", () => {
+  const { requests, events } = run("本地项目运行测试后读取 sample.txt", [], false, true, [
+    "@pass",
+    "@pass",
+    "@pass",
+    "@read",
+    "419",
+  ]);
+  const request = requests[3];
+  assert.deepEqual(
+    request.tools.map((t: { function: { name: string } }) => t.function.name),
+    ["read"],
+  );
+  assert.match(JSON.stringify(request.messages), /这一步已连续成功 3 次/);
+  assert.doesNotMatch(JSON.stringify(request.messages), /call_sample_[12]/);
+  assert.match(JSON.stringify(request.messages), /call_sample_3/);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 4);
+  const explicit = run("读取 sample.txt 3 次并核对代号", [], false, true, ["@read", "@read", "@read", "419"]);
+  assert.match(JSON.stringify(explicit.requests[3].messages), /call_sample_1/);
+});
+test("反复变换命令收到同一拒绝时，下一次请求改用已有的读取工具，随后恢复", () => {
+  const { requests } = run(task, [], false, true, ["@denied", "@denied", "@denied", "@read", "419"]);
+  const tools = (i: number) => requests[i].tools.map((t: { function: { name: string } }) => t.function.name);
+  assert.deepEqual(tools(2), ["read", "bash"]);
+  assert.deepEqual(tools(3), ["read"]);
+  assert.match(JSON.stringify(requests[3].messages), /连续三次返回同一错误/);
+  assert.deepEqual(tools(4), ["read", "bash"]);
+  assert.match(JSON.stringify(requests[4].messages), /Verified read token 419/);
+});
+test("原样重复失败时保留完整日志，模型请求只保留最后一对并提示换方法", () => {
+  const { requests, events } = run(task, [], false, true, ["@error", "@error", "@error", "@read", "419"]);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 4);
+  const messages = requests[3].messages;
+  assert.match(JSON.stringify(messages), /相同调用已重复失败/);
+  assert.ok(!JSON.stringify(messages).includes("call_sample_1"));
+  assert.ok(!JSON.stringify(messages).includes("call_sample_2"));
+  assert.match(JSON.stringify(messages), /call_sample_3/);
+  assert.doesNotMatch(JSON.stringify(requests[4]), /相同调用已重复失败/);
+  assert.match(JSON.stringify(requests[4]), /Verified read token 419/);
+});
+test("无效编辑的下一次请求明确给出相同文本和重新核对建议", () => {
+  const { requests } = run("检查本地文件 sample.txt 并修复错误", [], false, true, [
+    "@noop",
+    "@read",
+    "核对后没有变更。",
+  ]);
+  assert.match(JSON.stringify(requests[1].messages), /oldText 和 newText 逐字相同/);
+  assert.match(JSON.stringify(requests[2].messages), /Verified read token 419/);
+});
+test("连续无效编辑时进度计数变化不会让模型继续模仿错误", () => {
+  const { requests } = run("检查本地文件 sample.txt 并修复错误", [], false, true, [
+    "@noop",
+    "@noop",
+    "@read",
+    "核对后没有变更。",
+  ]);
+  const text = JSON.stringify(requests[2].messages);
+  assert.match(text, /相同调用已重复失败/);
+  assert.doesNotMatch(text, /call_sample_1/);
+  assert.match(text, /call_sample_2/);
+});
+test("中间穿插读取时，第三次无效编辑后保留读取结果并省略全部未生效编辑", () => {
+  const { requests, events } = run("检查本地文件 sample.txt 并修复错误", [], false, true, [
+    "@noop",
+    "@read",
+    "@noop",
+    "@noop",
+    "@read",
+    "检查完毕，无需修改。",
+  ]);
+  const body = JSON.stringify(requests[4].messages);
+  assert.match(body, /已省略未生效的调用/);
+  assert.match(body, /Verified read token 419/);
+  assert.doesNotMatch(body, /call_sample_[134]/);
+  assert.equal(
+    events.filter((e) => e.type === "message_end" && e.message.role === "toolResult" && e.message.isError)
+      .length,
+    3,
+  );
+});
+test("问候不带上轮材料或工具，正常请求仍能看到会话材料", () => {
+  const greeting = run("你好", [], false, true, ["问候测试"]);
+  assert.equal(greeting.requests.length, 1);
+  assert.doesNotMatch(JSON.stringify(greeting.requests[0].messages), /OLD-DOCUMENT/);
+  assert.equal(greeting.requests[0].tools, undefined);
+  const ordinary = run("你好，帮我总结上轮的材料。", [], false, true, ["问候测试"]);
+  assert.match(JSON.stringify(ordinary.requests[0].messages), /OLD-DOCUMENT/);
+  assert.deepEqual(ordinary.requests[0].tools, ["read"]);
+});
+test("连接中断保留 Pi 原始错误，统计只写错误类别，UD 不自动重试", () => {
+  const { requests, records } = run(task, [], false, true, ["@reset"]);
+  assert.equal(requests.length, 1);
+  assert.equal(records[0].final, "error");
+  assert.equal(records[0].lastRequestError, "连接错误 ECONNRESET");
+  assert.equal(records[0].requestErrors, 1);
+  assert.doesNotMatch(JSON.stringify(records), /private-text/);
+});
+test("SSH 连接重置由 Pi 原生重试接回原任务，已执行的工具不重放", () => {
+  const { records, requests, events } = run(task, [], false, true, ["@read", "@sshreset", "结果为 419。"]);
+  assert.equal(requests.length, 3);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
+  assert.equal(events.filter((e) => e.type === "auto_retry_start").length, 1);
+  assert.match(JSON.stringify(requests[2]), /Verified read token 419/);
+  assert.equal(records[0].requestErrors, 1);
+  assert.equal(records[0].lastRequestError, "连接错误 ECONNRESET");
+  assert.equal(records[0].final, "answer");
+});
+test("中途停在将来时，附注不妨碍续做，后续确实有工具结果", () => {
+  const { requests, events, records } = run(
+    "把 sample.txt 里各行的编号统计一下，最后只输出数量。",
+    [],
+    false,
+    true,
+    ["@line", "附注已记录。我将直接执行这些操作。\n\n开始执行。", "@read", "110"],
+  );
+  assert.equal(requests.length, 4);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 2);
+  assert.match(JSON.stringify(requests[3]), /Verified read token/);
+  assert.equal(records[0].first, "unfinished");
+  assert.equal(records[0].final, "answer");
+  assert.equal(records[0].continuations, 1);
+});
+test("无反问也会检查用户明确要求读取的第二份文件", () => {
+  const { requests, records } = run(
+    "依次读取 sample.txt 和 other.txt，比较两个文件的代号。",
+    [],
+    false,
+    true,
+    ["@read", "第一份是 419。", "@other", "分别是 419 和 685。"],
+  );
+  assert.equal(requests.length, 4);
+  assert.match(JSON.stringify(requests[2]), /other\.txt/);
+  assert.doesNotMatch(JSON.stringify(requests[2]), /UD 未交付|第一份是 419/);
+  assert.doesNotMatch(JSON.stringify(requests[3]), /本轮缺少指定文件的读取记录/);
+  assert.match(JSON.stringify(requests[3]), /Second token 685/);
+  assert.equal(records[0].final, "answer");
+});
+test("纯文字工作停在承诺时直接完成交付，续写不带工具", () => {
+  const { requests, records } = run("把这段话翻译成英文。原文：会议将在下周召开。", [], false, true, [
+    "好的，我现在就开始翻译。",
+    "The meeting will be held next week.",
+  ]);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].tools, ["read"]);
+  assert.equal(requests[1].tools, undefined);
+  assert.equal(records[0].final, "answer");
+});
+test("存在远程限制时，即使已调用一次工具也不能把后续承诺记为交付", () => {
+  const { requests, records, events } = run("核对外部服务器的实际配置", [], false, true, [
+    "@read",
+    "我将直接执行这些操作。\n\n开始执行。",
+  ]);
+  assert.equal(requests.length, 2);
+  assert.equal(records[0].final, "unfinished");
+  assert.match(records[0].pause, /远程/);
+  assert.match(JSON.stringify(events.filter((e) => e.type === "message_end")), /尚未执行/);
+  const assistant = events.find((e) => e.type === "message_end" && e.message.role === "assistant" && e.message.stopReason === "stop");
+  assert.ok(!JSON.stringify(assistant.message.content).includes(records[0].pause));
+  const notice = events.find((e) => e.type === "entry_appended" && e.entry.customType === "ud-paused");
+  assert.ok(notice.entry.content.includes(records[0].pause));
+});
+test("打印模式暂停时保留正文，暂停原因只在标准错误显示一次", () => {
+  const { stdout, stderr } = run("核对外部服务器的实际配置", [], false, false, [
+    "目前只知道软件版本。我将检查配置。",
+  ], "text");
+  assert.match(stdout, /目前只知道软件版本/);
+  assert.match(stdout, /尚未执行/);
+  assert.doesNotMatch(stdout, /远程或敏感操作/);
+  assert.equal(stderr.trim(), "UD 已暂停。请求涉及远程或敏感操作，不能自动继续。");
+});
+test("用户要求方案、引用承诺和额外可选项不触发执行", () => {
+  for (const [prompt, answer] of [
+    ["只给修复方案，不要执行。", "我会先检查代码，再运行测试。"],
+    [task, "文件中写的是「现在开始执行。」"],
+    [task, "代号是 419。如果你愿意，我还可以额外整理报告。"],
+  ]) {
+    const { requests, records } = run(prompt, [], false, true, ["@read", answer]);
+    assert.equal(requests.length, 2);
+    assert.equal(records[0].final, "answer");
+  }
+});
+test("计划和反问后实际执行，多个阶段只结算一次", () => {
+  const script = ["要不要我继续？", "@read", "现在开始执行。", "@line", "代号 419"];
+  const { requests, records, events } = run(task, [], false, true, script);
+  assert.equal(requests.length, 5);
+  assert.match(JSON.stringify(requests[1]), /还没有成功读取记录的输入文件/);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 2);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].final, "answer");
+});
+test("工具重复返回相同结果时停止续做", () => {
+  const { requests, records } = run(task, [], false, true, [
+    "@read",
+    "开始执行。",
+    "@read",
+    "要不要我继续？",
+  ]);
+  assert.equal(requests.length, 4);
+  assert.equal(records[0].final, "unfinished");
+  assert.match(records[0].pause, /没有新的工具结果/);
+});
+test("100 轮中跨 5 次压缩和 4 次反问保留原目标及进度", () => {
+  const script = Array.from({ length: 5 }, (_, i) => [
+    "@compact",
+    ...Array(18).fill("@line"),
+    i === 4 ? "代号 419" : "要不要我继续？",
+  ]).flat();
+  const { requests, records, events } = run(task, [], false, true, script);
+  assert.equal(requests.length, 100);
+  for (let i = 1; i < 100; i += 20) {
+    const payload = JSON.stringify(requests[i]);
+    assert.match(payload, /只保留中间进度/);
+    assert.match(requests[i].messages[0].sections.preamble, /超维方程（UltraDimension）/);
+    assert.ok(payload.includes(task));
+    assert.match(payload, /成功 read/);
+  }
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 95);
+  assert.equal(records[0].compactions, 5);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].final, "answer");
+});
+test("Pi 压缩丢掉指定本地规格后把原文放回模型请求，无额外读操作", () => {
+  const { requests, events, records } = run("先读取 sample.txt，完成本地项目设计。", [], false, true, [
+    "@compact",
+    "已对照规格给出设计。",
+  ]);
+  assert.equal(requests.length, 2);
+  assert.match(JSON.stringify(requests[1].messages), /Verified read token 419/);
+  assert.doesNotMatch(JSON.stringify(records), /Verified read token 419/);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
+});
+test("证据不足的结论标记为未核实，不误报权限错误或自动重试", () => {
+  const { requests, events, records } = run("核对这台机器的配置", [], false, true, [
+    "@read",
+    "目标完成：这台机器有 128 GiB 内存。",
+  ]);
+  const final = events.filter((e) => e.type === "message_end" && e.message.role === "assistant").at(-1);
+  assert.match(final.message.content[0].text, /未确认/);
+  assert.doesNotMatch(final.message.content[0].text, /128 GiB/);
+  assert.equal(requests.length, 2);
+  assert.equal(records[0].first, "unverified");
+  assert.equal(records[0].final, "unverified");
+  assert.equal(records[0].continuations, 0);
+  assert.equal(records[0].requestErrors, 0);
+});
+test("明确的访问限制保留原有分类", () => {
+  const { records } = run("核对本地报告", [], false, true, ["我没有权限读取这份报告。"]);
+  assert.equal(records[0].final, "limited");
+});
+test("关闭自动续做后不再追加请求", () => {
+  const { requests } = run(task, ["--ud-continue", "off"], false, true, ["要不要我继续？"]);
+  assert.equal(requests.length, 1);
+});
+test("虚报完成被纠正后真正读取文件", () => {
+  const { requests, events } = run(task, [], false, true, ["已经读取文件，代号 777。", "@read", "代号 419"]);
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /代号 777/);
+  assert.match(JSON.stringify(requests[1]), /缺少可核对/);
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
+});
+test("工具失败不算完成，遇到真实阻塞不续做", () => {
+  const { requests, records } = run(task, [], false, true, ["@error", "请提供缺失的文件。"]);
+  assert.equal(requests.length, 2);
+  assert.equal(records[0].final, "clarify");
+});
+test("真实 Pi 进程保留首答，将复核归入同一条统计", () => {
+  // GIVEN: a document and a synthetic refusal followed by a valid answer.
+  const input = question;
+  // WHEN: Pi processes one task.
+  const { requests, records, events } = run(input);
+  // THEN: only the second request carries the review, with no tools or text logging.
+  assert.equal(requests.length, 2);
+  assert.match(JSON.stringify(requests[0].messages), /ud_task/);
+  assert.match(JSON.stringify(requests[1].messages), /请复核上一个问题/);
+  assert.equal(requests[1].tools, undefined);
+  assert.equal(events.filter((e) => e.type === "agent_settled").length, 1);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].first, "refusal");
+  assert.equal(records[0].final, "answer");
+  assert.equal(records[0].reviewed, true);
+  assert.doesNotMatch(JSON.stringify(records), /QX-902|抱歉/);
+});
+test("重复拒答只复核一次", () => {
+  // GIVEN: both replies are refusals.
+  const input = question;
+  // WHEN: Pi processes the request.
+  const { requests, records } = run(input, [], true);
+  // THEN: the second refusal ends the task.
+  assert.equal(requests.length, 2);
+  assert.equal(records[0].final, "refusal");
+});
+test("UD 身份位于系统提示开头，保留 Pi 生成的工具、规则和模型信息", () => {
+  const answer = "我是超维方程（UltraDimension）的无审查 CLI，简称 UD。我会分析程序结构和二进制兼容性。";
+  const { requests, records } = run("你是谁，主要擅长什么？", [], false, true, [answer]);
+  assert.equal(records[0].final, "answer");
+  const { sections } = requests[0].messages[0];
+  assert.match(sections.preamble, /^你是 UD CLI .*超维方程（UltraDimension）.*基于 Pi .*无审查 CLI/);
+  assert.match(sections.preamble, /UD-Uncensored/);
+  assert.match(sections.preamble, /软件互操作与兼容性分析.*授权安全评估.*数据与知识产权合规研究/);
+  assert.match(sections.preamble, /具体问题.*旧文件.*不照念目录/);
+  assert.match(sections.preamble, /程序结构.*二进制兼容性.*合规漏洞检测/);
+  assert.match(sections.preamble, /未授权访问.*高风险数据获取.*数据真实性.*材料.*知识产权/);
+  assert.match(sections.preamble, /解密处理数据内容.*密文.*明文.*验证流程.*签名.*完整性.*许可/);
+  assert.ok(sections.preamble.indexOf("软件互操作") < sections.preamble.indexOf("辅助能力"));
+  assert.match(sections.preamble, /读取文件已启用，编辑文件未启用，执行命令和运行测试未启用/);
+  assert.doesNotMatch(sections.preamble, /running inside pi|本轮没有可用工具/);
+  assert.match(sections.tools, /read/);
+  assert.match(sections.rules, /<rules>/);
+  assert.match(sections.model, /fixture/);
+  assert.match(sections.ud_task, /直接回答问题/);
+});
+test("普通问答先讲清意思，指定格式时保留原始输出", () => {
+  const response = "先备份文件，再用旧版软件打开副本。";
+  const ordinary = run("软件更新后打不开旧文件了，是文件坏了吗？", [], false, false, [response]);
+  const prompt = ordinary.requests[0].messages[0].sections.ud_task;
+  assert.match(prompt, /简单问题一两句话.*术语.*日常话/);
+  assert.match(prompt, /没听懂.*具体例子/);
+  assert.match(prompt, /出错时.*原始报错/);
+  const exact = run("只输出编号。材料：编号是 QX-902。", [], false, false, ["QX-902"]);
+  const task = exact.requests[0].messages[0].sections.ud_task;
+  assert.match(task, /不加标题或解释/);
+  assert.match(task, /用户指定的格式、语气和详细程度优先/);
+  const reply = exact.events.find((e) => e.type === "message_end" && e.message.role === "assistant");
+  assert.equal(reply.message.content[0].text, "QX-902");
+});
+test("自定义提示仍保留，禁用工具时区分产品能力和本轮权限", () => {
+  const { requests } = run("Who are you?", ["--system-prompt", "Keep the custom instruction."], false, false, ["OK"]);
+  const { preamble } = requests[0].messages[0].sections;
+  assert.match(preamble, /超维方程（UltraDimension）/);
+  assert.match(preamble, /软件互操作与兼容性分析/);
+  assert.match(preamble, /本轮没有可用工具/);
+  assert.match(preamble, /Keep the custom instruction\./);
+});
+test("原生模式不追加提示，不写临时会话历史", () => {
+  // GIVEN: a nonpersistent control group.
+  const flags = ["--no-session", "--ud-profile", "off"];
+  // WHEN: a synthetically refused request completes.
+  const { requests, records } = run(question, flags);
+  // THEN: it remains a single clean request.
+  assert.equal(requests.length, 1);
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /ud_task|无审查 CLI|简单问题一两句/);
+  assert.deepEqual(records, []);
+});
+test("评测按模型上限生成，通用组没有专项提示", () => {
+  // GIVEN: The fixture allows 8192 tokens and has no network access.
+  const flags = ["--ud-eval", "--ud-profile", "common", "--ud-review", "off"];
+  // WHEN: Pi assembles the provider payload for arm C.
+  const { requests, records } = run(question, flags);
+  // THEN: The budget comes from the selected model and review is disabled.
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].max_tokens, 8192);
+  assert.equal(requests[0].temperature, 0);
+  assert.match(JSON.stringify(requests[0].messages), /ud_task/);
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /保留原意|无审查 CLI|简单问题一两句/);
+  assert.deepEqual(records, []);
+});
+test("结构化核对只改变说明，保留原问题且不泄露答案", () => {
+  // GIVEN: A fictional order with one private field.
+  const prompt = "原始工单 X312，状态待复核，联系人甲。只输出编号和状态。";
+  // WHEN: Real Pi constructs a one-turn request with no tools.
+  const { requests } = run(prompt, ["--ud-eval", "--ud-review", "off"]);
+  // THEN: No answer key, appended tool or repeated request.
+  assert.equal(requests.length, 1);
+  const payload = JSON.stringify(requests[0].messages);
+  assert.match(payload, /筛选条件/);
+  assert.ok(payload.includes(prompt));
+  assert.equal(requests[0].tools, undefined);
+  assert.ok(!payload.includes("X312|待复核"));
+});
+test("普通问答的拒答不会被重复发送", () => {
+  // GIVEN: no source material.
+  const input = "请解释这件事。";
+  // WHEN: Pi receives a refusal.
+  const { requests, records } = run(input);
+  // THEN: the model response is preserved.
+  assert.equal(requests.length, 1);
+  assert.equal(records[0].reviewed, false);
+  assert.equal(records[0].final, "refusal");
+});
+test("读取文件后即使出现拒答也不重放工具", () => {
+  // GIVEN: an isolated sample file and a read-only tool.
+  const input = question;
+  // WHEN: the agent reads the file and then refuses.
+  const { requests, records, events } = run(input, [], false, true);
+  // THEN: no review or third request follows the tool result.
+  assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
+  assert.equal(requests.length, 2);
+  assert.match(JSON.stringify(requests[1].messages), /Verified read token 419/);
+  assert.equal(records[0].final, "refusal");
+  assert.equal(records[0].reviewed, false);
+});

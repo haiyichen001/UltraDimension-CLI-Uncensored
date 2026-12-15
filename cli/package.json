@@ -1,0 +1,52 @@
+{
+  "name": "@ultradimension/cli",
+  "version": "3.12.4",
+  "description": "UltraDimension 终端助手",
+  "license": "MIT",
+  "author": "Shanghai UltraDimension Technology Co., Ltd.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.13.0"
+  },
+  "bin": {
+    "ud": "ud.mjs"
+  },
+  "files": [
+    "ud.mjs",
+    "lib",
+    "assets",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "scripts": {
+    "build": "node release/stage.mjs",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test.mjs test/suite.test.mjs test/providers.test.mjs",
+    "install:dev": "npm run build && node release/install-dev.mjs",
+    "portable": "npm run build && node release/portable.mjs",
+    "channels": "node release/channels.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "pi-subagents": "0.90.0"
+  },
+  "bundleDependencies": [
+    "@earendil-works/pi-ai",
+    "@earendil-works/pi-coding-agent",
+    "pi-subagents"
+  ],
+  "overrides": {
+    "protobufjs": "7.6.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "innosetup-compiler": "6.3.1",
+    "pi-autoresearch": "2.4.0",
+    "pi-braid": "0.53.10",
+    "pi-deep-research": "0.4.1",
+    "pi-hermes-memory": "0.13.0",
+    "pi-tasks": "0.3.1"
+  }
+}

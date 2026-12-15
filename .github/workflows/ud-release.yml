@@ -1,0 +1,129 @@
+name: UD private release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cli/**'
+      - 'pi-ui/**'
+      - 'pi-ud/*.ts'
+      - 'pi-web/**'
+      - '.github/workflows/ud-release.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ud-private-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.event.repository.private == true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, name: win32-x64}
+          - {runner: ubuntu-24.04, name: linux-x64}
+          - {runner: ubuntu-24.04-arm, name: linux-arm64}
+          - {runner: macos-15-intel, name: darwin-x64}
+          - {runner: macos-15, name: darwin-arm64}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.13.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run portable
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:UD_RELEASE_BASE = 'https://example.invalid/releases'
+          npm run channels
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget validate --manifest out/UltraDimension.Pi.yaml --disable-interactivity
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ud-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
+          path: |
+            cli/out/*-${{ matrix.name }}.*
+            cli/out/*-${{ matrix.name }}-setup.exe
+            ${{ runner.os == 'Windows' && 'cli/out/*.tgz' || '' }}
+  release:
+    needs: build
+    if: github.event.repository.private == true && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.13.0'
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: ud-*
+          merge-multiple: true
+          path: cli/out
+      - name: Generate installer hashes and channel manifests
+        working-directory: cli
+        env:
+          UD_SIGNING_KEY: ${{ secrets.UD_SIGNING_KEY }}
+          MIRROR: ${{ vars.UD_RELEASE_BASE }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          export UD_RELEASE_BASE="${MIRROR:-$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/ud-v$version}"
+          npm run channels -- --all
+      - name: Test offline installs
+        working-directory: cli/out
+        run: |
+          sha256sum -c SHA256SUMS
+          ruby -c ud.rb
+          export UD_HOME="$RUNNER_TEMP/ud home" UD_PREFIX="$RUNNER_TEMP/test prefix"
+          sh install.sh
+          "$UD_PREFIX/bin/ud" doctor
+          npm install --prefix "$RUNNER_TEMP/npm" --offline --ignore-scripts --no-audit --no-fund ./*.tgz
+          "$RUNNER_TEMP/npm/node_modules/.bin/ud" doctor
+      - name: Attach only verified files to private Release
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('node:fs')
+            const repo = context.repo
+            if (!(await github.rest.repos.get(repo)).data.private) throw Error('Private repository required')
+            const {version} = require('./cli/package.json')
+            const tag = 'ud-v' + version
+            const releases = await github.paginate(github.rest.repos.listReleases,repo)
+            const existing = releases.find(r=>r.tag_name === tag)
+            if (existing && !existing.draft) {
+              core.notice('Preserving existing release ' + tag + '. Download this run from Actions artifacts.')
+              return
+            }
+            if (existing && existing.target_commitish !== context.sha) throw Error('Existing draft targets a different commit')
+            const release = existing || (await github.rest.repos.createRelease({
+              ...repo, draft:true, tag_name:tag, target_commitish:context.sha, name:'UltraDimension ' + version,
+              body:fs.readFileSync('cli/README.md','utf8')
+            })).data
+            const files = fs.readFileSync('cli/out/SHA256SUMS','utf8').trim().split('\n').map(line=>line.slice(66))
+            files.push('SHA256SUMS')
+            if (fs.existsSync('cli/out/SHA256SUMS.sig')) files.push('SHA256SUMS.sig','release.pub')
+            for (const name of files) {
+              if (!/^[a-zA-Z0-9_.-]+$/.test(name)) throw Error('Invalid filename')
+              if (existing?.assets.some(a=>a.name === name)) throw Error('Existing draft asset: ' + name)
+              const data = fs.readFileSync('cli/out/' + name)
+              await github.rest.repos.uploadReleaseAsset({...repo,release_id:release.id,name,data,
+                headers:{'content-type':'application/octet-stream','content-length':data.length}})
+            }
+            await github.rest.repos.updateRelease({...repo,release_id:release.id,draft:false})

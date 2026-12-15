@@ -1,0 +1,143 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import pkg from "./package.json" with { type: "json" };
+import { applyModelContext, clearManagedBudget, endpointLimits } from "./lib/context.mjs";
+
+const entry = resolve(process.env.UD_TEST_ENTRY || join(import.meta.dirname, "ud.mjs"));
+const node = process.env.UD_TEST_NODE || process.execPath;
+const scratch = mkdtempSync(join(tmpdir(), "ud smoke 中文 "));
+const env = {...process.env, UD_HOME: join(scratch,"profile"), PI_CODING_AGENT_DIR:join(scratch,"other"),
+  PI_OFFLINE:"1"};
+delete env.NODE_OPTIONS;
+const agent = join(env.UD_HOME,"agent");
+const read = name => JSON.parse(readFileSync(join(agent,name),"utf8"));
+test.after(() => rmSync(scratch, {recursive:true,force:true}));
+
+function run(args, opts = {}, expected = 0) {
+  const r = spawnSync(node, [entry,...args], {env,cwd:scratch,encoding:"utf8",timeout:60000,...opts});
+  assert.ifError(r.error);
+  assert.equal(r.status, expected, r.stderr + r.stdout);
+  assert.doesNotMatch(r.stdout + r.stderr, /mock-secret/);
+  return r.stdout;
+}
+test("help and version do not write user files", () => {
+  assert.match(run(["--help"]),/ud --resume/);
+  assert.equal(run(["--version"]).trim(),"UltraDimension " + pkg.version);
+  assert.ok(!existsSync(agent));
+});
+test("bootstrap, preservation and offline update checks", () => {
+  assert.match(run(["doctor"]), /Thinking xhigh/);
+  assert.equal(read("settings.json").theme,"ultradimension");
+  assert.ok(existsSync(join(agent,"themes/ultradimension.json")));
+  assert.ok(existsSync(join(agent,"extensions/ultradimension/net.py")));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({...read("settings.json"),custom:42}));
+  run(["doctor"]);
+  assert.equal(read("settings.json").custom,42);
+  run(["update",entry,"0".repeat(64)],{},1);
+  assert.ok(!existsSync(env.PI_CODING_AGENT_DIR));
+});
+test("Pi native compaction uses the selected model budget and honors user settings", async () => {
+  const {SettingsManager, shouldCompact} = await import("@earendil-works/pi-coding-agent");
+  const model = {provider:"lab",id:"test"};
+  const state = {}, settings = {};
+  const sync = data => applyModelContext(model.provider,model,settings,state,data,{contextWindow:32768,maxTokens:8192});
+  const key = model.provider + "/" + model.id;
+  const policy = () => SettingsManager.inMemory(settings).getCompactionSettings(model);
+  sync();
+  assert.equal(model.contextWindow,32768);
+  assert.equal(model.maxTokens,8192);
+  assert.equal(shouldCompact(24576,model.contextWindow,policy()),false);
+  assert.equal(shouldCompact(24577,model.contextWindow,policy()),true);
+  assert.equal(SettingsManager.inMemory(settings).getCompactionSettings({provider:"another",id:"test"}).reserveTokens,16384);
+  assert.equal(endpointLimits({context_length:-1,max_tokens:12,contextWindow:1.1}).contextWindow,undefined);
+  sync({id:"test",context_length:1_048_576,top_provider:{context_length:131072},max_output_tokens:8192});
+  assert.equal(model.contextWindow,131072);
+  assert.equal(model.maxTokens,8192);
+  assert.equal(policy().reserveTokens,16384);
+  sync({id:"test",max_tokens:256});
+  assert.equal(model.contextWindow,131072);
+  assert.equal(model.maxTokens,8192);
+  sync({id:"test",max_model_len:1_048_576,max_completion_tokens:32768});
+  assert.equal(model.contextWindow,1_048_576);
+  assert.equal(model.maxTokens,32768);
+  assert.equal(policy().keepRecentTokens,104857);
+  settings.compaction.enabled=false;
+  settings.compaction.modelOverrides[key].keepRecentTokens=12345;
+  settings.compaction.reserveTokens=45678;
+  model.contextWindow=200000;
+  sync();
+  assert.equal(model.contextWindow,200000);
+  assert.deepEqual(policy(),{enabled:false,reserveTokens:45678,keepRecentTokens:12345});
+  clearManagedBudget(settings,state);
+  assert.deepEqual(settings.compaction.modelOverrides[key],{keepRecentTokens:12345});
+});
+test("login verifies destination and catalog, Pi RPC loads UD and xhigh, logout keeps other providers", () => {
+  const url = "https://example.invalid/v1";
+  const pinFile = "ud/providers/ud-custom.json";
+  const mock = join(scratch,"mock.mjs");
+  writeFileSync(mock, `globalThis.fetch = async (url, opts) => {
+    if (url !== "https://example.invalid/v1/models" || opts.redirect !== "error" || opts.headers.Authorization !== "Bearer mock-secret") throw Error("unexpected request");
+    return Response.json({data:[{id: "sample", reasoning:true, reasoning_efforts:["high","xhigh"], ...JSON.parse(process.env.UD_TEST_META || "{}")}]});
+  }`);
+  const login = (url, key, code) => run(["login","--base-url",url,"--key-stdin"],{ input:key,env:{...env,
+    NODE_OPTIONS:"--import="+pathToFileURL(mock).href}},code);
+  login("http://example.invalid/v1","mock-secret",1);
+  login(url,"bad",1);
+  assert.ok(!existsSync(join(agent,"auth.json")));
+  writeFileSync(join(agent,"auth.json"),JSON.stringify({other:{type:"api_key",key:"other"}}));
+  login(url,"mock-secret",0);
+  login("https://other.invalid/v1","mock-secret",1);
+  assert.equal(read("auth.json")["ud-custom"].key,"mock-secret");
+  const stdout = run(["--offline","--no-session","--mode","rpc"],{input:'{"type":"get_state"}\n{"type":"get_commands"}\n'});
+  const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const state = replies.find(r=>r.command==="get_state").data;
+  assert.equal(state.model.provider,"ud-custom");
+  assert.equal(state.model.contextWindow,32768);
+  assert.equal(state.model.maxTokens,8192);
+  assert.equal(state.thinkingLevel,"xhigh");
+  const commands=replies.find(r=>r.command==="get_commands").data.commands.map(c=>c.name);
+  for (const name of ["ud","ud-suite","tasks","autoresearch","subagents","skill:ud-research"])
+    assert.ok(commands.includes(name),name);
+  assert.ok(!commands.includes("skill:autoresearch-create"));
+  const write = (file,data) => writeFileSync(join(agent,file),JSON.stringify(data));
+  const stored = read(pinFile);
+  assert.equal(stored.baseUrl,url);
+  assert.equal(stored.api,"openai-completions");
+  assert.match(run(["doctor"]),/默认服务 已配置/);
+  stored.contexts.sample.checkedAt = 0;
+  write(pinFile,stored);
+  const rpc = run(["--no-session","--mode","rpc"],{input:'{"type":"get_state"}\n{"type":"prompt","message":"/ud context"}\n{"type":"prompt","message":"/ud status"}\n',
+    env:{...env,PI_OFFLINE:"",NODE_OPTIONS:"--import="+pathToFileURL(mock).href,
+      UD_TEST_META:JSON.stringify({context_length:131072,max_output_tokens:4096})}});
+  const events = rpc.trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  const changed = events.find(e=>e.command==="get_state").data.model;
+  assert.equal(changed.contextWindow,131072);
+  assert.equal(changed.maxTokens,4096);
+  const notices = events.filter(e=>e.method==="notify").map(e=>e.message).join("\n");
+  assert.match(notices,/超过 114688 时自动压缩/);
+  assert.match(notices,/产物取证 re_probe/);
+  assert.match(notices,/文件改写 re_patch/);
+  const restricted = run(["--no-session","--no-tools","--mode","rpc"],
+    {input:'{"type":"prompt","message":"/ud status"}\n'});
+  assert.match(restricted,/产物取证 已禁用/);
+  assert.match(restricted,/文件改写 已禁用/);
+  assert.match(run(["doctor"]),/131072 tokens/);
+  const pin = read(pinFile);
+  pin.contexts.sample.checkedAt = 0;
+  write(pinFile, pin);
+  const launch = meta => run(["--no-session","--mode","rpc"],{input:'{"type":"get_state"}\n',
+    env:{...env,PI_OFFLINE:"",NODE_OPTIONS:"--import="+pathToFileURL(mock).href,UD_TEST_META:meta}});
+  launch("invalid");
+  assert.ok(read(pinFile).contexts.sample.failedAt > 0);
+  launch('{"context_length":262144}');
+  assert.match(run(["doctor"]),/131072 tokens/);
+  run(["logout"]);
+  assert.deepEqual(Object.keys(read("auth.json")),["other"]);
+  assert.ok(!read("models.json").providers["ud-custom"]);
+  assert.ok(!read("settings.json").defaultProvider);
+});

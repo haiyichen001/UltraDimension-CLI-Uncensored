@@ -1,0 +1,200 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {spawn,spawnSync,execFileSync} from "node:child_process";
+import {createInterface} from "node:readline";
+import {once} from "node:events";
+import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
+import {join,resolve} from "node:path";
+import {tmpdir} from "node:os";
+const root=mkdtempSync(join(tmpdir(),"UD test 中文 "));
+const entry=resolve(process.env.UD_TEST_ENTRY || join(import.meta.dirname,"../ud.mjs"));
+const node=process.env.UD_TEST_NODE||process.execPath;
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(path|pathext|systemroot|comspec|windir|programfiles|programfiles\(x86\)|systemdrive|lang|programdata)$/i.test(k)));
+Object.assign(env,{UD_HOME:join(root,"profile"),HOME:root,USERPROFILE:root,TEMP:root,TMP:root,TMPDIR:root,
+  APPDATA:root,LOCALAPPDATA:root,PI_OFFLINE:"1",
+  UD_TEST_TRACE:join(root,"trace.jsonl"),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:join(root,".gitconfig"),
+  NODE_OPTIONS:"--import="+new URL("./transport.mjs",import.meta.url).href});
+test.after(()=>rmSync(root,{recursive:true,force:true}));
+function run(args,actions=[],cwd=root) {
+  writeFileSync(env.UD_TEST_TRACE,"");
+  const r=spawnSync(node,[entry,...args],{env:{...env,UD_TEST_ACTIONS:JSON.stringify(actions)},cwd,
+    encoding:"utf8",timeout:90000,maxBuffer:8*1024*1024,input:"fake-key\n"});
+  assert.ifError(r.error);
+  assert.equal(r.status,0,r.stderr.slice(-1200)+r.stdout.slice(-1000));
+  assert.doesNotMatch(r.stderr,/Failed to load|extension error|Cannot find|TypeError:/i);
+  return r.stdout;
+}
+const lines=text=>text.trim().split(/\r?\n/).filter(Boolean).map(s=>JSON.parse(s));
+const trace=()=>lines(readFileSync(env.UD_TEST_TRACE,"utf8"));
+const text=r=>r?.content?.map(c=>c.text).join("\n")||"";
+function prompt(actions,{args=[],cwd=root,prompt="执行本次独立测试"}={}) {
+  const raw=run(["-p","--mode","json","--offline","--no-context-files","--no-mcp","--ud-continue","off",...args,prompt],actions,cwd);
+  return checkResults(lines(raw),actions);
+}
+function checkResults(events,actions) {
+  const ends=events.filter(e=>e.type==="tool_execution_end");
+  if(actions.some(([name])=>name==="subagent")) assert.equal(ends.filter(e=>e.toolName==="subagent_launch").length,2);
+  const results=ends.filter(e=>e.toolName!=="subagent_launch").map(e=>({...e.result,tool:e.toolName,error:e.isError}));
+  if(process.env.UD_TEST_DEBUG)console.log(results.map(r=>[r.tool,r.error,text(r).slice(0,450)]),trace().map(t=>t.reply));
+  assert.ok(events.some(e=>e.type==="agent_end"),JSON.stringify(events.slice(-3)).slice(-1000));
+  assert.deepEqual(results.map(r=>r.tool),actions.map(([name])=>name));
+  return results;
+}
+async function lab(cwd,actions) {
+  writeFileSync(env.UD_TEST_TRACE,"");
+  const child=spawn(node,[entry,"--mode","rpc","--offline","--no-context-files","--no-mcp","--ud-lab"],
+    {cwd,env:{...env,UD_TEST_ACTIONS:JSON.stringify(actions)},timeout:30000});
+  const done=once(child,"close"),events=[];
+  let error="";
+  child.stderr.on("data",b=>error+=b);
+  createInterface({input:child.stdout}).on("line",line=>{
+    const e=JSON.parse(line);
+    events.push(e);
+    if(e.type==="agent_end" || e.success===false) child.stdin.end();
+  });
+  child.stdin.write(JSON.stringify({type:"prompt",message:"/autoresearch resume"})+"\n");
+  const [code]=await done;
+  assert.equal(code,0,error+JSON.stringify(events.slice(-3)).slice(-900));
+  return checkResults(events,actions);
+}
+test.before(()=>run(["login","--base-url","https://example.invalid/v1","--key-stdin"]));
+test("Hermes persists corrections and scopes memory to the working directory",()=>{
+  const call=(action,text="蓝鲸")=>["ud_memory",{action,category:"memory",text}];
+  const a=prompt([call("add","蓝鲸版本七")],{prompt:"记住项目代号 蓝鲸样本513"});
+  assert.equal(a[0].error,false,text(a[0]));
+  const b=prompt([call("search"),["ud_history",{query:"蓝鲸样本513"}]]);
+  assert.ok(trace()[0].recalled);
+  assert.match(text(b[0]),/蓝鲸版本七/);
+  assert.match(text(b[1]),/startLine/);
+  const other=join(root,"other");mkdirSync(other);
+  const c=prompt([call("search"),["ud_history",{query:"蓝鲸样本513"}]],{cwd:other});
+  assert.equal(text(c[0]),"[]"); assert.equal(text(c[1]),"[]");
+  assert.ok(!trace()[0].recalled);
+  const d=prompt([call("remove","蓝鲸版本七"),call("search")]);
+  assert.equal(text(d[1]),"[]");
+});
+test("Braid detects unresolved work and Deep Research checks source gaps",()=>{
+  const verify=targetText=>["verify",{depth:"quick",target:"code",targetText}];
+  const checkpoint=n=>["research_checkpoint",{depth:"quick",round:1,total_sources:n,
+    sub_questions:[{question:"样本数",answered:true,confidence:90,source_count:n,best_source_tier:1}]}];
+  const deep=verify("const x=1;");
+  deep[1].depth="deep";
+  const r=prompt([verify("// TODO"),verify("const x=1;"),checkpoint(1),checkpoint(3),deep,checkpoint(-1)]);
+  assert.equal(r[0].details.passed,false);
+  assert.equal(r[1].details.passed,true);
+  assert.match(text(r[2]),/CONTINUE/);
+  assert.match(text(r[3]),/PROCEED/);
+  assert.match(text(r[4]),/fixture-defect/);
+  assert.ok(r[5].error);
+  assert.ok(!trace()[0].names.includes("experiment"));
+});
+test("tasks survive process restart and reject unsupported completion",()=>{
+  const session=join(root,"plan.jsonl");
+  const args=["--session",session];
+  const plan=["task_plan",{title:"核对批次",objective:"核对批号",acceptance_criteria:["批号为 51"],
+    plan_steps:[{text:"读取批次记录",expectedOutput:"批号 51"}]}];
+  const a=prompt([plan],{args});
+  assert.match(text(a[0]),/Created task T1/);
+  const b=prompt([["task_resume",{}],["task_complete",{task_id:"T1",summary:"已完成",evidence_ids:[]}]],{args});
+  assert.match(text(b[0]),/核对批次|核对批号/);
+  assert.match(text(b[1]),/Plan step T1-S1 is not complete/);
+  writeFileSync(join(root,"batch.txt"),"批号 51");
+  const c=prompt([["read",{path:"batch.txt"}],
+    ["task_evidence",{task_id:"T1",type:"file",level:"static_read",passed:"true",summary:"批号为 51",
+      step_ids:["T1-S1"],criterion_ids:["T1-AC1"],references:["batch.txt"],
+      quality:{source:"batch.txt",reproducible:true,verifier:"tool",command:"read batch.txt",artifactRefs:["batch.txt"],observedOutput:"批号 51"}}],
+    ["task_update",{task_id:"T1",step_id:"T1-S1",step_status:"done",step_evidence_ids:["E1"]}],
+    ["task_complete",{task_id:"T1",summary:"核对通过",evidence_ids:["E1"],
+      criterion_results:[{criterionId:"T1-AC1",status:"satisfied",evidenceIds:["E1"]}]}]],{args});
+  assert.match(text(c[0]),/批号 51/);
+  assert.match(text(c[1]),/Recorded evidence E1/);
+  assert.match(text(c[3]),/Completed task T1/);
+});
+test("subagents run two isolated foreground reviews",()=>{
+  const r=prompt([["subagent",{async:false,tasks:["RED","BLUE"].map(color=>({agent:"reviewer",task:"RETURN_"+color}))}]],
+    {prompt:"并行委派两个子智能体核查颜色"});
+  for(const c of ["RED","BLUE"]) assert.ok(trace().some(t=>t.reply==="CHILD_"+c)&&text(r[0]).includes("CHILD_"+c),text(r[0]));
+  for(const child of trace().filter(t=>t.reply.startsWith("CHILD_"))) {
+    assert.ok(child.names.includes("read"));
+    assert.ok(!child.names.some(n=>["write","edit","bash","subagent"].includes(n)));
+  }
+  assert.ok(!r[0].error,text(r[0]));
+});
+test("autoresearch runs a bounded Git benchmark and checks",async()=>{
+  const cwd=join(root,"lab"),auto=join(cwd,".auto");
+  mkdirSync(auto,{recursive:true});
+  const git=(...args)=>execFileSync("git",args,{cwd,env,encoding:"utf8"});
+  git("init","-q");
+  git("config","user.name","UD test");
+  git("config","user.email","test@example.invalid");
+  writeFileSync(join(cwd,"score.txt"),"7");
+  git("add","score.txt");
+  git("commit","-qm","baseline");
+  writeFileSync(join(auto,"prompt.md"),"Run one measurement.");
+  writeFileSync(join(auto,"config.json"),'{"maxIterations":1}');
+  writeFileSync(join(auto,"measure.sh"),'#!/usr/bin/env bash\necho "METRIC score=$(cat score.txt)"\n',{mode:0o755});
+  writeFileSync(join(auto,"checks.sh"),'#!/usr/bin/env bash\ntest "$(cat score.txt)" = 7\n',{mode:0o755});
+  const r=await lab(cwd,[["experiment_set",{name:"Baseline",metric_name:"score",metric_unit:"ms",direction:"lower",max_iterations:1}],
+    ["experiment",{description:"baseline",timeout_seconds:10}]]);
+  assert.ok(r.every(x=>!x.error),r.map(text).join("\n"));
+  const log=lines(readFileSync(join(auto,"log.jsonl"),"utf8"));
+  assert.equal(log.filter(x=>x.metric===7).length,1,text(r[1]));
+  assert.equal(r[1].details.checksPass,true);
+  assert.match(text(r[1]),/1 experiments \/ 1 max/);
+  assert.equal(git("status","--porcelain").trim(),"");
+});
+test("UD preserves ZIP format across probe scopes and propagates failed writes",()=>{
+  const path="empty.zip";
+  const data=Buffer.alloc(22);
+  data.writeUInt32LE(0x06054b50);
+  writeFileSync(join(root,path),data);
+  const r=prompt([["re_probe",{path}],["re_probe",{path,scope:"overview"}],
+    ["re_probe",{path,scope:"strings"}],["re_patch",{path,ops:[{at:23,bytes:"00"}]}]]);
+  for(const result of r.slice(0,3)) assert.equal(result.details.format,"ZIP",text(result));
+  assert.equal(r[3].error,true);
+  assert.match(text(r[3]),/越界/);
+  assert.deepEqual(readFileSync(join(root,path)),data);
+});
+test("UD registers one local probe and keeps comparison and inspection read-only",()=>{
+  const path="sample.txt";
+  writeFileSync(join(root,path),"sample-one\0sample-two\0");
+  const r=prompt([["re_probe",{path}],["re_probe",{path,scope:"strings",grep:"two"}],
+    ["re_patch",{path}],["re_patch",{path,compare:path}]]);
+  for(const name of ["re_probe","re_patch"]) assert.equal(trace()[0].names.filter(n=>n===name).length,1);
+  assert.ok(r.every(x=>!x.error),r.map(text).join("\n"));
+  assert.match(text(r[0]),/只读实测/);
+  assert.match(text(r[1]),/sample-two/);
+  assert.doesNotMatch(text(r[1]),/sample-one/);
+  assert.equal(r[2].details.written,false);
+  assert.equal(r[3].details.same,true);
+  assert.equal(r[3].details.written,false);
+});
+test("restricted invocation excludes the suite",()=>{
+  prompt([],{args:["--no-tools"]});
+  assert.ok(!trace()[0].names.some(n=>["task_plan","subagent","verify","research_checkpoint","ud_memory","re_probe","re_patch"].includes(n)));
+});
+test("non-persistent sessions exclude project memories",()=>{
+  const r=prompt([["ud_memory",{action:"add",category:"memory",text:"do not save"}]],{args:["--no-session"]});
+  assert.ok(r[0].error);
+  assert.match(text(r[0]),/未启用持久记忆/);
+});
+test("Pi Web permits UD's pure checkpoint but still blocks machine tools in the same turn",()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
+  delete env.PI_OFFLINE;
+  try {
+    // Expired handles pass through Pi Web's real guard without using the network.
+    const actions=[["web_open",{url:"W9999"}],
+      ["research_checkpoint",{depth:"quick",round:1,total_sources:0,
+        sub_questions:[{question:"样本",answered:false,confidence:0,source_count:0,best_source_tier:3}]}],
+      ["read",{path:"batch.txt"}],["re_probe",{path:"batch.txt"}],["re_patch",{path:"batch.txt"}],["ud_memory",{action:"search",category:"memory",text:"test"}]];
+    const raw=run(["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","只核对一次来源，不要补查。"],actions);
+    const r=checkResults(lines(raw),actions);
+    assert.match(text(r[0]),/编号已过期或不存在/);
+    assert.match(text(r[1]),/CONTINUE/);
+    for(const blocked of r.slice(2)) assert.match(text(blocked),/避免外部资料触发本机操作/);
+  } finally {
+    env.PI_OFFLINE="1";
+    rmSync(config,{force:true});
+  }
+});

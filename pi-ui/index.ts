@@ -1,0 +1,168 @@
+import { homedir } from "node:os";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { clean, clip, elapsedTime, hideSkillWarnings, split, welcome, workingFrames, type SessionInfo } from "./layout.ts";
+import { registerTools } from "./tools.ts";
+import { sessionTitles } from "./title.ts";
+
+function sessionInfo(pi: ExtensionAPI, ctx: ExtensionContext, ud: boolean): SessionInfo {
+  const model = ctx.model;
+  return {
+    model: clean(model?.id ?? "未选择模型"),
+    provider: clean(model?.provider ?? "—"),
+    thinking: pi.getThinkingLevel(),
+    context: model?.contextWindow,
+    web: pi.getActiveTools().includes("web_search"),
+    ud,
+  };
+}
+
+function windowSize(size?: number) {
+  if (size === 1_000_000 || size === 1_048_576) return "1M";
+  return size && size % 1024 === 0 ? size / 1024 + "K" : size?.toLocaleString("en-US") ?? "—";
+}
+
+export default function ui(pi: ExtensionAPI) {
+  registerTools(pi);
+  const titles = sessionTitles(pi);
+  pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
+  let compactHeader = false;
+  let run: { start: number; tools: number; errors: number; tokens: number; failed: boolean } | undefined;
+  let clock: NodeJS.Timeout | undefined;
+  function resetRun() {
+    clearInterval(clock);
+    clock = undefined;
+    run = undefined;
+  }
+  pi.on("session_shutdown", () => { titles.reset(); resetRun(); });
+  pi.on("session_start", (event, ctx) => {
+    resetRun();
+    if (ctx.mode !== "tui") return;
+    titles.start(ctx);
+    compactHeader = event.reason === "resume" || event.reason === "fork" ||
+      ctx.sessionManager.getBranch().some(entry => entry.type === "message");
+    const ud = pi.getCommands().some(command => command.name === "ud");
+    const read = () => sessionInfo(pi, ctx, ud);
+    // The transcript starts at the top left. Editor widgets live in the bottom dock.
+    ctx.ui.setHeader(tui => {
+      let last = "", lines: string[] = [];
+      let firstFrame = true;
+      return {
+        invalidate() { last = ""; },
+        render(width) {
+          if (!process.argv.includes("--verbose")) hideSkillWarnings(tui.children, this);
+          if (firstFrame) {
+            firstFrame = false;
+            titles.show(ctx);
+          }
+          const rows = tui.terminal.rows;
+          const info = read();
+          const key = JSON.stringify([width, rows, info, compactHeader]);
+          if (key !== last) {
+            lines = welcome(info, width, rows, compactHeader);
+            last = key;
+          }
+          return lines;
+        },
+      };
+    });
+
+    class BrandEditor extends CustomEditor {
+      protected renderTopBorder(width: number, hidden: number) {
+        if (hidden || width < 26) return super.renderTopBorder(width, hidden);
+        const theme = ctx.ui.theme;
+        const title = theme.fg("accent", " ● ") + theme.bold("UltraDimension") + theme.fg("accent", " › ");
+        return title + this.borderColor("─".repeat(width - visibleWidth(title)));
+      }
+    }
+    ctx.ui.setEditorComponent((tui, theme, keys) => new BrandEditor(tui, theme, keys));
+    ctx.ui.setWorkingIndicator({
+      frames: workingFrames(),
+      intervalMs: 150,
+    });
+    ctx.ui.setWorkingMessage("处理中");
+    ctx.ui.setFooter((tui, theme, data) => {
+      const unsubscribe = data.onBranchChange(() => tui.requestRender());
+      let lastLeaf: string | undefined, usage: ReturnType<typeof ctx.getContextUsage>;
+      const pwd = ctx.cwd === homedir() ? "~" : ctx.cwd;
+      return {
+        dispose: unsubscribe,
+        invalidate() { lastLeaf = undefined; },
+        render(width) {
+          const info = read();
+          const key = [ctx.sessionManager.getLeafId(), info.provider, info.model, info.context].join("|");
+          if (lastLeaf !== key) {
+            usage = ctx.getContextUsage();
+            lastLeaf = key;
+          }
+          const percent = usage?.percent;
+          const pct = percent == null ? "?" : percent > 0 && percent < 0.1 ? "<0.1%" :
+            (percent > 0 && percent < 10 ? Number(percent.toFixed(1)) : Math.round(percent)) + "%";
+          const ctxText = pct + "/" +
+            windowSize(usage?.contextWindow ?? info.context);
+          const usageText = theme.fg((percent ?? 0) >= 80 ? "warning" : "muted", ctxText);
+          const web = theme.fg(info.web ? "success" : "dim", info.web ? "  Web ON" : "  Web OFF");
+          const fits = (left: string, right: string) => visibleWidth(left) + 2 + visibleWidth(right) <= width;
+          let right = theme.fg("accent", info.thinking) + "  " + usageText;
+          if (width >= 40 && fits(info.model, right + web)) right += web;
+          if (!fits(info.model, right) && fits(info.model, usageText)) right = usageText;
+          const entries = data.getExtensionStatuses();
+          const version = clean(entries.get("ud-version") ?? "");
+          const uncensored = version && /-Uncensored$/i.test(info.model);
+          const badge = version ? theme.fg("thinkingText", version + (uncensored ? " Uncensored" : "")) : "";
+          const full = info.provider + " · " + info.model;
+          const model = width >= 76 && fits(full, right) ? full : info.model;
+          const branch = data.getGitBranch();
+          const path = clean(pwd + (branch ? "  (" + branch + ")" : ""));
+          const statuses = [...entries].filter(([key]) => key !== "ud-version")
+            .map(([, value]) => clean(value)).filter(Boolean).join("   ");
+          const first = split(theme.fg("muted", model), right, width);
+          if (!badge) return [first, split(theme.fg("dim", path), theme.fg("muted", statuses), width)];
+          // Reserve the version and model label before fitting the directory and live statuses.
+          const room = width - visibleWidth(badge) - 2;
+          if (room < 1) return [first, clip(badge, width)];
+          const status = clip(theme.fg("muted", statuses), room);
+          const directory = room - visibleWidth(status) >= 4 ? theme.fg("dim", " · " + path) : "";
+          return [first, split(badge + directory, status, width)];
+        },
+      };
+    });
+  });
+
+  // A transient widget never enters the conversation or model context.
+  pi.on("agent_start", (_, ctx) => {
+    if (ctx.mode !== "tui" || run) return;
+    compactHeader = true;
+    ctx.ui.setWidget("ud-summary", undefined);
+    const start = performance.now();
+    run = { start, tools: 0, errors: 0, tokens: 0, failed: false };
+    const tick = () => ctx.ui.setWorkingMessage("处理中 · " + elapsedTime(performance.now() - start));
+    tick();
+    clock = setInterval(tick, 1000).unref();
+  });
+  pi.on("tool_execution_end", event => {
+    if (!run) return;
+    run.tools++;
+    if (event.isError) run.errors++;
+  });
+  pi.on("message_end", ({ message }) => {
+    if (!run || message.role !== "assistant") return;
+    run.tokens += message.usage.totalTokens;
+    run.failed = message.stopReason === "error";
+  });
+  pi.on("agent_settled", (event, ctx) => {
+    if (!run || ctx.mode !== "tui") return;
+    titles.settled(ctx, !event.aborted && !run.failed);
+    const label = event.aborted ? "已中断" : run.failed ? "失败" : "完成";
+    const duration = performance.now() - run.start;
+    const stats = [label, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)), "工具 " + run.tools,
+      run.errors && "工具错误 " + run.errors, run.tokens.toLocaleString("en-US") + " tokens"];
+    const color = run.failed ? "error" : event.aborted || run.errors ? "warning" : "dim";
+    resetRun();
+    ctx.ui.setWorkingMessage("处理中");
+    ctx.ui.setWidget("ud-summary", (_, theme) => ({
+      render: width => [clip(theme.fg(color, " " + stats.filter(Boolean).join(" · ")), width)],
+      invalidate() {},
+    }));
+  });
+}

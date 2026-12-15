@@ -1,0 +1,31 @@
+// Local Pi launchers use the existing .pi profile. Do not bootstrap the
+// distribution or change the user's default provider, sessions or credentials.
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+
+const args = process.argv.slice(2);
+const custom = process.env.PI_CODING_AGENT_DIR && resolve(process.env.PI_CODING_AGENT_DIR);
+process.env.UD_HOME = custom ? dirname(custom) : join(homedir(), ".pi");
+const profile = await import("../cli/lib/profile.mjs");
+if (["--help","-h"].includes(args[0])) {
+  console.log(`UltraDimension
+ud                     开始会话
+ud --resume            恢复会话
+ud --continue          继续最近的会话
+ud --model <id>        选择模型
+ud --thinking <level>  选择推理档位
+ud --offline           跳过联网检查
+ud --version           显示版本
+${profile.modelHelp}
+会话中输入 /ud help 查看更多命令。`);
+} else if (["login","logout","use","models"].includes(args[0])) {
+  try {
+    if (custom && basename(custom) !== "agent") throw Error("开发入口的自定义配置目录需以 agent 结尾");
+    await profile.modelCommand(args);
+  } catch(error) {
+    console.error("ud: " + error.message);
+    process.exitCode = 1;
+  }
+} else if (!custom && profile.mayRefresh(args)) {
+  await profile.syncContext(true);
+}

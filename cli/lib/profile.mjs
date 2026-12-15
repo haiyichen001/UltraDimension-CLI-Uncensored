@@ -1,0 +1,305 @@
+import { parseArgs } from "node:util";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { team } from "./team.mjs";
+import { applyModelContext, clearManagedBudget } from "./context.mjs";
+
+export const app = resolve(import.meta.dirname, "..");
+export const pkg = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
+if (process.env.UD_HOME && !isAbsolute(process.env.UD_HOME)) throw Error("UD_HOME 须为绝对路径");
+export const home = resolve(process.env.UD_HOME || join(homedir(), ".ud"));
+export const agent = join(home, "agent");
+const defaultProvider = "ud-custom";
+export const runtime = "extensions/pi-web/runtime.json";
+export function read(name) {
+  const file = join(agent, name);
+  if (!existsSync(file)) return {};
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    if (data && typeof data === "object" && !Array.isArray(data)) return data;
+  } catch {}
+  throw Error("配置无法读取，未覆盖 " + file);
+}
+function write(name, data) {
+  const file = join(agent, name);
+  if (existsSync(file) && readFileSync(file).equals(Buffer.from(data))) return;
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = file + "." + randomUUID();
+  writeFileSync(tmp, data, { flag: "wx", mode: 0o600 });
+  renameSync(tmp, file);
+}
+export const save = (name, data) => write(name, JSON.stringify(data, null, 2) + "\n");
+export function prepare() {
+  const assets = join(app, "assets");
+  const settings = read("settings.json");
+  const stamp = "ud/distribution.json";
+  const previous = read(stamp);
+  for (const entry of readdirSync(assets, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const name = file.slice(assets.length + 1);
+    const data = readFileSync(file);
+    if (!previous.version && existsSync(join(agent, name)) && !readFileSync(join(agent, name)).equals(data))
+      throw Error("检测到已有同名文件，请选择独立的 UD_HOME 目录。");
+    write(name, data);
+  }
+  team(app,agent,write);
+  save("settings.json", { theme: "ultradimension", quietStartup: true, defaultThinkingLevel: "xhigh", ...settings });
+  save(stamp, { version: pkg.version });
+}
+async function question(prompt, hidden = false) {
+  if (!process.stdin.isTTY) throw Error("非交互登录请提供 --base-url 并使用 --key-stdin");
+  const output = hidden ? new Writable({ write(_data, _enc, cb) { cb(); } }) : process.stderr;
+  const rl = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
+  process.stderr.write(prompt);
+  try { return (await rl.question("")).trim(); }
+  finally { rl.close(); if (hidden) process.stderr.write("\n"); }
+}
+const stateFile = id => "ud/providers/" + id + ".json";
+function profile(id) {
+  const state = read(stateFile(id)), settings = read("settings.json"), models = read("models.json");
+  const auth = read("auth.json");
+  const config = models.providers?.[id];
+  return {id, state, settings, models, auth, config, key:auth[id]?.key};
+}
+function assertPin(p) {
+  if (!p.config || !p.state.baseUrl || p.config.baseUrl !== p.state.baseUrl ||
+      (p.state.api && p.config.api !== p.state.api))
+    throw Error("服务地址或协议与登录记录不符，请检查配置或重新登录 " + p.id);
+}
+function saveProfile(p) {
+  save(stateFile(p.id), p.state);
+  save("models.json",p.models);
+  save("settings.json",p.settings);
+}
+const usage = 'ud login [--provider 名称] [--base-url 地址] [--api chat|responses|anthropic|gemini] [--model ID] [--manual] [--key-stdin]';
+const providerFlag = {provider:{type:"string"}};
+function loginOptions(args) {
+  const {values:v} = parseArgs({args, options:{...providerFlag,
+    "base-url":{type:"string"},api:{type:"string"},model:{type:"string"},
+    "key-stdin":{type:"boolean"},manual:{type:"boolean"},"no-key":{type:"boolean"},
+    tools:{type:"string"},vision:{type:"string"},reasoning:{type:"string"},
+    "context-window":{type:"string"},"max-output":{type:"string"},
+  }});
+  const overrides = {};
+  for (const field of ["vision","tools","reasoning"]) if (v[field] !== undefined) {
+    const value = v[field];
+    if (!["on","off"].includes(value) && !(field==="reasoning" && value==="xhigh"))
+      throw Error("--"+field+" 需要 on/off，reasoning 也可用 xhigh");
+    overrides[field] = value !== "off";
+    if (field==="reasoning") overrides.xhigh = value==="xhigh";
+  }
+  for (const field of ["context-window","max-output"]) if (v[field] !== undefined) {
+    const n = Number(v[field]);
+    if (!Number.isSafeInteger(n) || n < (field==="context-window"? 1024 : 1)) throw Error("无效的 --"+field);
+    overrides[field==="context-window"?"contextWindow":"maxTokens"] = n;
+  }
+  if ((v.manual || Object.keys(overrides).length) && !v.model) throw Error("手动配置需要 --model ID");
+  return {v,overrides};
+}
+
+async function mergeCatalog(p, rows, requested) {
+  const {describe} = await import("./catalog.mjs");
+  const {id,state,config,settings} = p;
+  const existing = new Map(config.models.map(m=>[m.id,m]));
+  const contexts = state.contexts ??= {};
+  const tools = state.tools ??= {};
+  for (const row of rows) {
+    const previous = existing.get(row.id);
+    const overrides = state.overrides?.[row.id] ?? {};
+    const info = describe(row,config.api,previous,overrides);
+    const target = info.model;
+    if (info.tools !== undefined) tools[row.id] = info.tools;
+    if (config.api === "openai-completions" && target.reasoning)
+      target.compat = {supportsReasoningEffort:true,...target.compat};
+    const holder = {context:contexts[row.id]};
+    if (overrides.contextWindow) target.contextWindow = overrides.contextWindow;
+    if (overrides.maxTokens) target.maxTokens = overrides.maxTokens;
+    applyModelContext(id,target,settings,holder,row.discovered === false ? undefined : row,info.defaults);
+    contexts[row.id] = holder.context;
+    existing.set(row.id,target);
+  }
+  config.models = [...existing.values()];
+  if (requested && !existing.has(requested)) throw Error("清单中没有所选模型，指定已知 ID 可加 --manual");
+}
+
+export async function login(args) {
+  const {v,overrides} = loginOptions(args);
+  const {checkProvider,checkId,protocol,endpoint,discover} = await import("./catalog.mjs");
+  if (!args.length && process.stdin.isTTY) {
+    v.provider = await question("服务商名称（回车使用 " + defaultProvider + "）  ") || defaultProvider;
+    checkProvider(v.provider);
+    if (!read(stateFile(v.provider)).api)
+      v.api = await question("协议 chat / responses / anthropic / gemini（默认 chat）  ") || "chat";
+  }
+  const id = checkProvider(v.provider ?? defaultProvider);
+  const p = profile(id);
+  if (v.model !== undefined) checkId(v.model);
+  if (!p.state.baseUrl && (p.config || p.auth[id])) throw Error("此名称已有独立配置，请使用其他 --provider 名称");
+  const api = protocol(v.api ?? p.state.api ?? "chat");
+  const raw = v["base-url"] || p.state.baseUrl || await question("服务地址  ");
+  const baseUrl = endpoint(raw,api);
+  if (p.state.baseUrl && (baseUrl !== p.state.baseUrl || api !== (p.state.api ?? "openai-completions")))
+    throw Error("服务地址和协议已固定，换用新名称或先注销该服务");
+  let key = "";
+  if (v["no-key"]) {
+    if (v["key-stdin"] || !["localhost","127.0.0.1","[::1]"].includes(new URL(baseUrl).hostname))
+      throw Error("--no-key 仅供本机无密钥服务使用");
+    key = "local";
+  } else if (v["key-stdin"]) {
+    if (process.stdin.isTTY) throw Error("请通过管道输入密钥，或直接运行 ud login");
+    for await (const chunk of process.stdin) key += chunk;
+    key = key.trim();
+  } else key = await question("API Key（输入隐藏）  ",true);
+  if (!/^[!-~]+$/.test(key)) throw Error("密钥为空或含非法字符");
+  const rows = v.manual ? [{id:v.model,discovered:false}] : await discover(baseUrl,api,key);
+  if (JSON.stringify(p) !== JSON.stringify(profile(id))) throw Error("登录期间配置已变化，请重试");
+  const current = p.settings.defaultProvider === id ? p.settings.defaultModel : undefined;
+  const pick = v.model ?? (rows.some(row=>row.id===current) ? current : rows[0].id);
+  if (!rows.some(row=>row.id===pick)) throw Error("清单中没有所选模型，指定已知 ID 可加 --manual");
+  Object.assign(p.state,{baseUrl,api,manual:v.manual===true && (!p.config || !!p.state.manual)});
+  if (Object.keys(overrides).length) {
+    const custom = p.state.overrides ??= {};
+    custom[pick] = {...custom[pick],...overrides};
+  }
+  p.config = {...p.config,name:id,api,baseUrl,models:p.config?.models??[]};
+  (p.models.providers ??= {})[id] = p.config;
+  await mergeCatalog(p,rows,pick);
+  p.settings.defaultModel = pick;
+  p.settings.defaultProvider = id;
+  p.auth[id] = {type:"api_key",key};
+  saveProfile(p);
+  save("auth.json",p.auth);
+  console.log((v.manual?"已手动配置，未验证连接":"已连接") + " " + id + " · " + p.config.models.length + " 个模型 · 默认 " + pick);
+}
+
+export function mayRefresh(args) {
+  return process.env.PI_OFFLINE !== "1" &&
+    !args.some(a => /^(?:--offline|--ud-eval|--list-models|--agent-dir|--help|-h|--version|-v|--pi-help|--provider|--model)(?:=|$)/.test(a));
+}
+
+export async function syncContext(online, id=read("settings.json").defaultProvider, force=false) {
+  if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) return;
+  const p = profile(id);
+  if (!p.state.baseUrl) {
+    if (force) throw Error("该服务未由 ud login 配置");
+    return;
+  }
+  assertPin(p);
+  const {state,settings,config,key} = p;
+  const name = settings.defaultProvider===id ? settings.defaultModel : config.models[0]?.id;
+  const last = state.contexts?.[name];
+  const age = Date.now() - (last?.checkedAt ?? 0);
+  const retry = Date.now() - (last?.failedAt ?? state.failedAt ?? 0);
+  if (force && !key) throw Error("该服务缺少凭据");
+  const refresh = force || (online && key && !state.manual &&
+    (age < 0 || age >= 86_400_000) && (retry < 0 || retry >= 900_000));
+  if (refresh) {
+    const {discover,endpoint,protocol} = await import("./catalog.mjs");
+    const api = protocol(config.api);
+    const base = endpoint(state.baseUrl,api);
+    let rows;
+    try { rows = await discover(base,api,key,force?15000:2500); }
+    catch (e) { if (force) throw e; }
+    if (JSON.stringify(p) !== JSON.stringify(profile(id))) {
+      if (force) throw Error("配置已变化，请重试");
+      return;
+    }
+    if (rows) {
+      await mergeCatalog(p,rows);
+      delete state.failedAt;
+    }
+    if (!rows?.some(row=>row.id===name)) {
+      state.failedAt = Date.now();
+      if (last) last.failedAt = state.failedAt;
+    }
+  }
+  saveProfile(p);
+  return config.models.find(m=>m.id===name);
+}
+
+export function logout(args=[]) {
+  const {values} = parseArgs({args,options:providerFlag});
+  const id = values.provider ?? read("settings.json").defaultProvider;
+  if (!id) throw Error("没有默认服务，请用 --provider 指定要注销的服务");
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) throw Error("无效的服务商名称");
+  const p = profile(id);
+  if (!p.state.baseUrl) throw Error("该服务未由 ud login 配置");
+  for (const context of Object.values(p.state.contexts ?? {})) clearManagedBudget(p.settings,{context});
+  delete p.auth[id];
+  delete p.models.providers?.[id];
+  if (p.settings.defaultProvider === id) {
+    delete p.settings.defaultProvider;
+    delete p.settings.defaultModel;
+  }
+  p.state = {};
+  save("auth.json",p.auth);
+  saveProfile(p);
+  console.log("已清除 " + id + " 的本地登录，保留历史会话和其他账号。");
+}
+export function signedIn() {
+  const {defaultProvider: current} = read("settings.json");
+  const auth = read("auth.json");
+  let active = false;
+  for (const [id,config] of Object.entries(read("models.json").providers ?? {})) {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) continue;
+    const state = read(stateFile(id));
+    if (!state.baseUrl) continue;
+    assertPin({id,config,state});
+    if (id === current) active = Boolean(auth[id]?.key);
+  }
+  return active;
+}
+
+export async function modelsCommand(args) {
+  const {values:v} = parseArgs({args,options:{...providerFlag,refresh:{type:"boolean"}}});
+  const settings = read("settings.json");
+  if (v.refresh) {
+    const id = v.provider ?? settings.defaultProvider;
+    if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) throw Error("请用 --provider 指定服务");
+    await syncContext(true,id,true);
+  }
+  const lines = [];
+  for (const [id,config] of Object.entries(read("models.json").providers ?? {})) {
+    if (v.provider && id !== v.provider) continue;
+    const tools = /^[a-z][a-z0-9_-]{0,63}$/.test(id) ? read(stateFile(id)).tools : undefined;
+    for (const item of config.models ?? []) {
+      const active = id===settings.defaultProvider && item.id===settings.defaultModel;
+      const support = tools?.[item.id];
+      lines.push((active?"* ":"  ") + id + "/" + item.id + "  " + (item.api ?? config.api) +
+        "  上下文 " + (item.contextWindow??"?") + "  视觉 " + (item.input?.includes("image")?"开":"关") +
+        "  工具 " + (support===undefined?"自动":support?"开":"关") +
+        "  推理 " + (item.reasoning?(item.thinkingLevelMap?.xhigh?"xhigh":"开"):"关"));
+    }
+  }
+  console.log(lines.join("\n") || "没有匹配的自定义模型，运行 ud login 添加，或 ud --list-models 查看内置模型");
+}
+export function useModel(args) {
+  const [ref] = args;
+  const i=ref?.indexOf("/")??-1;
+  if (args.length!==1 || i<1) throw Error("用法 ud use 服务商/模型ID");
+  const id=ref.slice(0,i), name=ref.slice(i+1);
+  const models=read("models.json");
+  if (!models.providers?.[id]?.models?.some(m=>m.id===name)) throw Error("未找到模型，运行 ud models 查看");
+  const settings=read("settings.json");
+  save("settings.json",{...settings,defaultProvider:id,defaultModel:name});
+  console.log("新会话默认模型 " + ref);
+}
+export const modelHelp = [
+  usage, "ud models [--provider 名称] [--refresh]    查看或刷新模型",
+  "ud use 服务商/模型ID    切换默认模型", "ud logout [--provider 名称]    注销指定服务，省略名称时注销当前默认服务",
+  "登录时可用 --model ID 配合 --vision on|off、--tools on|off、--reasoning on|off|xhigh、--context-window N、--max-output N",
+  "--manual 跳过模型清单，--no-key 仅限无认证的本机接口",
+].join("\n");
+export async function modelCommand([command,...args]) {
+  switch(command) {
+    case "login": return args.includes("--help") ? console.log(modelHelp) : login(args);
+    case "logout": return logout(args);
+    case "models": return modelsCommand(args);
+    case "use": return useModel(args);
+  }
+}

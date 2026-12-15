@@ -1,0 +1,38 @@
+// Local, network-free OpenAI transport. Pi and every extension run normally.
+import { appendFileSync } from "node:fs";
+const actions=JSON.parse(process.env.UD_TEST_ACTIONS);
+let step=0, serial=0;
+const transport=async (input,init)=>{
+  const url=typeof input==="string"?input:input.url??String(input);
+  if (url==="https://example.invalid/v1/models")
+    return Response.json({data:[{id:"sample"}]});
+  if(url!=="https://example.invalid/v1/chat/completions") throw Error("Unexpected outbound request");
+  const body=JSON.parse(init?.body ?? await input.text());
+  const names=(body.tools||[]).map(t=>t.function.name);
+  const last=JSON.stringify(body.messages.at(-1));
+  const child=last.match(/RETURN_(RED|BLUE)/);
+  let action;
+  if(last.includes("meticulous verification reviewer")) {
+    action=JSON.stringify({issues:["fixture-defect"],suggestions:["fix fixture"],confidence:0.1});
+  } else if(names.includes("submit_plan_semantic_assessment")) {
+    const one={value:"one",confidence:1};
+    action=["submit_plan_semantic_assessment",{steps:[{index:0,specific:{value:true,confidence:1},
+      actionCount:one,outputCount:one,verificationCount:one,hiddenSubtasks:{value:false,confidence:1}}]}];
+  } else if(names.includes("submit_evidence_semantic_assessment")) {
+    action=["submit_evidence_semantic_assessment",{decision:"supported",confidence:1,issues:[]}];
+  } else if(child && !names.includes("subagent")) action="CHILD_"+child[1];
+  else action=actions[step++]??"END_UD_TEST";
+  if (step>actions.length+3) throw Error("Unexpected continuation");
+  const tool=Array.isArray(action);
+  const recalled=body.messages.some(m=>m.role==="system" && JSON.stringify(m.content).includes("蓝鲸版本七"));
+  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,reply:tool?action[0]:action})+"\n");
+  const delta=tool ? {role:"assistant",tool_calls:[{index:0,id:"call_"+(++serial),type:"function",
+    function:{name:action[0],arguments:JSON.stringify(action[1])}}]} : {role:"assistant",content:action};
+  const chunk=(delta,reason)=>"data: "+JSON.stringify({id:"chatcmpl-ud-"+serial,object:"chat.completion.chunk",
+    model:body.model,created:1,choices:[{index:0,delta,finish_reason:reason}]})+"\n\n";
+  return new Response(chunk(delta,null)+chunk({},tool?"tool_calls":"stop")+"data: [DONE]\n\n",
+    {headers:{"content-type":"text/event-stream"}});
+};
+// Pi installs its own undici globals at startup. Keep this override in the
+// test child only, including any subsequent model-registry reconfiguration.
+Object.defineProperty(globalThis,"fetch",{get:()=>transport,set:()=>{},configurable:true});

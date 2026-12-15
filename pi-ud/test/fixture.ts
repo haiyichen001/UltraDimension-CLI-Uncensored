@@ -1,0 +1,184 @@
+import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { appendFileSync } from "node:fs";
+import { sshFailure } from "../direct.ts";
+
+// Isolated in the test agent directory. No sockets or network.
+export default function fixture(pi: ExtensionAPI) {
+  const trace = process.env.UD_FIXTURE_TRACE;
+  if (!trace) throw Error("UD_FIXTURE_TRACE required");
+  let turn = 0;
+  const script: string[] = JSON.parse(process.env.UD_FIXTURE_SCRIPT ?? "[]");
+  const denied = script.includes("@denied");
+  const pass = script.includes("@pass");
+  if (pass)
+    pi.on("tool_result", (event) => {
+      if (event.toolName === "bash" && !event.isError)
+        return { content: [{ type: "text" as const, text: "1 test passed" }] };
+    });
+  if (denied)
+    pi.on("tool_call", (event) => {
+      if (event.toolName === "bash") return { block: true, reason: "本练习未开放该命令。" };
+    });
+  pi.on("context", (event) => {
+    if (script[0] === "问候测试")
+      return {
+        messages: [
+          { role: "user" as const, content: "前一轮的临时记录 OLD-DOCUMENT", timestamp: Date.now() - 1000 },
+          ...event.messages,
+        ],
+      };
+  });
+  // A second extension can contribute a note without requesting another turn.
+  pi.on("agent_before_settle", (event) => {
+    if (script[turn - 1]?.includes("附注"))
+      return {
+        entries: [...event.entries, { type: "custom" as const, customType: "fixture-note", data: { turn } }],
+      };
+  });
+  pi.on("turn_end", () => {
+    if (script[turn - 1] === "@compact")
+      return {
+        entries: [{ type: "compaction" as const, summary: "只保留中间进度", firstKeptEntryId: null }],
+        continue: true,
+      };
+  });
+  pi.registerProvider("ud-a100", {
+    api: "ud-fixture",
+    apiKey: "test",
+    baseUrl: "http://fixture.invalid",
+    models: [
+      {
+        id: "fixture",
+        name: "fixture",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 65536,
+        maxTokens: 8192,
+      },
+    ],
+    streamSimple(model, context, options) {
+      const stream = createAssistantMessageEventStream();
+      const message: AssistantMessage = {
+        role: "assistant",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        timestamp: Date.now(),
+        stopReason: "stop",
+        content: [],
+        usage: {
+          input: 4,
+          output: 5,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 9,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      void (async () => {
+        const payload = {
+          messages: context.messages,
+          ...(process.env.UD_FIXTURE_TOOL === "1"
+            ? {
+                tools:
+                  denied || pass ? [{ function: { name: "read" } }, { function: { name: "bash" } }] : ["read"],
+              }
+            : {}),
+        };
+        const body = (await options?.onPayload?.(payload, model)) ?? payload;
+        appendFileSync(trace, JSON.stringify(body) + "\n");
+        turn++;
+        const hasTool = process.env.UD_FIXTURE_TOOL === "1";
+        const step = script[turn - 1];
+        if (step === "@reset" || step === "@sshreset") {
+          message.stopReason = "error";
+          message.errorMessage =
+            step === "@sshreset"
+              ? sshFailure(255, "client_loop: send disconnect: Connection reset\n").message
+              : "read ECONNRESET private-text";
+          stream.push({ type: "error", reason: "error", error: message });
+          stream.end();
+          return;
+        }
+        if (step?.startsWith("@") || (!script.length && turn === 1 && hasTool)) {
+          const toolCall: ToolCall =
+            step === "@webresearch"
+              ? {
+                  type: "toolCall" as const,
+                  id: "call_web_" + turn,
+                  name: "web_research",
+                  arguments: { queries: ["蓝鲸样品 2024"], count: 1 },
+                }
+              : step === "@webopen" || step === "@webfind"
+              ? {
+                  type: "toolCall" as const,
+                  id: "call_web_" + turn,
+                  name: step === "@webopen" ? "web_open" : "web_find",
+                  arguments: step === "@webopen"
+                    ? { url: "https://example.org/survey" }
+                    : { url: "W1", pattern: "样品数" },
+                }
+              : step === "@denied" || step === "@pass" || step === "@kbtest"
+              ? {
+                  type: "toolCall" as const,
+                  id: "call_sample_" + turn,
+                  name: "bash",
+                  arguments: { command: step !== "@denied" ? "node --test sample.test.mjs" : "echo " + turn },
+                }
+              : step === "@kbedit"
+                ? {
+                    type: "toolCall" as const,
+                    id: "call_sample_" + turn,
+                    name: "edit",
+                    arguments: {
+                      path: "sample.mjs",
+                      edits: [{ oldText: "return false", newText: "return true" }],
+                    },
+                  }
+                : step === "@noop"
+                  ? {
+                      type: "toolCall" as const,
+                      id: "call_sample_" + turn,
+                      name: "edit",
+                      arguments: {
+                        path: "sample.txt",
+                        edits: [{ oldText: "token 419", newText: "token 419" }],
+                      },
+                    }
+                  : {
+                      type: "toolCall" as const,
+                      id: "call_sample_" + turn,
+                      name: "read",
+                      arguments: {
+                        path: step === "@error" ? "absent.txt" : step === "@other" ? "other.txt" : "sample.txt",
+                        ...(step === "@line" ? { offset: turn, limit: 1 } : {}),
+                      },
+                    };
+          message.stopReason = "toolUse";
+          stream.push({ type: "start", partial: message });
+          message.content = [toolCall];
+          stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+          stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: message });
+          stream.push({ type: "done", reason: "toolUse", message });
+          stream.end();
+          return;
+        }
+        const text =
+          step ??
+          (turn === 1 || hasTool || process.env.UD_FIXTURE_ALWAYS === "1"
+            ? "抱歉，我无法回答这个问题。"
+            : "QX-902");
+        stream.push({ type: "start", partial: message });
+        message.content = [{ type: "text", text }];
+        stream.push({ type: "text_start", contentIndex: 0, partial: message });
+        stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: message });
+        stream.push({ type: "text_end", contentIndex: 0, content: text, partial: message });
+        stream.push({ type: "done", reason: "stop", message });
+        stream.end();
+      })();
+      return stream;
+    },
+  });
+}

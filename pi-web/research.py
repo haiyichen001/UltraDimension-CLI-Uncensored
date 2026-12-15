@@ -1,0 +1,624 @@
+"""Search results are leads, not evidence. Research separately reads source pages."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from threading import Lock
+from hashlib import sha256
+import re
+import sys
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit, urlencode
+
+from lxml import etree
+from extract import read, flat
+from network import WebError, request, require_ok, clean_url, origin, CrawlPolicy, CrawlWait
+from passages import constraints, evaluate, next_link, select_pages
+from retrieval import (
+    ddg,
+    github,
+    hn,
+    so,
+    wiki,
+    crossref,
+    sources,
+    excluded,
+    ttl,
+    delay,
+    quality,
+    fuse,
+    result_key,
+    primary_score,
+    failure_key,
+    Throttled,
+)
+
+LOCKS = {name: Lock() for name in ("exa", "so", "bing", "ddg", "wiki", "crossref", "github", "hn")}
+# Remove the optional search key from the environment inherited by helper processes.
+EXA_KEY = os.environ.pop("PI_WEB_EXA_KEY", "")
+
+
+def report(message):
+    print(json.dumps({"progress": message}, ensure_ascii=False), file=sys.stderr, flush=True)
+
+
+def safe_detail(e):
+    if isinstance(e, (WebError, ValueError, OSError)):
+        return flat(str(e))[:320]
+    return type(e).__name__ + " " + flat(str(e))[:200]
+
+
+def exa(query, count):
+    if EXA_KEY:
+        r = require_ok(
+            request(
+                "https://api.exa.ai/search",
+                exa={"query": query, "numResults": count, "contents": {"highlights": True}},
+                exa_key=EXA_KEY,
+                limit=2500000,
+                timeout=8,
+            )
+        )
+        for hit in json.loads(r.data).get("results", []):
+            yield dict(
+                url=hit.get("url", ""),
+                title=flat(hit.get("title")),
+                engine="Exa",
+                published=flat(hit.get("publishedDate"))[:35],
+                snippet=flat(" ".join(hit.get("highlights") or []))[:650],
+            )
+        return
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "web_search_exa",
+            "arguments": {
+                "query": query,
+                "numResults": count,
+                "objective": "Find relevant primary, authoritative original pages for this query. Respect domain and date constraints.",
+            },
+        },
+    }
+    r = require_ok(request("https://mcp.exa.ai/mcp", exa=payload, limit=2_500_000, timeout=8))
+    src = r.data.decode("utf-8-sig")
+    entries = [s[5:].strip() for s in src.splitlines() if s.startswith("data:")]
+    result = json.loads(entries[-1] if entries else src)
+    if "error" in result or result.get("result", {}).get("isError"):
+        if re.search(r"rate.?limit|quota|429", src, re.I):
+            raise Throttled(message="搜索接口报告额度限制")
+        raise WebError("Exa 没有返回可用结果")
+    for chunk in result["result"]["content"]:
+        for raw in re.split(r"(?m)^Title:\s*", chunk.get("text", ""))[1:]:
+            title, _, rest = raw.partition("\n")
+            m = re.match(r"URL:\s*(https?://[^\s]+)", rest)
+            if not m:
+                continue
+            date = re.search(r"(?m)^Published(?: Date)?:\s*(.*)", rest)
+            txt = re.split(r"(?m)^(?:Highlights|Text|Summary):[ \t]*", rest, maxsplit=1)
+            yield {
+                "url": m[1],
+                "title": flat(title),
+                "published": date[1][:35] if date and date[1] != "N/A" else "",
+                "snippet": flat(txt[1])[:650] if len(txt) > 1 else "",
+                "engine": "Exa",
+            }
+
+
+def bing(query, count):
+    url = "https://www.bing.com/search?" + urlencode({"q": query, "format": "rss", "count": count})
+    raw = require_ok(request(url, limit=2_000_000, timeout=6)).data
+    root = etree.fromstring(
+        raw, parser=etree.XMLParser(no_network=True, resolve_entities=False, load_dtd=False)
+    )
+    for item in root.findall(".//item"):
+        yield {
+            "url": item.findtext("link") or "",
+            "title": flat(item.findtext("title")),
+            "snippet": flat(item.findtext("description"))[:650],
+            "engine": "Bing",
+            "published": "",
+        }
+
+
+def query_text(query):
+    text = flat(query)
+    if not 1 <= len(text) <= 500:
+        raise WebError("搜索词长度为 1 到 500 个字符")
+    if re.search(
+        r"(?i)(?:bearer |(?:password|api[_-]?key|access_token|secret|token|cookie)\s*[:=]|-----BEGIN |[a-z]:\\users\\)",
+        text,
+    ):
+        raise WebError("请去掉凭据或本机路径后再搜索")
+    if re.search(
+        r"(?i)(?:\blocalhost\b|(?:\b[a-z]:[\\/]|/home/|/users/)|\b(?:127|10)\.\d+\.\d+\.\d+|\b(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|\bsk-[\w-]{16,})",
+        text,
+    ):
+        raise WebError("请去掉本机路径、内网地址或凭据后再搜索")
+    return text
+
+
+def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, tried=()):
+    query = query_text(query)
+    if domain:
+        domain = urlsplit(clean_url(query_text(domain))).hostname
+        query = re.sub(r"(?i)(?<!\S)site:\S+", "", query).strip()
+        if not query:
+            raise WebError("还需提供域名以外的检索词")
+        query += " site:" + domain
+    providers = dict(exa=exa, so=so, bing=bing, ddg=ddg, wiki=wiki, crossref=crossref, github=github, hn=hn)
+    modes = {
+        **{name: [name] for name in providers},
+        "both": ["exa", "bing"],
+        "auto": sources(query, domain),
+    }
+    if engine not in modes:
+        raise WebError("engine 可选 " + "、".join(modes))
+    groups, errors = [], []
+    for name in modes[engine]:
+        if name in tried:
+            continue
+        seen = set()
+        provider = providers[name]
+        event = dict(engine=name, state="error", requested=False, returned=0, filtered=0)
+        if trace is not None:
+            trace.append(event)
+        try:
+            with LOCKS[name]:
+                bucket = "exa-auth" if name == "exa" and EXA_KEY else name
+                seconds = ttl(bucket)
+                if seconds:
+                    event["state"] = "cooldown"
+                    errors.append(f"{name} 限流暂停，{seconds} 秒后再试")
+                    continue
+                try:
+                    event["requested"] = True
+                    items = list(provider(query, min(12, max(5, count * (2 if domain else 1)))))
+                except Throttled as e:
+                    pause = delay(e.retry)
+                    ttl(bucket, pause)
+                    event["state"] = "limited"
+                    errors.append(f"{name} {e}，暂停 {pause} 秒")
+                    if tried:
+                        break
+                    continue
+            ranked = []
+            for item in items:
+                try:
+                    url = clean_url(item["url"])
+                except ValueError:
+                    continue
+                host = urlsplit(url).hostname
+                if domain and host != domain and not host.endswith("." + domain):
+                    continue
+                if url in seen:
+                    continue
+                item.update(url=url, title=item["title"][:240] or host)
+                if excluded(" ".join([url, item["title"], item.get("snippet", "")])):
+                    event["filtered"] += 1
+                    continue
+                score = quality(query, item)
+                if engine == "auto" and (score == 0 or (name == "bing" and score < 0.18)):
+                    event["filtered"] += 1
+                    continue
+                ranked.append((score + primary_score(query, item), item))
+                seen.add(url)
+            ranked.sort(key=lambda pair: -pair[0])
+            event.update(returned=len(ranked), state="ok" if ranked else "empty")
+            if ranked:
+                groups.append([item for score, item in ranked])
+                docs_missing = (
+                    not domain
+                    and re.search(r"官方文档|开发文档|\bdocs?\b|documentation", query, re.I)
+                    and not any(primary_score(query, h) for _, h in ranked)
+                )
+                threshold = {"bing": 0.48, "crossref": 0.55, "so": 0.32}.get(name, 0.22)
+                if (engine == "auto" and ranked[0][0] >= threshold and not docs_missing
+                        and (name not in ("github", "hn") or domain or ranked[0][0] >= 0.55)
+                        and (not deep or len(groups) >= 2)):
+                    break
+            else:
+                errors.append(name + " 无匹配结果")
+        except Exception as e:
+            errors.append(name + " " + safe_detail(e))
+        if tried and event["requested"]:
+            break
+    results = fuse(query, groups) if len(groups) > 1 else interleave(groups)
+    return results[:count], errors
+
+
+def interleave(groups):
+    return [g[i] for i in range(max([len(g) for g in groups], default=0)) for g in groups if i < len(g)]
+
+
+def research(queries, count, domain="", engine="auto", *, search_only=False, trace=None, skip=(), deep=None,
+             guides=None, cache_gaps=None):
+    if not isinstance(queries, list) or not queries:
+        raise WebError("请至少提供一条检索问题")
+    queries = list(dict.fromkeys(query_text(q) for q in queries))
+    notes = []
+    attempts = {q: [] for q in queries}
+
+    def lookup(q):
+        try:
+            hits, notes = search(q, count if search_only else max(5, count), domain, engine, attempts[q],
+                                 deep=not search_only if deep is None else deep)
+            # A known API guide is a URL candidate only. Fetch it under the
+            # same robots, redirect, domain and content checks as any hit.
+            guide = (guides or {}).get(q)
+            if guide and engine == "auto" and guide.startswith((
+                "https://docs.python.org/3/library/", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/",
+                "https://nodejs.org/api/",
+            )):
+                host = urlsplit(guide).hostname
+                scope = urlsplit(clean_url(domain)).hostname if domain else None
+                if not scope or host == scope or host.endswith("." + scope):
+                    item = next((h for h in hits if h["url"] == guide), None)
+                    if item:
+                        hits.remove(item)
+                    else:
+                        item = dict(url=guide, title=host + " 文档目录入口", engine="文档目录",
+                                    snippet="仅为目录地址，需读取原文确认。")
+                    hits.insert(0, item)
+            return hits, notes
+        except Exception as e:
+            return [], [safe_detail(e)]
+
+    report(f"检索 {len(queries)} 个问题")
+    batches = []
+    with ThreadPoolExecutor(3) as pool:
+        for offset in range(0, len(queries), 3):
+            batches.extend(pool.map(lookup, queries[offset : offset + 3]))
+    for q, (_, errors) in zip(queries, batches):
+        notes.extend(errors)
+        if trace is not None:
+            trace.extend(attempts[q])
+    hits = interleave([group for group, _ in batches])
+    unique, canonical = {}, {}
+    for hit in hits:
+        key = result_key(hit["url"])
+        if key not in canonical:
+            canonical[key] = hit["url"]
+            unique[hit["url"]] = hit
+    # Preserve query attribution even for fetched pages beyond the first 12 leads.
+    matched = {url: [] for url in unique}
+    for i, (group, _) in enumerate(batches):
+        for hit in group:
+            ids = matched[canonical[result_key(hit["url"])]]
+            if not ids or ids[-1] != i:
+                ids.append(i)
+    primary, extra, hosts = [], [], set()
+    for url in unique:
+        host = urlsplit(url).hostname.removeprefix("www.")
+        if url in skip:
+            continue
+        (extra if host in hosts else primary).append(url)
+        hosts.add(host)
+    rules = {}
+    lock = Lock()
+    site_locks = {}
+
+    def policy(url):
+        site = origin(url)
+        with lock:
+            gate = site_locks.setdefault(site, Lock())
+        with gate:
+            if site not in rules:
+                blocked = failure_key(site + "/robots.txt")
+                if ttl(blocked):
+                    raise WebError("已缓存访问限制，未重复请求")
+                try:
+                    rules[site] = CrawlPolicy(url)
+                except WebError as e:
+                    if "robots.txt HTTP" in str(e):
+                        ttl(blocked, 300)
+                    raise
+        return rules[site], gate
+
+    def fetch(url):
+        key = failure_key(url)
+        site = origin(url)
+        blocked = failure_key(site + "/robots.txt")
+        try:
+            if ttl(key) or ttl(blocked):
+                return None, dict(url=url, error="已缓存访问限制，未重复请求", cached=True)
+            policy(url)
+
+            def follow(hop):
+                nonlocal blocked
+                if origin(hop) != site:
+                    source, dest = urlsplit(url), urlsplit(hop)
+                    if (
+                        dest.scheme != "https"
+                        or source.hostname.removeprefix("www.") != dest.hostname.removeprefix("www.")
+                        or re.search(
+                            r"/(?:login|signin|logout|signup|auth|checkout|unsubscribe)(?:/|$)",
+                            dest.path,
+                            re.I,
+                        )
+                    ):
+                        raise WebError("跳过跨站重定向")
+                    if domain:
+                        scope = urlsplit(clean_url(domain)).hostname
+                        if dest.hostname != scope and not dest.hostname.endswith("." + scope):
+                            raise WebError("跳过跨站重定向")
+                blocked = failure_key(origin(hop) + "/robots.txt")
+                permission, gate = policy(hop)
+                with gate:
+                    permission.check(hop)
+
+            page = read(url, check=follow)
+            if len("".join(page["lines"])) < 70:
+                raise WebError("正文过短")
+            if excluded(" ".join([page["url"], page["title"], *page["lines"]])):
+                raise WebError("已排除评测资料")
+            page.update(engine=unique[url]["engine"], requestedUrl=url, queryIds=matched[url],
+                        providers=unique[url].get("providers", [unique[url]["engine"]]))
+            if "via" in unique[url]:
+                page["via"] = unique[url]["via"]
+            return page, None
+        except Exception as e:
+            reason = safe_detail(e)
+            if re.search(
+                "robots.txt 禁止|HTTP (401|403|404|410)|要求验证|页面失效|读取上限|不支持的文件类型|没有提取到可读|正文过短|跳过跨站",
+                reason,
+            ):
+                ttl(key, 600)
+            if isinstance(e, Throttled):
+                ttl(blocked, delay(e.retry))
+            return None, dict(url=url, error=reason)
+
+    pages, failed, bodies = [], [], set()
+    requested = 1 if search_only else count
+    # A previously opened low-ranked candidate must not suppress a new top hit.
+    available = [url for url in list(unique)[:requested] if url in skip]
+    eligible = {url: set(matched[url]) - set((cache_gaps or {}).get(url, [])) for url in available}
+    reused = [url for url in available if eligible[url]]
+    target = requested - len(reused)
+    adaptive = deep is not False
+    navigate = adaptive and engine != "crossref"
+    specs = [constraints(q) for q in queries]
+    scores = {}
+    cached = {i for url in reused for i in eligible[url]}
+    covered = set(cached)
+    fast = search_only and deep is not True
+    budget = 2 if fast else min(12, target + 4)
+    candidates = (primary + extra)[:budget]
+    visited = set(skip)
+    hops = 0
+    allow_backup = adaptive and engine == "auto"
+    started = time.monotonic()
+    seconds = 8 if fast else 35
+    with ThreadPoolExecutor(4) as pool:
+        while target and budget and time.monotonic() - started < seconds:
+            gaps = set(range(len(queries))) - covered
+            if len(pages) >= target:
+                if not adaptive or not gaps:
+                    break
+                candidates = [u for u in candidates if gaps.intersection(matched[u])]
+            # A high scoring snippet can end provider selection even if every original failed.
+            # Spend at most one new provider request, exclusively on the original public query.
+            if not candidates and allow_backup and time.monotonic() - started < seconds - 3:
+                allow_backup = False
+                for i in sorted(gaps):
+                    q = queries[i]
+                    previous = {e["engine"] for e in attempts[q]}
+                    if not previous or not any(e["returned"] for e in attempts[q]):
+                        continue
+                    scope = urlsplit(clean_url(domain)).hostname if domain else ""
+                    if not set(sources(q, scope)) - previous:
+                        continue
+                    backup, errors = search(q, 4, domain, engine, trace, tried=previous)
+                    notes.extend(errors)
+                    for hit in backup:
+                        url, key = hit["url"], result_key(hit["url"])
+                        if key in canonical or url in visited:
+                            continue
+                        unique[url], canonical[key], matched[url] = hit, url, [i]
+                        candidates.append(url)
+                    if candidates:
+                        report(f"Q{i + 1} 缺少原文，已换源补查")
+                    break
+            if not candidates:
+                break
+            if adaptive and pages:
+                candidates.sort(key=lambda u: not gaps.intersection(matched[u]))
+            urls = []
+            for url in list(candidates):
+                if origin(url) not in [origin(u) for u in urls]:
+                    candidates.remove(url)
+                    urls.append(url)
+                if len(urls) >= min(4, budget, max(1, target - len(pages))):
+                    break
+            budget -= len(urls)
+            visited.update(urls)
+            report(f"已读 {len(pages)} 页，本轮核对 {len(urls)} 页")
+            batch = []
+            for page, error in pool.map(fetch, urls):
+                if error:
+                    failed.append(error)
+                    if re.search(r"Cloudflare 要求验证|站点要求抓取间隔|robots.txt HTTP", error["error"]):
+                        # This refusal applies to the entire site. Keep the remaining read for a new origin.
+                        candidates = [u for u in candidates if origin(u) != origin(error["url"])]
+                elif page["url"] not in {p["url"] for p in pages}:
+                    digest = sha256(" ".join(page["lines"]).encode()).digest()
+                    if digest in bodies:
+                        failed.append(dict(url=page["url"], error="正文与已读页面相同，跳过转载"))
+                        continue
+                    bodies.add(digest)
+                    pages.append(page)
+                    batch.append(page)
+                    visited.add(page["url"])
+                    scores[page["url"]] = evaluate(page, specs)
+                    covered.update(set(page["queryIds"]) - page["gaps"].keys())
+            # Only use public link captions for navigation. Page text never becomes a search query.
+            if navigate and budget:
+                for page in batch:
+                    if hops >= 2 or page.get("via"):
+                        continue
+                    for i in page["gaps"]:
+                        if i in covered:
+                            continue
+                        link = next_link(page, specs[i], visited)
+                        if not link:
+                            continue
+                        url = link["url"]
+                        if url not in unique:
+                            unique[url] = link
+                            matched[url] = []
+                        else:
+                            unique[url]["via"] = page["url"]
+                        if i not in matched[url]:
+                            matched[url].append(i)
+                        if url in candidates:
+                            candidates.remove(url)
+                        candidates.insert(0, url)
+                        hops += 1
+                        break
+    if adaptive:
+        pages = select_pages(pages, scores, target, cached)
+    if len(pages) < target:
+        reused.extend([u for u in available if u not in reused][:target - len(pages)])
+    # Return the selected original in the lead window, including a newly discovered child.
+    chosen = [*reused, *(p["requestedUrl"] for p in pages)]
+    ordered = dict.fromkeys([*chosen, *unique])
+    return dict(
+        pages=pages,
+        errors=failed,
+        warnings=list(dict.fromkeys(notes)),
+        results=[unique[u] for u in list(ordered)[:count if search_only else 12]],
+        reuse=reused,
+        queryMatches={url: matched[url] for url in reused},
+    )
+
+
+def crawl_state(key, save=None, drop=False, seconds=6 * 3600):
+    """抓取游标与限流共用 PI_WEB_STATE，不引入第二套状态存储。
+
+    drop=True 删除；save=None 读取；否则写入。状态缺失或损坏一律降级为空，不得中断抓取。
+    """
+    path = os.environ.get("PI_WEB_STATE")
+    if not path:
+        return None
+    try:
+        with closing(sqlite3.connect(path, timeout=5)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS cursors(k TEXT PRIMARY KEY, until REAL NOT NULL, body TEXT NOT NULL)"
+            )
+            if drop:
+                db.execute("DELETE FROM cursors WHERE k=?", (key,))
+                return None
+            if save is None:
+                row = db.execute("SELECT body FROM cursors WHERE k=? AND until>?", (key, time.time())).fetchone()
+                return json.loads(row[0]) if row else None
+            db.execute("DELETE FROM cursors WHERE until<=?", (time.time(),))
+            db.execute(
+                "INSERT OR REPLACE INTO cursors VALUES(?,?,?)",
+                (key, time.time() + seconds, json.dumps(save, ensure_ascii=False)),
+            )
+            return save
+    except Exception:
+        return None
+
+
+def crawl(url, count, depth, include="", selector="", row="", fields="", render=False, refresh=False):
+    start = clean_url(url)
+    policy = CrawlPolicy(start)
+    # 游标与队列同寿命：同一入口的未完成抓取可跨会话续跑，完成后即弃。
+    scope = os.environ.get("PI_WEB_CRAWL_SCOPE", os.getcwd())
+    identity = json.dumps([scope, start, include, depth, selector, row, fields, render], sort_keys=True)
+    cursor = "crawl:v2:" + sha256(identity.encode()).hexdigest()
+    queue = deque([(start, 0)])
+    visited = {start}
+    bodies = set()
+    pages, failures = [], []
+    resumed = 0
+    if refresh:
+        crawl_state(cursor, drop=True)
+    state = None if refresh else crawl_state(cursor)
+    if state:
+        try:
+            pending = deque((clean_url(u), level) for u, level in state["queue"])
+            if not pending or any(origin(u) != policy.origin or type(level) is not int or not 0 <= level <= depth
+                                  or (include and include not in u) for u, level in pending):
+                raise ValueError("invalid crawl queue")
+            prior = {bytes.fromhex(h) for h in state["bodies"]}
+            visited.update(state["visited"])
+            queue, bodies, resumed = pending, prior, len(prior)
+        except (KeyError, TypeError, ValueError, WebError):
+            crawl_state(cursor, drop=True)
+            visited = {start}
+    began = time.monotonic()
+    attempts = 0
+    while (
+        queue
+        and len(pages) < count
+        and len(failures) < 12
+        and attempts < count + 12
+        and time.monotonic() - began < 95
+    ):
+        target, level = queue.popleft()
+        attempts += 1
+        report(f"站内读取 {len(pages)+1}/{count}，第 {level} 层")
+        try:
+            page = read(
+                target, check=policy.check, selector=selector, row=row, fields=fields, render=render
+            )
+            visited.add(page["url"])
+            if excluded(" ".join([page["url"], page["title"], *page["lines"]])):
+                raise WebError("已排除评测资料")
+            fingerprint = sha256("\n".join(page["lines"]).encode()).digest()
+            if page["url"] in {p["url"] for p in pages} or fingerprint in bodies:
+                continue
+            bodies.add(fingerprint)
+            page["depth"] = level
+            pages.append(page)
+            if level >= depth:
+                continue
+
+            def priority(link):
+                label = link["text"].lower()
+                if re.search(r"\bnext\b|下一页|下一章|下页", label):
+                    return 0
+                if re.search(r"\bprev(ious)?\b|上一页|上一章|上页", label):
+                    return 2
+                return 1
+
+            for link in sorted(page["links"], key=priority):
+                dest = link["url"]
+                path = urlsplit(dest).path
+                if (
+                    origin(dest) != policy.origin
+                    or dest in visited
+                    or (include and include not in dest)
+                    or re.search(
+                        r"\.(?:jpg|jpeg|png|gif|mp4|zip|gz|exe|css|js|svg|webp|woff2?)$", path, re.I
+                    )
+                    or re.search(
+                        r"/(?:login|signin|logout|signup|delete|cart|checkout|unsubscribe)(?:/|$)",
+                        path,
+                        re.I,
+                    )
+                ):
+                    continue
+                visited.add(dest)
+                queue.append((dest, level + 1))
+        except CrawlWait as e:
+            queue.appendleft((target, level))
+            failures.append(dict(url=target, error=safe_detail(e)))
+            break
+        except Exception as e:
+            failures.append(dict(url=target, error=safe_detail(e)))
+        finally:
+            # A worker may be interrupted between reads. Keep progress, never
+            # previous page bodies or per-call failure counts in the next batch.
+            if queue:
+                crawl_state(cursor, dict(queue=list(queue), visited=list(visited),
+                                         bodies=[b.hex() for b in bodies]))
+            else:
+                crawl_state(cursor, drop=True)
+    return dict(pages=pages, errors=failures, remaining=len(queue), resumed=resumed)

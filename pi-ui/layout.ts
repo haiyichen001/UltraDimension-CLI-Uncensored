@@ -1,0 +1,137 @@
+import { stripVTControlCharacters } from "node:util";
+import { Container, Spacer, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+
+// UltraDimension logo sampled on a 48 × 52 dot grid, four rows of dots per cell.
+const PIXEL_LOGO = [
+  "     ⣀⣤⣶⣶⣿⠿⠿⢿⣿⣶⣦⣄⡀",
+  "   ⣠⣾⡿⠋⣉⣠⣤⣶⣶⣦⣤⣈⠉⠻⣿⣦⡀",
+  "  ⣼⣿⠋⣠⣾⣿⠉⣀⣀⣀ ⠈⠙⢿⣆⠈⢿⣷",
+  " ⢰⣿⠇⢀⡉ ⠙⣿⡟⠉⠉⠰⣷⣄⢀⣛⣀⣨⣿⡇",
+  " ⢸⣿ ⣿⡇⢠⣷⠈⠻⣶⣄⣀⣤⡿⠟⠋⠉⠉⣿⣷",
+  " ⢸⣿⡄⠻⢁⣼⠿⠷⣦⡀⠉⣿⡋⢀⣶⠟⠛⠛⢿⣷⡀",
+  " ⠈⢿⣧ ⢸⡇⢸⡷⠘⢷⡄⠙⠻⠿⣷⢲⡆ ⠈⢻⣷⡀",
+  "  ⠈⢿⣷⡈⠻⢶⣶⣶⣾⣇⠘⢃ ⢸⡿⠁ ⣶⣾⠿⠇",
+  "    ⢻⣷ ⣶⡀⢿⡆⢻⣇⠉⠐⠛⠁⠰⠿⣿⡟",
+  "    ⢸⣿⡇⢸⣇⠈⣿⣄⠙⠷⣟⣻⣦⣤⣴⣿⡏",
+  "    ⢸⣿⠃⡾⢻⡄⣿⡿⢿⣶⣬⣭⣤⣠⣼⣿⠃",
+  "   ⢀⣿⡟ ⣻⡟⠁⣿⡇ ⣽⣿⠋⠉⠉⠉⠁",
+  "   ⢸⣿⣷⣶⣿⣷⣶⣿⣷⣶⣿⠇",
+];
+
+export function clean(text: string): string {
+  return stripVTControlCharacters(text).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim();
+}
+
+// Pi 1.10 shows diagnostics even in quiet mode. Only touch the resource block
+// beside our own header. If Pi changes that layout, leave diagnostics intact.
+export function hideSkillWarnings(roots: Component[], header: Component) {
+  for (const root of roots) {
+    if (!(root instanceof Container)) continue;
+    const [head, resources] = root.children;
+    if (!(head instanceof Container) || !head.children.includes(header) || !(resources instanceof Container)) continue;
+    const block = resources.children.find(item =>
+      item instanceof Text && clean(item.render(100)[0] ?? "") === "[Skill warnings]");
+    if (!block) return;
+    const gap = resources.children[resources.children.indexOf(block) + 1];
+    resources.removeChild(block);
+    if (gap instanceof Spacer) resources.removeChild(gap);
+    return;
+  }
+}
+
+export function clip(text: string, width: number): string {
+  return width > 0 ? truncateToWidth(text, width, "…") : "";
+}
+
+export function split(left: string, right: string, width: number): string {
+  const room = width - visibleWidth(right);
+  if (room <= 2) return clip(right, width);
+  const first = clip(left, room - 2);
+  return first + " ".repeat(Math.max(0, room - visibleWidth(first))) + right;
+}
+
+type RGB = [number, number, number];
+const blue: RGB = [0, 117, 255], cyan: RGB = [0, 209, 255], violet: RGB = [129, 62, 255];
+const tint = (text: string, from: RGB, to: RGB, ratio: number) => {
+  if (process.env.NO_COLOR) return text;
+  const channels = from.map((v, i) => Math.round(v + (to[i] - v) * ratio));
+  return "\x1b[38;2;" + channels.join(";") + "m" + text + "\x1b[39m";
+};
+function gradient(text: string, from: RGB, to: RGB) {
+  return Array.from(text, (ch, i) => tint(ch, from, to, i / Math.max(1, text.length - 1))).join("");
+}
+
+const aqua: RGB = [77, 224, 255], lilac: RGB = [184, 143, 255], pink: RGB = [255, 154, 211];
+
+export function workingFrames(): string[] {
+  return [0, 1, 2, 3, 4, 3, 2, 1].map(i => gradient("▱".repeat(i) + "▰" + "▱".repeat(4 - i), aqua, lilac));
+}
+
+export function elapsedTime(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  const parts = [Math.floor(seconds / 60) % 60, seconds % 60];
+  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+  return parts.map(n => String(n).padStart(2, "0")).join(":");
+}
+
+export interface SessionInfo {
+  model: string;
+  provider: string;
+  thinking: string;
+  context: number | undefined;
+  web: boolean;
+  ud: boolean;
+}
+export function welcome(info: SessionInfo, width: number, rows: number, resumed: boolean): string[] {
+  const color = (text: string, rgb: RGB) => tint(text, rgb, rgb, 0);
+  const accent = (text: string) => color(text, [77, 209, 255]);
+  const soft = (text: string) => color(text, [156, 177, 207]);
+  const bright = (text: string) => color(text, [232, 240, 255]);
+  const edge = (text: string) => color(text, [70, 90, 132]);
+  const brand = gradient("超维方程", [66, 224, 255], [132, 157, 255]);
+  const title = brand + soft("  /  ") + gradient("UltraDimension", aqua, pink);
+  const subtitle = color("公司内部无审查模型", [192, 164, 255]);
+  if (resumed || width < 42 || rows < 20)
+    return [clip(title + soft("   ·   ") + (resumed ? info.model : subtitle), width)];
+
+  const wide = width >= 76 && rows >= 24;
+  const inner = Math.min(width - 2, wide ? 74 : 50);
+  const frame = (s: string) => edge("│") + truncateToWidth(s, inner, "…", true) + edge("│");
+  const top = edge("╭── ") + title + edge(" " + "─".repeat(inner - visibleWidth(title) - 4) + "╮");
+  const capacity = info.context ? info.context.toLocaleString("en-US") + " tokens" : "—";
+  const web = info.web ? color("● 已开启", [92, 217, 183]) : soft("○ 已关闭");
+  const field = (key: string, value: string) => soft(key) + " ".repeat(12 - visibleWidth(key)) + value;
+  const commands = [
+    ["/model", "切换模型"], ["/settings", "偏好设置"],
+    ...(info.ud ? [["/ud", "任务模式"]] : []), ...(info.web ? [["/web", "联网工具"]] : []),
+  ];
+  const shortcut = ([key, text]: string[], size: number) => accent(key.padEnd(size)) + "  " + soft(text);
+  const commandRows: string[] = [];
+  for (let i = 0; i < commands.length; i += 2) {
+    const first = shortcut(commands[i], 6);
+    commandRows.push(first + (commands[i + 1] ? "     " + shortcut(commands[i + 1], 9) : ""));
+  }
+  const fields = [
+    field("模型服务", bright(info.provider)),
+    field("推理强度", accent(info.thinking)),
+    field("上下文", bright(capacity)),
+    field("联网工具", web),
+  ];
+  const content: string[] = [];
+  if (wide) {
+    const room = inner - 33;
+    const rule = edge("─".repeat(room));
+    const right = [
+      subtitle, "", bright(info.model), "", rule, ...fields, rule, "", ...commandRows,
+    ];
+    for (const [i, line] of PIXEL_LOGO.entries()) {
+      const logo = tint(line, [25, 146, 255], [133, 98, 255], i / (PIXEL_LOGO.length - 1));
+      content.push("  " + logo + " ".repeat(28 - visibleWidth(line)) + clip(right[i] ?? "", room));
+    }
+  } else {
+    content.push(subtitle, bright(info.model), "", ...fields, "",
+      ...(inner >= 45 ? commandRows : [accent(commands.map(([key]) => key).join("  "))]));
+    for (const [i, s] of content.entries()) content[i] = "  " + clip(s, inner - 4);
+  }
+  return [top, frame(""), ...content.map(frame), frame(""), edge("╰" + "─".repeat(inner) + "╯")];
+}

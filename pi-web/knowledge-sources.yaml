@@ -1,0 +1,1238 @@
+# UD 知识池目录（P0）
+# 随扩展安装，补充内置目录。显式配置、可信项目和用户目录优先。
+# schema 约束来自 pi-web/knowledge.py：domains 非空、key 匹配 [\\w.+-]{1,80}、
+# sources 非空数组、priority 为整数、禁 YAML 别名与重复键、文件不超过 2 MiB。
+# keywords 需长且唯一：route() 打分 pinned=1e6 > domain=1e5 > 名称2+关键词长度和，短词会误路由。
+domains:
+  ghidra:
+    keywords:
+      - Ghidra
+      - analyzeHeadless
+      - GhidraProgram
+      - ghidra.app.script
+    fallback: false
+    sources:
+      - type: documentation
+        url: https://ghidra-sre.org/
+        priority: 100
+      - type: github
+        url: https://github.com/NationalSecurityAgency/ghidra
+        priority: 90
+  ida:
+    keywords:
+      - IDA Pro
+      - IDAPython
+      - idaapi
+      - idb
+      - Hex-Rays
+    fallback: false
+    sources:
+      - type: documentation
+        url: https://hex-rays.com/ida-pro/
+        priority: 100
+  radare2:
+    keywords:
+      - radare2
+      - r2pipe
+      - rizin
+      - rafind2
+    fallback: false
+    sources:
+      - type: documentation
+        url: https://book.rada.re/
+        priority: 100
+      - type: github
+        url: https://github.com/radareorg/radare2
+        priority: 90
+  angr:
+    keywords:
+      - angr
+      - symbolic execution
+      - claripy
+      - VFG
+    fallback: false
+    sources:
+      - type: documentation
+        url: https://docs.angr.io/
+        priority: 100
+      - type: github
+        url: https://github.com/angr/angr
+        priority: 90
+  binwalk:
+    keywords:
+      - binwalk
+      - firmware extraction
+      - UBOOT
+      - device tree
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/ReFirmLabs/binwalk
+        priority: 100
+  emba:
+    keywords:
+      - emba
+      - embedded analyzer
+      - firmware scanner
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/e-m-b-a/emba
+        priority: 100
+      - type: github
+        url: https://github.com/fkie-cad/awesome-embedded-and-iot-security
+        priority: 70
+  frida:
+    keywords:
+      - frida
+      - frida-tools
+      - Stalker
+      - dynamic instrumentation
+    fallback: false
+    sources:
+      - type: documentation
+        url: https://frida.re/docs/
+        priority: 100
+      - type: github
+        url: https://github.com/frida/frida
+        priority: 90
+  pcap:
+    keywords:
+      - tshark
+      - Wireshark
+      - scapy
+      - pcapng
+      - protocol dissector
+    fallback: false
+    sources:
+      - type: documentation
+        url: https://www.wireshark.org/docs/
+        priority: 100
+      - type: github
+        url: https://github.com/secdev/scapy
+        priority: 80
+  rev-lists:
+    keywords:
+      - reverse engineering list
+      - awesome-reverse-engineering
+      - wtsxDev
+      - morluto
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/wtsxDev/reverse-engineering
+        priority: 100
+      - type: github
+        url: https://github.com/morluto/awesome-reverse-engineering
+        priority: 90
+      - type: github
+        url: https://github.com/cybersecurity-dev/awesome-reverse-engineering-tools
+        priority: 80
+  re-platform:
+    keywords:
+      - IDA Pro
+      - Ghidra
+      - Binary Ninja
+      - radare2
+      - Rizin
+      - Cutter
+      - RETDec
+      - JADX
+      - Androguard
+      - Apktool
+      - binwalk
+      - checksec
+      - Detect It Easy (DIE)
+      - Hex-Rays
+      - Reko
+      - Miasm
+      - rev.ng
+      - Fission
+      - REDasm
+      - dewolf
+      - Hopper
+      - JEB
+      - dnSpyEx
+      - ILSpy
+      - CFR
+      - Vineflower
+      - Recaf
+      - class-dump
+      - ipsw
+      - UEFITool
+      - unblob
+      - Firmware Mod Kit
+      - sasquatch
+      - ubi_reader
+      - vmlinux-to-elf
+      - OFRAK
+      - moria
+      - cwe_checker
+      - CERT UEFI Parser
+      - argXtract
+    fallback: false
+    sources:
+      - type: website
+        url: https://hex-rays.com/ida-pro/
+        priority: 100
+      - type: github
+        url: https://github.com/NationalSecurityAgency/ghidra
+        priority: 100
+      - type: website
+        url: https://binary.ninja/
+        priority: 100
+      - type: github
+        url: https://github.com/radareorg/radare2
+        priority: 100
+      - type: github
+        url: https://github.com/rizinorg/rizin
+        priority: 100
+      - type: website
+        url: https://cutter.re/
+        priority: 100
+      - type: github
+        url: https://github.com/avast/retdec
+        priority: 100
+      - type: github
+        url: https://github.com/skylot/jadx
+        priority: 100
+  debugger:
+    keywords:
+      - GDB
+      - LLDB
+      - WinDbg
+      - x64dbg
+      - pwndbg
+      - GEF
+      - DynamoRIO
+      - Frida
+      - Ghidra 脚本(Jython)
+      - ScyllaHide
+      - TinyTracer
+      - rr
+      - OpenOCD
+      - Black Magic Probe
+      - probe-rs
+      - pyOCD
+      - strace
+      - uftrace
+      - bpftrace
+      - Intel Pin
+      - QBDI
+      - objection
+      - r2frida
+      - LLDB 脚本集(DerekSelander)
+      - angr-management
+      - Rubber Room
+      - Windissect
+      - RESX
+    fallback: false
+    sources:
+      - type: website
+        url: https://www.sourceware.org/gdb/
+        priority: 100
+      - type: website
+        url: https://lldb.llvm.org/
+        priority: 100
+      - type: website
+        url: https://learn.microsoft.com/windows-hardware/drivers/debugger/
+        priority: 100
+      - type: website
+        url: https://x64dbg.com/
+        priority: 100
+      - type: github
+        url: https://github.com/pwndbg/pwndbg
+        priority: 100
+      - type: github
+        url: https://github.com/hugsy/gef
+        priority: 100
+      - type: github
+        url: https://github.com/DynamoRIO/dynamorio
+        priority: 100
+      - type: website
+        url: https://frida.re/
+        priority: 100
+  symbolic:
+    keywords:
+      - angr
+      - Triton
+      - Miasm
+      - revng
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/angr/angr
+        priority: 100
+      - type: github
+        url: https://github.com/JonathanSalwan/Triton
+        priority: 100
+      - type: github
+        url: https://github.com/cea-sec/miasm
+        priority: 100
+      - type: github
+        url: https://github.com/revng/revng
+        priority: 80
+  binary-format:
+    keywords:
+      - LIEF
+      - Capstone
+      - Keystone
+      - Unicorn
+      - python-lief
+      - YARA
+      - capa
+      - FLOSS
+      - 010 Editor
+      - YARA-X
+      - Kaitai Struct
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/lief-project/LIEF
+        priority: 100
+      - type: github
+        url: https://github.com/capstone-engine/capstone
+        priority: 100
+      - type: github
+        url: https://github.com/keystone-engine/keystone
+        priority: 100
+      - type: github
+        url: https://github.com/unicorn-engine/unicorn
+        priority: 100
+      - type: github
+        url: https://github.com/VirusTotal/yara
+        priority: 100
+      - type: github
+        url: https://github.com/mandiant/capa
+        priority: 100
+      - type: github
+        url: https://github.com/mandiant/flare-floss
+        priority: 100
+      - type: website
+        url: https://www.sweetscape.com/010editor/
+        priority: 100
+# 与内置目录同名的领域取并集，合并后本机生成目录不再重复注入。
+  fuzzing:
+    keywords:
+      - AFL++
+      - libFuzzer
+      - honggfuzz
+      - coverage-guided
+      - fuzz harness
+      - AFL
+      - syzkaller
+      - Peach
+      - boofuzz
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/AFLplusplus/AFLplusplus
+        priority: 100
+      - type: github
+        url: https://github.com/google/AFL
+        priority: 100
+      - type: github
+        url: https://github.com/google/syzkaller
+        priority: 100
+      - type: website
+        url: https://llvm.org/docs/LibFuzzer.html
+        priority: 100
+      - type: github
+        url: https://github.com/google/honggfuzz
+        priority: 100
+      - type: github
+        url: https://github.com/google/fuzzing
+        priority: 80
+      - type: website
+        url: https://gitlab.com/peachtech/peach
+        priority: 80
+      - type: github
+        url: https://github.com/jpenella/boofuzz
+        priority: 80
+  iot:
+    keywords:
+      - unblob
+      - awesome-embedded-security
+      - ChipWhisperer
+      - Flashrom
+      - Bus Pirate
+      - GoodFET
+      - GreatFET
+      - FaceDancer
+      - Facedancer15
+      - USBPcap
+      - Shikra
+      - Saleae Logic
+      - OpenOCD
+      - pyOCD
+      - probe-rs
+      - Black Magic
+      - Zephyr
+      - FreeRTOS
+      - RT-Thread
+      - Apache NuttX
+      - RIOT
+      - Contiki-NG
+      - ESP-IDF
+      - ESP8266
+      - ESP32
+      - BLE
+      - Zigbee
+      - Thread
+      - LoRa
+      - Sigfox
+      - MQTT
+      - CoAP
+      - Modbus
+      - CAN
+      - USB
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/onekey-sec/unblob
+        priority: 80
+      - type: github
+        url: https://github.com/hexsecs/awesome-embedded-security
+        priority: 80
+      - type: website
+        url: https://github.com/newaetech
+        priority: 80
+      - type: website
+        url: https://github.com/flashrom
+        priority: 80
+      - type: website
+        url: https://github.com/buspirate
+        priority: 80
+      - type: website
+        url: https://github.com/travisgoodpenny
+        priority: 80
+      - type: website
+        url: https://github.com/greatscottgadgets
+        priority: 80
+      - type: website
+        url: https://github.com/d0k3
+        priority: 80
+  sdr:
+    keywords:
+      - GNU Radio
+      - SDR++
+      - HackRF One
+      - RTL-SDR
+      - urh
+      - Inspectrum
+      - rtl_433
+      - aircrack-ng
+      - wifite
+      - Kismet
+      - bettercap
+      - bettercap-ble
+      - ubertooth
+    fallback: false
+    sources:
+      - type: website
+        url: https://www.gnuradio.org/
+        priority: 80
+      - type: github
+        url: https://github.com/AlexandreRouma/SDRPlusPlus
+        priority: 80
+      - type: website
+        url: https://greatscottgadgets.com/hackrf/
+        priority: 80
+      - type: website
+        url: https://www.rtl-sdr.com/
+        priority: 80
+      - type: github
+        url: https://github.com/jopohl/urh
+        priority: 80
+      - type: github
+        url: https://github.com/miek/inspectrum
+        priority: 80
+      - type: github
+        url: https://github.com/merbanan/rtl_433
+        priority: 80
+      - type: website
+        url: https://github.com/aircrack-ng
+        priority: 80
+  mem-forensics:
+    keywords:
+      - Volatility 2
+      - Volatility 3
+      - Volatility 插件
+      - Rekall
+      - MemProcFS
+      - WinPmem
+      - Fibratus
+      - System Informer
+      - Process Hacker
+      - Process Explorer
+      - Process Monitor
+      - Autoruns
+      - TCPView
+      - Handle
+      - SigCheck
+      - Strings
+      - PsExec
+      - ProcDump
+      - RAMMap
+      - CacheSet
+      - DiskView
+      - Pendrive
+      - Streams
+      - Movefiles
+      - Sync
+      - RegDelNull
+      - Du
+      - SDelete
+      - ShareEnum
+      - PsList
+      - PsKill
+      - PsService
+      - PsGetsid
+      - PsInfo
+      - PsLoggedon
+      - PsPasswd
+      - PsPing
+      - PsTime
+      - LimitMon
+      - ZoomIt
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/volatilityfoundation/volatility
+        priority: 100
+      - type: github
+        url: https://github.com/volatilityfoundation/volatility3
+        priority: 100
+      - type: website
+        url: https://github.com/volatilityfoundation
+        priority: 100
+      - type: github
+        url: https://github.com/google/rekall
+        priority: 80
+      - type: github
+        url: https://github.com/ufrisk/MemProcFS
+        priority: 80
+      - type: github
+        url: https://github.com/Velocidex/WinPmem
+        priority: 80
+      - type: github
+        url: https://github.com/rabbitstack/fibratus
+        priority: 80
+      - type: github
+        url: https://github.com/winsiderss/systeminformer
+        priority: 80
+  network:
+    keywords:
+      - Wireshark
+      - tshark
+      - nmap
+      - NetworkMiner
+      - bettercap
+    fallback: false
+    sources:
+      - type: website
+        url: https://www.wireshark.org/
+        priority: 100
+      - type: website
+        url: https://www.wireshark.org/docs/man-pages/tshark.html
+        priority: 100
+      - type: website
+        url: https://nmap.org/
+        priority: 100
+      - type: website
+        url: https://www.bettercap.org/
+        priority: 80
+  web-api:
+    keywords:
+      - Burp Suite
+      - CyberChef
+      - AST Explorer
+      - hex-editor-online
+      - 0x00sec
+      - HackTricks
+      - PayloadsAllTheThings
+    fallback: false
+    sources:
+      - type: website
+        url: https://portswigger.net/burp
+        priority: 100
+      - type: website
+        url: https://gchq.github.io/CyberChef/
+        priority: 100
+      - type: website
+        url: https://astexplorer.net/
+        priority: 80
+      - type: website
+        url: https://hexed.it/
+        priority: 80
+      - type: website
+        url: https://0x00sec.org/
+        priority: 80
+      - type: website
+        url: https://book.hacktricks.xyz/
+        priority: 80
+      - type: github
+        url: https://github.com/swisskyrepo/PayloadsAllTheThings
+        priority: 80
+  android:
+    keywords:
+      - jadx
+      - APKTool
+      - smali/baksmali
+      - androguard
+      - Frida
+      - MobSF
+      - objection
+      - LSPosed
+      - Xposed
+      - Magisk
+      - KernelSU
+      - Riru
+      - Shizuku
+      - Termux
+      - scrcpy
+      - STF
+      - Perfetto
+      - ART
+      - DEX
+      - Genymotion
+      - redroid
+      - waydroid
+      - enjarify
+      - LineageOS
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/skylot/jadx
+        priority: 100
+      - type: github
+        url: https://github.com/iBotPeaches/Apktool
+        priority: 100
+      - type: github
+        url: https://github.com/JesusFreke/smali
+        priority: 100
+      - type: github
+        url: https://github.com/androguard/androguard
+        priority: 100
+      - type: website
+        url: https://frida.re/
+        priority: 100
+      - type: github
+        url: https://github.com/MobSF/Mobile-Security-Framework-MobSF
+        priority: 80
+      - type: github
+        url: https://github.com/sensepost/objection
+        priority: 80
+      - type: github
+        url: https://github.com/LSPosed/LSPosed
+        priority: 80
+  ios-macos:
+    keywords:
+      - Frida
+      - Hopper
+      - class-dump
+      - ipsw
+      - checkm8
+      - project_checkra1n
+      - palera1n
+      - Dopamine
+      - XinaA15
+      - Fugu14
+      - irecovery
+      - libimobiledevice
+      - ideviceinstaller
+      - ifuse
+      - usbmuxd
+      - pymobiledevice3
+      - libirecovery
+      - idevicerestore
+      - tsschecker
+      - FutureRestore
+      - LLDB
+      - Objection
+      - libusbmuxd
+      - idevicepair
+      - checkm8 工具链
+      - Sileo
+      - Cydia
+      - Filza
+    fallback: false
+    sources:
+      - type: website
+        url: https://frida.re/
+        priority: 100
+      - type: website
+        url: https://www.hopperapp.com/
+        priority: 80
+      - type: github
+        url: https://github.com/nygard/class-dump
+        priority: 80
+      - type: github
+        url: https://github.com/blacktop/ipsw
+        priority: 80
+      - type: website
+        url: https://github.com/secnvm
+        priority: 80
+      - type: website
+        url: https://github.com/checkra1n
+        priority: 80
+      - type: website
+        url: https://palera.in/
+        priority: 80
+      - type: website
+        url: https://github.com
+        priority: 80
+  managed-code:
+    keywords:
+      - de4dot
+      - dnlib
+      - Mono.Cecil
+      - AsmResolver
+      - ilspycmd
+      - Harmony
+      - Reloaded
+      - Cpp2IL
+      - Il2CppInspector
+      - pyinstxtractor
+      - pyinstxtractor-ng
+      - pycdc
+      - PyLingual
+      - Nuitka
+      - GoReSym
+      - GoRE
+      - Hermes
+      - QuickJS
+      - LuaJIT
+      - ASM
+      - Byte-Buddy
+      - Javassist
+      - Soot
+      - WALA
+      - Tai-e
+      - Doop
+      - ART
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/0xd4d/de4dot
+        priority: 80
+      - type: github
+        url: https://github.com/0xd4d/dnlib
+        priority: 80
+      - type: github
+        url: https://github.com/jbevain/cecil
+        priority: 80
+      - type: github
+        url: https://github.com/Washi1337/AsmResolver
+        priority: 80
+      - type: github
+        url: https://github.com/icsharpcode/ILSpy
+        priority: 80
+      - type: github
+        url: https://github.com/pardeike/Harmony
+        priority: 80
+      - type: website
+        url: https://github.com/Reloaded-Project
+        priority: 80
+      - type: github
+        url: https://github.com/SamboyCoding/Cpp2IL
+        priority: 80
+# 与内置目录同名的领域取并集，合并后本机生成目录不再重复注入。
+  unpacking:
+    keywords:
+      - UPX
+      - VMProtect
+      - Themida
+      - deobfuscate
+      - packer detection
+      - unipacker
+      - Speakeasy
+      - pe-sieve
+      - Hollows_Hunter
+      - Scylla
+      - ScyllaHide
+      - SGX
+      - TrustZone
+      - OP-TEE
+      - TF-A
+      - u-boot
+      - coreboot
+      - Tianocore
+      - EDK2
+      - LinuxBoot
+      - u-root
+      - OpenCore
+      - Lilu
+      - WhateverGreen
+      - VirtualSMC
+      - BrcmPatchRAM
+      - AirportItlwm
+      - itlwm
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/upx/upx
+        priority: 100
+      - type: website
+        url: https://github.com/unipacker
+        priority: 80
+      - type: github
+        url: https://github.com/mandiant/speakeasy
+        priority: 80
+      - type: github
+        url: https://github.com/hasherezade/pe-sieve
+        priority: 80
+      - type: github
+        url: https://github.com/hasherezade/hollows_hunter
+        priority: 80
+      - type: github
+        url: https://github.com/NtQuery/Scylla
+        priority: 80
+      - type: github
+        url: https://github.com/x64dbg/ScyllaHide
+        priority: 80
+      - type: website
+        url: https://www.intel.com/content/www/us/en/developer/topics/sgx.html
+        priority: 80
+  hex-editor:
+    keywords:
+      - 010 Editor
+      - ImHex
+      - Hex Fiend
+      - binvis
+      - PE-bear
+      - LIEF GUI
+      - Kaitai WebIDE
+      - 010 模板库
+    fallback: false
+    sources:
+      - type: website
+        url: https://www.sweetscape.com/010editor/
+        priority: 100
+      - type: github
+        url: https://github.com/WerWolv/ImHex
+        priority: 80
+      - type: website
+        url: https://hexfiend.com/
+        priority: 80
+      - type: website
+        url: https://binvis.io/
+        priority: 80
+      - type: github
+        url: https://github.com/hasherezade/pe-bear
+        priority: 80
+      - type: website
+        url: https://lief-project.github.io/
+        priority: 80
+      - type: website
+        url: https://ide.kaitai.io/
+        priority: 80
+      - type: website
+        url: https://www.sweetscape.com/010editor/repository/templates/
+        priority: 80
+  diffing:
+    keywords:
+      - Ghidra 版本追踪
+      - radare2 ab
+      - Cutter diff
+      - bindiff
+      - Diaphora
+    fallback: false
+    sources:
+      - type: website
+        url: https://ghidra-sre.org/
+        priority: 100
+      - type: website
+        url: https://book.rada.re/
+        priority: 100
+      - type: website
+        url: https://cutter.re/
+        priority: 100
+      - type: github
+        url: https://github.com/googleprojectzero/bindiff
+        priority: 80
+      - type: github
+        url: https://github.com/joxeankoret/diaphora
+        priority: 80
+  game-re:
+    keywords:
+      - Cheat Engine
+      - Detours
+      - Il2CppDumper
+      - Cpp2IL
+      - RenderDoc
+      - apitrace
+      - RPCS3
+      - PPSSPP
+      - Dolphin
+      - yuzu
+      - Ryujinx
+      - DuckStation
+      - PCSX2
+      - Xenia
+      - RetroArch
+      - MAME
+      - Citra
+      - PKHeX
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/microsoft/Detours
+        priority: 80
+      - type: github
+        url: https://github.com/Perfare/Il2CppDumper
+        priority: 80
+      - type: github
+        url: https://github.com/SamboyCoding/Cpp2IL
+        priority: 80
+      - type: website
+        url: https://renderdoc.org/
+        priority: 80
+      - type: website
+        url: https://github.com/apitrace
+        priority: 80
+      - type: website
+        url: https://rpcs3.net/
+        priority: 80
+      - type: website
+        url: https://www.ppsspp.org/
+        priority: 80
+      - type: website
+        url: https://dolphin-emu.org/
+        priority: 80
+  malware:
+    keywords:
+      - YARA
+      - capa
+      - Unicorn
+      - angr
+      - Triton
+      - Miasm
+      - Burp 移动
+      - Cuckoo3
+      - Joe Sandbox
+      - Hybrid Analysis
+      - ANY.RUN
+      - Triage
+      - VirusTotal
+      - Intezer
+      - YARA-X
+      - FLOSS
+      - Mandiant 工具集
+      - Flare-VM
+      - REMnux
+      - THOR
+      - LOKI
+      - sigma
+      - Velociraptor
+      - Hayabusa
+      - Chainsaw
+      - DeepBlueCLI
+      - PEframe
+      - pdfid/pdf-parser
+      - oletools
+      - pcodedmp
+      - olevba
+      - S2E
+      - Ponce
+      - Quark Engine
+      - Malpedia
+      - VT-intel
+      - Abuse.ch
+      - "ATT&CK"
+      - MISP
+      - OpenCTI
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/VirusTotal/yara
+        priority: 100
+      - type: github
+        url: https://github.com/mandiant/capa
+        priority: 100
+      - type: website
+        url: https://www.unicorn-engine.org/
+        priority: 100
+      - type: website
+        url: https://angr.io/
+        priority: 100
+      - type: website
+        url: https://triton.quarkslab.com/
+        priority: 100
+      - type: github
+        url: https://github.com/cea-sec/miasm
+        priority: 100
+      - type: website
+        url: https://portswigger.net/burp
+        priority: 100
+      - type: website
+        url: https://github.com/cuckoosandbox
+        priority: 80
+# 与内置目录同名的领域取并集，合并后本机生成目录不再重复注入。
+  ctf:
+    keywords:
+      - CTF writeup
+      - pwn
+      - kernel pwn
+      - ret2libc
+      - shellcode
+      - ROPgadget
+      - Pwntools
+      - Rizin
+      - angr-doc
+      - metasploit
+      - Mimikatz
+      - Scapy
+      - pwn.college
+      - crackmes.one
+      - crackmes.de
+      - reversing.me
+      - hackthebox
+      - TryHackMe
+      - VulnHub
+      - OverTheWire
+      - PicoCTF
+      - CTFtime
+      - CTFd
+      - DEF CON CTF
+      - SHARIF CTF
+      - UIUCTF
+      - HITCON
+      - SECCON
+      - ASIS CTF
+      - PlaidCTF
+      - LiveCTF
+      - ctfes
+      - one_gadget
+      - libc-database
+      - R2pipe
+      - r2ghidra
+      - r2frida
+      - ROP Emporium
+      - microcorruption
+      - Cobalt Strike
+      - Sliver
+      - Mythic
+      - PoshC2
+      - Empire
+      - Veil
+    fallback: public_search
+    sources:
+      - type: github
+        url: https://github.com/zardus/ctf-tools
+        priority: 100
+      - type: github
+        url: https://github.com/JonathanSalwan/ROPgadget
+        priority: 100
+      - type: github
+        url: https://github.com/Gallopsled/pwntools
+        priority: 100
+      - type: website
+        url: https://rizin.re/
+        priority: 100
+      - type: website
+        url: https://docs.angr.io/
+        priority: 100
+      - type: github
+        url: https://github.com/rapid7/metasploit-framework
+        priority: 100
+      - type: github
+        url: https://github.com/gentilkiwi/mimikatz
+        priority: 100
+      - type: website
+        url: https://scapy.net/
+        priority: 100
+  training:
+    keywords:
+      - OpenSecurityTraining2
+      - SecurityTube
+      - LiveOverflow
+      - John Hammond
+      - IppSec
+      - RISC-V 规范
+      - PE 格式规范
+      - DWARF 标准
+    fallback: false
+    sources:
+      - type: website
+        url: https://opensecurity.academy/
+        priority: 80
+      - type: website
+        url: https://www.securitytube.net/
+        priority: 80
+      - type: website
+        url: https://www.youtube.com/@LiveOverflow
+        priority: 80
+      - type: website
+        url: https://www.youtube.com/@_JohnHammond
+        priority: 80
+      - type: website
+        url: https://www.youtube.com/@ippsec
+        priority: 80
+      - type: website
+        url: https://riscv.org/technical-specifications/
+        priority: 80
+      - type: website
+        url: https://learn.microsoft.com/windows/win32/debug/pe-format
+        priority: 80
+      - type: website
+        url: https://dwarfstd.org/
+        priority: 80
+  awesome-lists:
+    keywords:
+      - wtsxDev/reverse-engineering
+      - morluto/awesome-reverse-engineering
+      - cybersecurity-dev/awesome-reverse-engineering-tools
+      - fkie-cad/awesome-embedded-and-iot-security
+      - hexsecs/awesome-embedded-security
+      - cpuu/awesome-fuzzing
+      - secfigo/Awesome-Fuzzing
+      - HadessCS/Fuzzers
+      - apsdehal/awesome-ctf
+      - devploit/awesome-ctf-resources
+      - GitHub Collections CTF
+    fallback: false
+    sources:
+      - type: github
+        url: https://github.com/wtsxDev/reverse-engineering
+        priority: 80
+      - type: github
+        url: https://github.com/morluto/awesome-reverse-engineering
+        priority: 80
+      - type: github
+        url: https://github.com/cybersecurity-dev/awesome-reverse-engineering-tools
+        priority: 80
+      - type: github
+        url: https://github.com/fkie-cad/awesome-embedded-and-iot-security
+        priority: 80
+      - type: github
+        url: https://github.com/hexsecs/awesome-embedded-security
+        priority: 80
+      - type: github
+        url: https://github.com/cpuu/awesome-fuzzing
+        priority: 80
+      - type: github
+        url: https://github.com/secfigo/Awesome-Fuzzing
+        priority: 80
+      - type: github
+        url: https://github.com/HadessCS/Fuzzers
+        priority: 80
+  standards:
+    keywords:
+      - PE/COFF
+      - ELF
+      - DWARF
+      - Zstandard
+      - Brotli
+      - Protobuf
+      - FlatBuffers
+      - "Cap'n Proto"
+      - MessagePack
+      - BSON
+      - Avro
+      - Thrift
+      - gRPC
+      - GraphQL
+      - OpenAPI
+      - JWT
+      - OAuth2
+      - HTTP/1.1
+      - HTTP/2
+      - HTTP/3
+      - QUIC
+      - TLS1.2
+      - TLS1.3
+      - WebSocket
+      - DNS
+      - DHCP
+      - NTP
+      - SNMP
+      - Syslog
+      - Modbus
+      - OPC UA
+      - MQTT
+      - CoAP
+      - LwM2M
+      - Zigbee
+      - Z-Wave
+      - LoRaWAN
+      - BLE
+      - USB
+      - PCIe
+    fallback: false
+    sources:
+      - type: website
+        url: https://learn.microsoft.com/windows/win32/debug/pe-format
+        priority: 80
+      - type: website
+        url: https://refspecs.linuxfoundation.org/elf/elf.pdf
+        priority: 80
+      - type: website
+        url: https://dwarfstd.org/
+        priority: 80
+      - type: website
+        url: https://datatracker.ietf.org/doc/html/rfc8878
+        priority: 80
+      - type: website
+        url: https://www.ietf.org/rfc/rfc7932.txt
+        priority: 80
+      - type: website
+        url: https://protobuf.dev/
+        priority: 80
+      - type: website
+        url: https://flatbuffers.dev/
+        priority: 80
+      - type: website
+        url: https://capnproto.org/
+        priority: 80
+  threat-intel:
+    keywords:
+      - VirusTotal
+      - Malpedia
+      - Abuse.ch
+      - URLhaus
+      - OTX
+      - MISP
+      - OpenCTI
+      - TheHive
+      - "MITRE ATT&CK"
+      - CVE
+      - NVD
+      - GitHub Advisories
+      - Exploit-DB
+      - Packet Storm
+      - Rapid7 DB
+      - ZDI
+      - Talos
+      - Mandiant
+      - Kaspersky
+      - ESET WeLiveSecurity
+      - Bitdefender
+      - CrowdStrike
+      - SentinelOne
+    fallback: false
+    sources:
+      - type: website
+        url: https://www.virustotal.com/
+        priority: 80
+      - type: website
+        url: https://malpedia.caad.fkie.fraunhofer.de/
+        priority: 80
+      - type: website
+        url: https://abuse.ch/
+        priority: 80
+      - type: website
+        url: https://urlhaus.abuse.ch/
+        priority: 80
+      - type: website
+        url: https://otx.alienvault.com/
+        priority: 80
+      - type: website
+        url: https://www.misp-project.org/
+        priority: 80
+      - type: github
+        url: https://github.com/OpenCTI-Platform/opencti
+        priority: 80
+      - type: website
+        url: https://thehive-project.org/
+        priority: 80
