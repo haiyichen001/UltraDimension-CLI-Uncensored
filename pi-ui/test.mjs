@@ -401,6 +401,8 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   assert.equal(messages.at(-1), "正在回复 · 00:00");
   handlers.tool_execution_start({}, ctx);
   handlers.tool_execution_start({}, ctx);
+  handlers.tool_execution_start({parentToolCallId:"group", toolName:"subagent_launch"}, ctx);
+  handlers.tool_execution_end({parentToolCallId:"group", isError:false}, ctx);
   handlers.tool_execution_end({isError:false}, ctx);
   assert.equal(messages.at(-1), "执行工具 · 00:00");
   now = 37450;
@@ -450,6 +452,111 @@ test("终端区分截断、暂停、中断、失败和重试后完成", async ()
     handlers.agent_settled({aborted:reasons.includes("aborted")},ctx);
     assert.equal(summary.split(" · ")[0],label);
   }
+});
+
+async function agentUI(t) {
+  const {initTheme} = await import("@earendil-works/pi-coding-agent");
+  const {getKeybindings, setKeybindings} = await import("@earendil-works/pi-tui");
+  const {KeybindingsManager} = await import(pathToFileURL(join(pkg,"dist/core/keybindings.js")).href);
+  const previous = getKeybindings();
+  setKeybindings(new KeybindingsManager());
+  t.after(() => setKeybindings(previous));
+  const component = join(pkg,"dist/modes/interactive/components","tool-execution.js");
+  const {ToolExecutionComponent} = await import(pathToFileURL(component).href);
+  initTheme("dark");
+  let resolve;
+  const handlers = loadUI({registerToolRenderer(fn) {resolve = fn;}});
+  const make = (id, args, name="subagent") => new ToolExecutionComponent(
+    name, id, args, {}, resolve(name, () => undefined), {requestRender(){}}, ".");
+  const lines = (component, width=80) => {
+    const out = component.render(width).map(plain).filter(Boolean);
+    for (const line of out) {
+      assert.ok(visibleWidth(line)<=width,line);
+      assert.doesNotMatch(line,/HIDDEN|<think|PRIVATE|prompt redacted|↑|↓|➜|❯/);
+    }
+    return out;
+  };
+  return {handlers, make, lines};
+}
+
+test("adjacent calls share a single expanding Pi row and keep results in request order", async t => {
+  const {handlers, make, lines} = await agentUI(t);
+  const calls = ["配置","发布","文档"].map((task,i)=>({
+    type:"toolCall",name:"subagent",id:"job-"+i,arguments:{agent:"reviewer",task:task+"。PRIVATE"},
+  }));
+  const [first,second,third] = calls.map(c=>make(c.id,c.arguments));
+  handlers.message_end({message:{role:"assistant",content:calls}},{mode:"tui"});
+  for (const component of [first,second,third]) component.markExecutionStarted();
+  assert.equal(lines(first).length,4);
+  assert.deepEqual(second.render(80),[]);
+  assert.deepEqual(third.render(80),[]);
+  const finish = (c,answer) => c.updateResult({content:[],details:{results:[
+    {agent:"reviewer",sessionName:"PRIVATE",task:"[prompt redacted]",exitCode:0,
+      finalOutput:"<think>HIDDEN</think>"+answer,progressSummary:{toolCount:2,durationMs:1500}},
+  ]}});
+  finish(third,"第三项");
+  assert.match(lines(first)[0],/1\/3/);
+  finish(first,"第一项");
+  finish(second,"第二项");
+  assert.equal(lines(first).length,1);
+  assert.match(lines(first)[0],/3 项已完成.*Ctrl\+O 详情/);
+  first.setExpanded(true);
+  assert.match(lines(first).join(" "),/第一项.*第二项.*第三项/);
+  first.setExpanded(false);
+  assert.equal(lines(first).length,1);
+  const again = make("job-0",{agent:"worker",task:"新委派"});
+  assert.match(lines(again)[0],/新委派/);
+  assert.doesNotMatch(lines(again)[0],/配置/);
+});
+
+test("parallel workflow labels follow child IDs, keep rejected work visible and bound the list", async t => {
+  const {make,lines} = await agentUI(t);
+  const tasks = Array.from({length:8},(_,i)=>({agent:"scout",task:"PRIVATE",label:"任务"+(i+1)}));
+  const component = make("batch",{tasks});
+  const details = {workflowChildren:{children:[
+    {childId:"task-8",state:"running"},{childId:"task-3",state:"completed"},
+  ]},results:[{workflowKey:"task-3",exitCode:0,acceptance:{status:"rejected"},finalOutput:"<think>HIDDEN"}]};
+  component.updateResult({details,content:[{type:"text",text:"PRIVATE"}]},true);
+  const compact = lines(component,42);
+  assert.equal(compact.length,6);
+  assert.match(compact[1],/任务3.*未通过/);
+  assert.match(compact[2],/任务8.*执行中/);
+  assert.match(compact.at(-1),/另有 4 项/);
+  component.setExpanded(true);
+  assert.equal(lines(component).filter(s=>s.includes("任务")).length,8);
+  for(let width=1;width<=96;width++) lines(component,width);
+  component.updateResult({content:[],details:{results:tasks.map((t,i)=>({
+    workflowKey:"task-"+(i+1),exitCode:0,acceptance:{status:i===7?"rejected":"not-required"},
+  }))}});
+  component.setExpanded(false);
+  assert.match(lines(component)[0],/已完成 7\/8.*1 项需处理/);
+  assert.match(lines(component)[1],/任务8.*未通过/);
+});
+
+test("chains, errors and background receipts distinguish queued, stopped, submitted and completed work", async t => {
+  const {make,lines} = await agentUI(t);
+  const chain = make("chain",{chain:[{agent:"a",task:"准备"},{parallel:[{agent:"b",task:"整理"},{agent:"c",task:"检查"}]}]});
+  chain.updateResult({content:[],details:{workflowChildren:{children:[
+    {childId:"step-2-2",state:"stopped"},{childId:"step-1",state:"completed"},
+  ]}}},true);
+  assert.match(lines(chain).join(" "),/准备.*已完成.*整理.*排队中.*检查.*已停止/);
+  const call = make("one",{agent:"scout",task:"检查"});
+  call.updateResult({content:[{type:"text",text:"角色不存在\nPRIVATE"}],isError:true});
+  assert.match(lines(call).join(" "),/失败.*角色不存在/);
+  const background = make("bg",{async:true,tasks:[{agent:"a"},{agent:"b"}]});
+  background.updateResult({content:[],details:{asyncId:"async",results:[]}});
+  assert.match(lines(background)[0],/2 项已提交/);
+  const wait = make("wait",{},"bg_wait");
+  wait.updateResult({content:[{type:"text",text:"PRIVATE"}],details:{completions:[{success:false}]}});
+  assert.match(lines(wait)[0],/1 项需处理/);
+  wait.updateResult({content:[{type:"text",text:"PRIVATE"}],details:{
+    completions:[{success:true,results:[{agent:"reviewer",success:true}]}],
+  }});
+  wait.setExpanded(true);
+  assert.match(lines(wait).join(" "),/reviewer.*已完成/);
+  const {backgroundSummary} = await import("../cli/suite/team-display.mjs");
+  assert.equal(backgroundSummary([{status:"complete"}]),"");
+  assert.equal(backgroundSummary([{status:"complete"},{status:"failed"}]),"后台任务  1 项已完成 · 1 项失败");
 });
 
 test("editor hints follow Pi's live expansion state, configured keys and restored sessions", async () => {

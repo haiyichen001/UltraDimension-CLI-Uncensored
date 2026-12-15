@@ -63,6 +63,8 @@ export async function buildTeam(root) {
         `if (readOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
     }],
     ["src/extension/index.js", (_, replace) => {
+      // Keep the background panel compact by default. Respect an explicit opt-out.
+      replace("config.asyncWidgetCollapsed === true", "config.asyncWidgetCollapsed !== false");
       replace('args.agent || "?"',
         'args.agent || (Array.isArray(args.tasks) ? "并行任务 × " + args.tasks.length : Array.isArray(args.chain) ? "任务链 · " + args.chain.length + " 步" : "任务")');
       replace('theme.fg("warning", "[async]")', 'theme.fg("warning", "[后台]")', 2);
@@ -71,6 +73,31 @@ export async function buildTeam(root) {
       // Only tasks[] accepts labels in the structured script builder.
       replace('items: StructuredTask, description: "Parallel children',
         'items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: { type: "string", minLength: 1, maxLength: 80 } } }, description: "Parallel children');
+    }],
+    ["src/tui/subagent-messages.js", (_, replace) => {
+      replace("new Markdown(safeTerminalText(view.body),", "new Markdown(answerText(safeTerminalText(view.body)),");
+    }],
+    ["src/tui/render.js", (_, replace) => {
+      // Clicking this panel is independent of expanding the chat transcript.
+      replace("? buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix)",
+        "? [backgroundSummary(jobs)].filter(Boolean).map(label => truncLine(theme.fg('muted', label), width))");
+    }],
+    ["src/tui/fleet-status.js", (_, replace) => {
+      replace("↑↓/jk select · enter inspect · esc back", "上下键 选择   Enter 查看   Esc 返回");
+      replace('theme.fg("accent", ">")', 'theme.fg("accent", "●")');
+      replace("this.bullet(0, selectedIndex, theme)} main", "this.bullet(0, selectedIndex, theme)} 主会话");
+      replace("const agent = entry.modelThinking ? `${label} (${entry.modelThinking})` : label;",
+        'const agent = rosterIndex + ". " + label;');
+      replace("${entry.state}${checklist}", "${agentStatus(entry.state)}${checklist}");
+      replace("entry.external ? formatFleetElapsed(elapsed)", "entry.external || !entry.tokens ? formatFleetElapsed(elapsed)");
+      // The transcript owns progress. Keep the native keyboard inspector and
+      // its full focused view, without a second set of counters in the footer.
+      replace('const detail = [showNativeSummary ? usage : undefined, "↓/← to inspect"].filter(Boolean).join(" · ");',
+        `if (!panes && !workEntries.some(entry => entry.external)) {
+                if (this.ctx?.ui.getEditorText()) return [];
+                return [truncateToWidth(" " + theme.fg("dim", "下方向键  查看子代理列表"), width)];
+            }
+            const detail = [showNativeSummary ? usage : undefined, "↓/← to inspect"].filter(Boolean).join(" · ");`);
     }],
     ["src/extension/doctor.js", (_, replace) => {
       replace("const configured = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun);",
@@ -140,6 +167,7 @@ export async function buildTeam(root) {
       b.onResolve({filter:/^ud-scheduler$/}, () => ({path:join(root,"suite/scheduler.mjs")}));
       b.onResolve({filter:/^ud-parent$/}, () => ({path:join(root,"suite/parent-session.mjs")}));
       b.onResolve({filter:/^ud-research-approvals$/}, () => ({path:join(root,"suite/research-approvals.mjs")}));
+      b.onResolve({filter: /^ud-team-display$/}, () => ({path:join(root,"suite/team-display.mjs")}));
       b.onResolve({filter:/^yaml$/}, () => ({path:"yaml",namespace:"team-dependency"}));
       b.onLoad({filter:/.*/,namespace:"team-dependency"}, () => ({contents:`
         import { createRequire } from "node:module";
@@ -155,6 +183,8 @@ export async function buildTeam(root) {
             source = source.replaceAll(before, () => after);
           });
           adapters.delete(file);
+          if (file.startsWith("src/tui/"))
+            source = 'import { answerText, agentStatus, backgroundSummary } from "ud-team-display";\n' + source;
           source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;

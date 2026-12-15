@@ -173,6 +173,13 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details>
+<summary>New in 3.14.4 · Grouped subagent progress</summary>
+
+Adjacent delegations in one reply share a progress list. It shows up to four tasks, prioritizing issues and active work. Successful groups collapse to one line. Press `Ctrl+O` for results or Down with an empty input to inspect active agents.
+
+</details>
+
+<details>
 <summary>New in 3.14.3 · Queued Web research</summary>
 
 - For batches of built-in `researcher` and `evidence-auditor` tasks in the same directory, UD checks each launch before research starts. Approved tasks can run after the first Web read even with one free slot. This works in the foreground and background.

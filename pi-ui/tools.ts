@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { clean, clip } from "./layout.ts";
+import { agentViews, waitRenderer } from "./agents.ts";
 
 const labels = new Map([
   ["read", "读取"], ["write", "写入"], ["edit", "编辑"], ["bash", "Bash"],
@@ -16,7 +17,10 @@ function line(text: string) {
 }
 
 export function registerTools(pi: ExtensionAPI) {
+  const agents = agentViews();
   pi.registerToolRenderer((name, next) => {
+    if (name === "subagent") return agents.renderer;
+    if (name === "bg_wait") return waitRenderer;
     const label = labels.get(name);
     const original = next();
     if (!label) return original;
@@ -44,4 +48,5 @@ export function registerTools(pi: ExtensionAPI) {
       },
     };
   });
+  return agents;
 }

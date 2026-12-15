@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.14.3.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.14.3.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.14.4.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.14.4.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -92,6 +92,10 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 | pi-autoresearch | 在独立、干净且有初始提交的 Git 仓库启动 `ud --ud-lab`，再输入 `/autoresearch 目标`。先设定轮数上限。会运行脚本并自动提交或回退代码，记录在 `.auto/log.jsonl`。用 `/autoresearch pause` 暂停，`/autoresearch off` 关闭。Windows 需要 Git for Windows。仅用终端面板，关闭网页导出。 |
 
 ### 子代理能力与权限
+
+同一条回复中的连续委派、批量任务和任务链按组显示。列表优先使用任务短标题，默认最多显示四项。全部通过后收成一行，失败、暂停或验收未通过的任务保留状态。按 `Ctrl+O` 展开详情，再按一次收起。运行时，清空输入框后按下方向键进入子代理列表，用上下键选择，回车查看，`Esc` 返回。
+
+后台面板默认显示一行状态，点击可展开。已有的 `asyncWidgetCollapsed` 设置优先。后台统计按提交的任务组计数，组内进度按子任务计数。
 
 从 3.14.0 起，`scout`、`worker`、`reviewer`、`researcher`、`evidence-auditor`、`oracle` 和 `delegate` 默认跟随当前主会话。每次委派都读取当前模型和推理档位，继承会话历史、项目和全局指令、技能以及已启用的工具。角色提示负责分工。例如主会话使用 `xhigh` 时，`scout` 也使用 `xhigh`，可能增加耗时和费用。
 

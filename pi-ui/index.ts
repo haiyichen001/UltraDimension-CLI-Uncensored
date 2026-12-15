@@ -24,7 +24,7 @@ function windowSize(size?: number) {
 }
 
 export default function ui(pi: ExtensionAPI) {
-  registerTools(pi);
+  const agents = registerTools(pi);
   pi.registerMarkdownTransformer(renderReply, { messageTypes: ["assistant", "assistant-thinking"] });
   const titles = sessionTitles(pi);
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
@@ -44,15 +44,20 @@ export default function ui(pi: ExtensionAPI) {
     clock = undefined;
     run = undefined;
   }
-  pi.on("session_shutdown", () => { titles.reset(); resetRun(); });
+  pi.on("session_shutdown", () => { titles.reset(); resetRun(); agents.reset(); });
   pi.on("session_start", (event, ctx) => {
     resetRun();
     if (ctx.mode !== "tui") return;
+    agents.reset();
+    const branch = ctx.sessionManager.getBranch();
+    for (const entry of branch) {
+      if (entry.type === "message" && entry.message.role === "assistant") agents.track(entry.message.content);
+    }
     // Hidden runs occupy no transcript rows. Only the transient loader shows progress.
     ctx.ui.setHiddenThinkingLabel("");
     titles.start(ctx);
     compactHeader = event.reason === "resume" || event.reason === "fork" ||
-      ctx.sessionManager.getBranch().some(entry => entry.type === "message");
+      branch.some(entry => entry.type === "message");
     const ud = pi.getCommands().some(command => command.name === "ud");
     const read = () => sessionInfo(pi, ctx, ud);
     // The transcript starts at the top left. Editor widgets live in the bottom dock.
@@ -176,13 +181,13 @@ export default function ui(pi: ExtensionAPI) {
         break;
     }
   });
-  pi.on("tool_execution_start", (_, ctx) => {
-    if (!run) return;
+  pi.on("tool_execution_start", (event, ctx) => {
+    if (!run || event.parentToolCallId) return;
     run.pending++;
-    showPhase(ctx, "执行工具");
+    showPhase(ctx, event.toolName === "subagent" ? "子代理执行中" : "执行工具");
   });
   pi.on("tool_execution_end", (event, ctx) => {
-    if (!run) return;
+    if (!run || event.parentToolCallId) return;
     run.tools++;
     if (event.isError) run.errors++;
     if (run.pending) run.pending--;
@@ -191,6 +196,7 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("message_end", ({ message }, ctx) => {
     if (run && message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
     if (message.role !== "assistant" || (ctx.mode !== "tui" && ctx.mode !== "print")) return;
+    if (ctx.mode === "tui") agents.track(message.content);
     // Print and copy read the finalized text directly, bypassing Markdown.
     // Leave native thinking, tool calls, signatures and structured protocols intact.
     let changed = false;

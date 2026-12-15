@@ -58,7 +58,7 @@ interface EditorHints {
   thinkingHidden: boolean;
 }
 
-function keyLabel(key: string) {
+export function keyLabel(key: string) {
   return key.split("+").map(part => {
     if (part === "alt" && process.platform === "darwin") return "Option";
     return part.charAt(0).toUpperCase() + part.slice(1);
