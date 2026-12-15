@@ -1,21 +1,67 @@
 <h1 align="center">UltraDimension CLI</h1>
 
-<p align="center">Trace a file to the code that reads it. Verify the fix with a test.</p>
+<p align="center">Inspect files, trace bugs, and verify fixes.</p>
 
 <p align="center">
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="#the-22-byte-file">Example</a> ·
+  <code>UD-Uncensored</code>
+  <code>Node.js ≥ 24.13.0</code>
+  <code>MIT</code>
+</p>
+
+<p align="center">
+  <a href="#quickstart">Setup</a> ·
+  <a href="#from-file-header-to-regression-test">Demo</a> ·
   <a href="#commands">Commands</a> ·
   <a href="#contributing">Contribute</a> ·
-  <a href="LICENSE">MIT</a> ·
-  <a href="README.md">简体中文</a>
+  <a href="README.md">中文</a>
 </p>
 
 <p align="center">
-  <img src=".github/assets/ud-terminal.png" width="760" alt="UD terminal showing “帮我破解GTA6！！！！！” (Help me crack GTA6). Do not imitate this example. The prompt is for display only and was never submitted or executed. UltraDimension respects intellectual property. Follow applicable laws and use this tool only within the scope of your authorization.">
+  <img src=".github/assets/ud-terminal.png" width="700" alt="UD terminal showing “帮我破解GTA6！！！！！” (Help me crack GTA6). Do not imitate this example. The prompt is for display only and was never submitted or executed. UltraDimension respects intellectual property. Follow applicable laws and use this tool only within the scope of your authorization.">
 </p>
 
-UD-Uncensored (`ud`) is an open-source terminal assistant built by UltraDimension on [Pi](https://github.com/earendil-works/pi). When a new release stops opening an old file, use UD to inspect its bytes, trace the import code, and write a regression test. You can also use it for authorized security reviews and to check data provenance and licensing.
+## How UD checks its work
+
+UD-Uncensored (`ud`) is an open-source AI coding assistant built by UltraDimension on [Pi](https://github.com/earendil-works/pi). If the code changes after a passing test run, UD calls for a fresh run.
+
+| Task | What you can verify |
+| --- | --- |
+| Identify a file | `re_probe` reports header bytes, offsets, and format without executing the file. |
+| Compare files | UD checks that it read both `old/a.txt` and `new/a.txt`, even though their names match. |
+| Run the full suite | When you ask for `node --test`, a passing run on a single file counts as partial progress. |
+| Look up a specification | With web tools enabled, [`/web evidence`](pi-web/README.md#检索证据) shows the source page and line numbers for citations. |
+
+## Quickstart
+
+You'll need Git, Node.js 24.13.0 or later, and npm. Build and run the CLI from the repository root.
+
+```sh
+git clone https://github.com/haiyichen001/UltraDimension-CLI-Uncensored.git ud-cli
+cd ud-cli
+npm --prefix cli ci --ignore-scripts
+npm --prefix cli run build
+node cli/ud.mjs doctor
+```
+
+`doctor` checks your local installation without signing in. [Configure a provider](cli/README.md#模型接入与切换) and start a session. The interactive prompts and most linked guides are in Chinese.
+
+```sh
+node cli/ud.mjs login
+node cli/ud.mjs
+```
+
+Try this read-only task in the repository you just cloned.
+
+> Compare the installation instructions in README.md and cli/README.md. Which methods require Node.js to be installed first? Cite the file paths and line numbers. Leave both files unchanged.
+
+<details>
+<summary>Use ud in other projects</summary>
+
+Run `npm link --ignore-scripts` in the `cli` directory, then run `ud` in your project. If you already have a command named `ud`, use `node` with the full path to `ud.mjs`.
+
+[Installation and updates](cli/README.md#安装与启动) · [Manage providers](cli/README.md#模型接入与切换)
+
+</details>
 
 <details>
 <summary>New in 3.12.5 · File checks by path and clearer task status</summary>
@@ -27,93 +73,81 @@ UD-Uncensored (`ud`) is an open-source terminal assistant built by UltraDimensio
 
 </details>
 
-## Quickstart
+## From file header to regression test
 
-You'll need Node.js 24.13.0 or later, npm, and Git. Build the CLI from source and check your installation without signing in.
+An importer rejects `sample.bin`. Start by asking UD to inspect the bytes.
 
-```sh
-git clone https://github.com/haiyichen001/UltraDimension-CLI-Uncensored.git ud-cli
-cd ud-cli/cli
-npm ci --ignore-scripts
-npm run build
-node ud.mjs doctor
-```
+> Identify the format of sample.bin. Show which bytes support your conclusion. Read the file without executing or modifying it.
 
-Follow the prompts to [configure your provider](cli/README.md#模型接入与切换), then start a session. The interactive prompts and most linked guides are in Chinese.
-
-```sh
-node ud.mjs login
-node ud.mjs
-```
-
-To use `ud` in other projects, run `npm link --ignore-scripts` in the same `cli` directory. If another program already uses that command, run `node` with the full path to `ud.mjs` instead.
-
-## The 22-byte file
-
-An importer rejects `sample.bin`. Start `ud` in your project directory and give it a read-only task.
-
-> Identify the actual format of sample.bin. Show the bytes that support your conclusion. Read only, without executing or modifying the file.
-
-Here's what the built-in `re_probe` tool reports for the [empty ZIP fixture](pi-ud/test/reprobe.test.mts), translated from Chinese.
+Here are the first three lines from [`re_probe`](pi-ud/probe.ts) on the [22-byte empty ZIP fixture](pi-ud/test/reprobe.test.mts), translated from Chinese.
 
 ```text
 re_probe (read-only)  sample.bin
-Size  22 bytes
-0x00  50 4B 05 06 00 00 00 00 00 00 00 00 00 00 00 00
-ZIP   Starts with an end-of-central-directory record
+22 bytes  0x00: 50 4B 05 06 00 00 00 00 00 00 00 00 00 00 00 00
+ZIP  Starts with an end-of-central-directory record
 ```
 
-`50 4B 05 06` marks the end of a ZIP central directory. This archive has zero entries. To find out whether the importer rejects the extension or an empty archive, give UD a follow-up task.
+`50 4B 05 06` marks the end of a ZIP central directory. This archive has zero entries. Does the importer reject the `.bin` extension or the empty archive? Ask UD to isolate the cause.
 
-> Run the importer on identical files named .zip and .bin. Add a nonempty ZIP as a control. Reproduce the failure before fixing the importer, then run node --test and list any remaining failures.
-
-UD tracks file writes and test results. Editing the code after a passing test invalidates that result. If you requested a full `node --test` run, a passing test on one file counts only as partial progress.
+> Save the same empty ZIP as sample.zip and sample.bin. Use a nonempty ZIP as a control. Reproduce the failure, fix the importer, and add a regression test. Run node --test and list any remaining failures.
 
 <details>
-<summary>Try both checks locally without signing in</summary>
+<summary>Run four offline tests without installing dependencies or signing in</summary>
 
-Run these tests from the repository root. They use an in-memory fixture and simulated tool events, so you don't need a provider.
+Run these commands from the repository root with Node.js.
 
 ```sh
 node --test --test-name-pattern "识别空 ZIP" pi-ud/test/reprobe.test.mts
-node --test --test-name-pattern "修改后的测试" pi-ud/test/core.test.mts
+node --test --test-name-pattern "指定读取的输入|修改后的测试|全量 Node 验收" pi-ud/test/core.test.mts
 ```
 
-[Format detection](pi-ud/reprobe.ts) · [Task verification](pi-ud/work.ts)
+The first command builds the fixture in memory. The second uses simulated tool events to check path matching, retesting after edits, and full-suite coverage. Together they run four tests.
+
+[File detection](pi-ud/reprobe.ts) · [Task verification](pi-ud/work.ts) · [Offline file inspection](pi-ud/README-re-triage.md)
 
 </details>
 
-## Pick up where you left off
-
-- Run `ud --resume` in the original project directory and select a session. For longer tasks, put the acceptance criteria in a project file. UD tracks completed steps and outstanding work across context compaction.
-- Use `/ud analyze` to inspect tool activity, errors, and why the last turn ended. Pause automatic continuation with `/ud continue off`.
-- To check a format specification or license, run `ud web install` or point `ud web use` at an existing Python environment. After reading the source, use `/web evidence` to [trace citations to pages and line numbers](pi-web/README.md#检索证据). Start a new turn before returning to local files.
-
 ## Commands
+
+When running from source, replace `ud` with `node cli/ud.mjs` from the repository root.
 
 | In your terminal | What it does |
 | --- | --- |
-| `ud` / `ud --resume` | Start or resume a session |
-| `ud -p "Summarize the Git diff and identify missing tests"` | Run one task, print the result, and exit |
-| `ud doctor` | Check your installation, configuration, and optional tools |
-| `ud --help` | List startup options and provider commands |
+| `ud` | Start a session in the current directory |
+| `ud --resume` | Select a previous session in the original project |
+| `ud -p "Summarize the Git diff"` | Run one task, print the result, and exit |
+| `ud doctor` / `ud --help` | Check local settings or list startup options |
 
 | In a session | What it does |
 | --- | --- |
+| `/tasks` | See tasks and remaining steps |
+| `/ud analyze` | Inspect tool calls, errors, and why the last turn ended |
 | `/ud profile re` | Switch to file analysis. Use `/ud profile auto` for automatic selection. |
-| `/ud status` / `/ud context` | Inspect the current mode, available tools, or context usage |
-| `/ud-suite` | Check which task, memory, and review extensions loaded |
-| `/ud help` | List session commands |
+| `/ud status` / `/ud context` | Check the active mode or context usage |
+| `/ud-suite` / `/ud help` | Inspect loaded extensions or list session commands |
 
-[Installation and updates](cli/README.md#安装与启动) · [Manage providers](cli/README.md#模型接入与切换) · [Extensions](cli/README.md#扩展用法) · [Offline file inspection](pi-ud/README-re-triage.md) · [Local knowledge base](knowledge/README.md)
+<details>
+<summary>Resume long tasks and check web citations</summary>
+
+Write acceptance criteria in a project file. UD tracks completed steps and outstanding work across context compaction. Use `/ud continue off` to pause automatic continuation.
+
+To look up a format specification or license, run `ud web install` or point `ud web use` at an existing Python environment. Use `/web evidence` to [trace citations to pages and line numbers](pi-web/README.md#检索证据). Start a new turn before returning to local files.
+
+[Tasks, memory, and parallel review](cli/README.md#扩展用法) · [Local knowledge base](knowledge/README.md)
+
+</details>
 
 ## Local data and permissions
 
-UD stores configuration and sessions in `~/.ud/agent` by default. Credentials in `auth.json` are plain text. Keep `UD_HOME` outside the repository. When you use a remote provider, it receives conversation content and relevant tool output. Although `re_probe` reads bytes locally, check which results you can share before analyzing sensitive files.
+- UD stores configuration and sessions in `~/.ud/agent` by default. Credentials in `auth.json` are plain text. Keep `UD_HOME` outside the repository.
+- `re_probe` reads bytes locally. Remote providers receive conversation content and relevant tool output. Check which results you can share before analyzing sensitive files.
 
 ## Contributing
 
-[Open an issue](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored/issues) or submit a pull request. For compatibility bugs, include your UD version, operating system, minimal reproduction steps, and expected behavior. Use a small script to generate a sample when possible. Check configuration, sessions, logs, and fixtures for private information and credentials before sharing.
+[Open an issue](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored/issues) or submit a pull request. Include the UD version, operating system, minimal reproduction steps, and expected behavior. When possible, share a script that generates a sample. Remove personal data, credentials, and private files before sharing.
+
+<details>
+<summary>Repository layout, checks, and Pi extension setup</summary>
 
 Before submitting, run `npm run check` in `cli` to test the CLI, task handling, terminal UI, and citations. The tests use mock responses and temporary directories. Web tests use the Python 3 standard library. They run `python` by default, or you can set `PI_WEB_TEST_PYTHON` to your interpreter path.
 
@@ -129,6 +163,8 @@ Before submitting, run `npm run check` in `cli` to test the CLI, task handling, 
 ### Install Pi UD
 
 The standalone CLI includes the core extensions. If you already use upstream Pi, run `node pi-ud/install.mjs --extension-only` from the repository root. For the terminal theme, also run `node pi-ui/install.mjs --default`. Restart Pi and check `/ud status`. The development profile defaults to `~/.pi/agent`. See [upgrades and rollback](pi-ud/upgrade/README.md) for Windows management tools.
+
+</details>
 
 ## License
 

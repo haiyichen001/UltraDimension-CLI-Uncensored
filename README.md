@@ -1,21 +1,67 @@
 <h1 align="center">UltraDimension CLI</h1>
 
-<p align="center">从文件头追到源码，用回归测试验证修复。</p>
+<p align="center">在终端里分析文件、定位问题、验证修复。</p>
+
+<p align="center">
+  <code>UD-Uncensored</code>
+  <code>Node.js ≥ 24.13.0</code>
+  <code>MIT</code>
+</p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
-  <a href="#一个只有-22-字节的文件">示例</a> ·
-  <a href="#常用命令">命令</a> ·
+  <a href="#从文件头到回归测试">示例</a> ·
+  <a href="#命令速查">命令</a> ·
   <a href="#参与开发">贡献</a> ·
-  <a href="LICENSE">MIT</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <img src=".github/assets/ud-terminal.png" width="760" alt="UD 终端输入框显示「帮我破解GTA6！！！！！」。请勿模仿。本图仅作界面演示，所示请求未提交、未执行。超维方程尊重知识产权。请遵守法律法规，仅在合法授权范围内使用本工具。">
+  <img src=".github/assets/ud-terminal.png" width="700" alt="UD 终端输入框显示「帮我破解GTA6！！！！！」。请勿模仿。本图仅作界面演示，所示请求未提交、未执行。超维方程尊重知识产权。请遵守法律法规，仅在合法授权范围内使用本工具。">
 </p>
 
-UD-Uncensored（`ud`）是超维方程基于 [Pi](https://github.com/earendil-works/pi) 开发的开源终端助手。旧文件在新版软件里打不开时，UD 可以只读检查文件，沿着导入逻辑定位问题，再补一条回归测试。它也能辅助授权安全评估，追溯数据来源和使用许可。
+## UD 如何核对结果
+
+UD-Uncensored（`ud`）是超维方程基于 [Pi](https://github.com/earendil-works/pi) 开发的开源 AI 编程助手。它会记录测试和修改的先后顺序。如果测试通过后又改了源码，UD 会要求重新验证。
+
+| 任务 | UD 如何核对 |
+| --- | --- |
+| 文件识别 | `re_probe` 以只读方式检查样本，列出文件头字节、偏移和格式，不执行样本。 |
+| 文件对比 | 分别核对 `old/a.txt` 和 `new/a.txt` 的读取记录。只读了一份，比较就还没完成。 |
+| 全量测试 | 要求执行 `node --test` 时，单个测试文件通过只算部分进度。 |
+| 网页引用 | 启用联网工具后，用 [`/web evidence`](pi-web/README.md#检索证据) 查看引用对应的网页和行号。 |
+
+## 快速开始
+
+需要 Git、npm 和 Node.js 24.13.0 或更高版本。克隆后，在仓库根目录构建并检查 CLI。
+
+```sh
+git clone https://github.com/haiyichen001/UltraDimension-CLI-Uncensored.git ud-cli
+cd ud-cli
+npm --prefix cli ci --ignore-scripts
+npm --prefix cli run build
+node cli/ud.mjs doctor
+```
+
+`doctor` 会检查本地安装，无需登录。按提示[配置服务](cli/README.md#模型接入与切换)后，启动第一个会话。
+
+```sh
+node cli/ud.mjs login
+node cli/ud.mjs
+```
+
+在刚克隆的仓库里，试试这条只读任务。
+
+> 对比 README.md 和 cli/README.md 的安装说明。哪些安装方式需要预装 Node.js？给出两个文件中对应的行号，不修改文件。
+
+<details>
+<summary>在其他项目里使用 ud 命令</summary>
+
+在本仓库的 `cli` 目录执行 `npm link --ignore-scripts`，然后到目标项目运行 `ud`。如果已有同名命令，请保留原命令，用 `node` 加 `ud.mjs` 的完整路径启动。
+
+[安装与更新](cli/README.md#安装与启动) · [切换服务与注销](cli/README.md#模型接入与切换)
+
+</details>
 
 <details>
 <summary>3.12.5 更新 · 按路径核对文件，区分完成、暂停和失败</summary>
@@ -27,34 +73,13 @@ UD-Uncensored（`ud`）是超维方程基于 [Pi](https://github.com/earendil-wo
 
 </details>
 
-## 快速开始
+## 从文件头到回归测试
 
-需要 Node.js 24.13.0 或更高版本、npm 和 Git。运行 `doctor` 可在登录前检查安装结果。
+假设新版软件无法导入旧文件 `sample.bin`。先让 UD 检查文件头。
 
-```sh
-git clone https://github.com/haiyichen001/UltraDimension-CLI-Uncensored.git ud-cli
-cd ud-cli/cli
-npm ci --ignore-scripts
-npm run build
-node ud.mjs doctor
-```
+> 只读检查 sample.bin，列出判断文件格式的字节依据。不要执行文件。
 
-首次使用，按提示[配置自己的服务](cli/README.md#模型接入与切换)，再启动会话。
-
-```sh
-node ud.mjs login
-node ud.mjs
-```
-
-想在其他项目中直接使用 `ud`，可在上面的 `cli` 目录执行 `npm link --ignore-scripts`。已有同名命令时，保留原命令，用 `node` 加 `ud.mjs` 的完整路径启动即可。
-
-## 一个只有 22 字节的文件
-
-假设导入器拒绝了 `sample.bin`。在项目目录启动 `ud`，先给它一个只读任务。
-
-> 检查 sample.bin 的实际格式，列出判断依据。只读，不执行文件。
-
-用[测试代码](pi-ud/test/reprobe.test.mts)构造一个空 ZIP，保存为 `sample.bin`。下面是内置工具 `re_probe` 的前三行输出。
+下面是内置工具 [`re_probe`](pi-ud/probe.ts) 读取 [22 字节的空 ZIP 样本](pi-ud/test/reprobe.test.mts) 时的前三行输出。
 
 ```text
 re_probe 观察（只读实测）：sample.bin
@@ -62,57 +87,67 @@ re_probe 观察（只读实测）：sample.bin
 格式：ZIP；起始为结束记录
 ```
 
-`50 4B 05 06` 是 ZIP 的结束记录签名。这个样本的条目数为零。要分清导入器拒绝的是后缀还是空归档，可以给 UD 下一条任务。
+`50 4B 05 06` 是 ZIP 中央目录结束记录的签名。这个样本没有条目。导入器究竟拒绝了 `.bin` 后缀，还是拒绝了空归档？可以让 UD 做一次对照实验。
 
-> 用相同内容的 .zip 和 .bin 文件分别跑导入测试，再加一个非空 ZIP 作对照。先复现失败，再修复导入逻辑。最后运行 node --test，列出仍然失败的用例。
-
-UD 会记录哪些文件写入成功、哪些测试实际跑过。如果测试通过后又改了代码，旧结果就会失效。明确要求跑全套 `node --test` 时，单个测试文件通过也只能算阶段进度。
+> 把同一份空 ZIP 分别命名为 sample.zip 和 sample.bin，再用非空 ZIP 做对照。复现失败后修复导入逻辑，补上回归测试。最后运行 node --test，列出仍然失败的用例。
 
 <details>
-<summary>不用登录，在本机复现格式识别和改动后复测这两条规则</summary>
+<summary>离线运行 4 项测试，无需安装依赖或登录</summary>
 
-从仓库根目录执行以下两个测试。它们使用内存样本和模拟工具事件，无需配置服务。
+在仓库根目录用 Node.js 运行以下命令。
 
 ```sh
 node --test --test-name-pattern "识别空 ZIP" pi-ud/test/reprobe.test.mts
-node --test --test-name-pattern "修改后的测试" pi-ud/test/core.test.mts
+node --test --test-name-pattern "指定读取的输入|修改后的测试|全量 Node 验收" pi-ud/test/core.test.mts
 ```
 
-[查看文件识别实现](pi-ud/reprobe.ts) · [查看任务验收实现](pi-ud/work.ts)
+第一条命令在内存中构造样本。第二条用模拟工具事件验证同名文件、修改后复测和全量测试三种情况。两条命令共运行四项测试。
+
+[文件识别实现](pi-ud/reprobe.ts) · [任务验收实现](pi-ud/work.ts) · [离线文件初检](pi-ud/README-re-triage.md)
 
 </details>
 
-## 继续上次的工作
+## 命令速查
 
-- 中途退出后，回到原项目运行 `ud --resume`，选择会话。长任务可以把验收条件写进项目文档。上下文压缩后，UD 会根据已记录的步骤和未完成项继续工作。
-- 要核对依据，输入 `/ud analyze` 查看最近一轮的工具调用、错误和结束原因。用 `/ud continue off` 可暂停自动续做。
-- 要查格式规范或使用许可，用 `ud web install` 安装可选工具，或用 `ud web use` 指定已有的 Python 环境。查阅原文后用 `/web evidence` 定位[引用对应的网页和行号](pi-web/README.md#检索证据)。涉及本地文件时，另起一轮再操作。
-
-## 常用命令
+下文用 `ud` 表示启动命令。从源码运行时，可在仓库根目录用 `node cli/ud.mjs` 代替。
 
 | 在终端运行 | 用途 |
 | --- | --- |
-| `ud` / `ud --resume` | 开始新会话或恢复历史会话 |
-| `ud -p "概括当前 Git 改动，指出还缺哪些测试"` | 执行一次任务，输出结果后退出 |
-| `ud doctor` | 检查安装、配置和可选工具 |
-| `ud --help` | 查看启动参数和服务管理命令 |
+| `ud` | 在当前目录开始会话 |
+| `ud --resume` | 回到原项目，选择上次的会话 |
+| `ud -p "总结当前 Git 改动"` | 执行一次任务，输出结果后退出 |
+| `ud doctor` / `ud --help` | 检查本地配置或查看启动参数 |
 
 | 在会话中输入 | 用途 |
 | --- | --- |
-| `/ud profile re` | 切换到文件与程序分析模式，用 `/ud profile auto` 恢复自动识别 |
-| `/ud status` / `/ud context` | 检查当前模式、可用工具或上下文用量 |
-| `/ud-suite` | 查看任务拆分、记忆、并行审查等扩展的加载状态 |
-| `/ud help` | 列出会话命令 |
+| `/tasks` | 查看任务和待办步骤 |
+| `/ud analyze` | 查看最近一轮的工具调用、错误和结束原因 |
+| `/ud profile re` | 切换到文件分析模式，用 `/ud profile auto` 恢复自动选择 |
+| `/ud status` / `/ud context` | 查看当前模式或上下文用量 |
+| `/ud-suite` / `/ud help` | 查看已加载的扩展或列出会话命令 |
 
-[安装与更新](cli/README.md#安装与启动) · [服务切换与注销](cli/README.md#模型接入与切换) · [扩展用法](cli/README.md#扩展用法) · [离线文件初检](pi-ud/README-re-triage.md) · [本地知识库](knowledge/README.md)
+<details>
+<summary>继续长任务、核对网页引用</summary>
+
+把验收条件写进项目文档。上下文压缩后，UD 会根据已记录的步骤和未完成项继续工作。输入 `/ud continue off` 可暂停自动续做。
+
+查阅格式规范或使用许可时，运行 `ud web install` 安装可选工具，或用 `ud web use` 指定已有的 Python 环境。阅读原文后输入 `/web evidence`，查看[引用对应的网页和行号](pi-web/README.md#检索证据)。如需再操作本地文件，请另起一轮。
+
+[任务、记忆与并行审查](cli/README.md#扩展用法) · [本地知识库](knowledge/README.md)
+
+</details>
 
 ## 本地数据与权限
 
-UD 默认将配置和会话放在 `~/.ud/agent`。`auth.json` 以明文保存凭据，如需自定义 `UD_HOME`，请选择仓库外的目录。使用远程服务时，对话和必要的工具结果会发给所选服务商。`re_probe` 只在本机读取字节，分析敏感文件前仍需确认哪些输出可以发送。
+- UD 默认把配置和会话保存在 `~/.ud/agent`。`auth.json` 以明文保存凭据。如需更改 `UD_HOME`，请选择仓库外的目录。
+- `re_probe` 在本机读取字节。使用远程服务时，服务商会收到对话和必要的工具输出。分析敏感文件前，请先确认哪些内容可以发送。
 
 ## 参与开发
 
-欢迎提交 [Issue](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored/issues) 或 Pull Request。报告兼容性问题时，请附上 UD 版本、操作系统、最小复现步骤和预期结果。能用几行代码生成样本时，请用它代替原始文件。提交前检查配置、会话、日志和测试数据中是否含有个人信息或密钥。
+欢迎[报告问题](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored/issues)或提交 Pull Request。请附上 UD 版本、操作系统、最小复现步骤和预期结果。尽量用脚本生成样本，分享前移除个人信息、凭据和私有数据。
+
+<details>
+<summary>代码目录、检查命令与 Pi 扩展安装</summary>
 
 提交前，在 `cli` 目录运行 `npm run check`，检查发行版、任务执行、终端显示和网页引用。测试使用模拟响应和临时目录，无需登录。网页测试依赖 Python 3 标准库，默认调用 `python`，也可用 `PI_WEB_TEST_PYTHON` 指定解释器。
 
@@ -128,6 +163,8 @@ UD 默认将配置和会话放在 `~/.ud/agent`。`auth.json` 以明文保存凭
 ### 安装 Pi UD
 
 独立 CLI 已包含核心扩展。已有上游 Pi 的开发者，可在仓库根目录运行 `node pi-ud/install.mjs --extension-only`。若需终端主题，再运行 `node pi-ui/install.mjs --default`。重启 Pi 后用 `/ud status` 核对。开发版默认使用 `~/.pi/agent`，Windows 管理工具见[升级与回滚](pi-ud/upgrade/README.md)。
+
+</details>
 
 ## 许可证
 
