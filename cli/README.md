@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.14.2.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.14.2.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.14.3.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.14.3.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -102,6 +102,8 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 ### 并行委派和搜索
 
 后台任务的第一条回执只确认已提交。请查看实时任务列表里的完成数、运行数和错误。要求当轮汇总时，用 `async=false` 等待执行结果。内置 `researcher` 可以使用主会话启用的 UD Web。若委派失败，同一轮的 `write` 和 `edit` 不能改写用户级代理定义。已有自定义角色仍然保留。
+
+并发联网调研时，把已确定的任务放进同一次调用的 `tasks[]`，每项可带 1 到 80 个字符的 `label`。同目录、无独立工作树的纯内置 `researcher` 和 `evidence-auditor` 批次会在读取网页前逐项检查启动权限，再按可用资源排队。每次批准只对原任务生效一次。混合角色、任务变更和新的本机操作仍按原规则检查。主会话启用 UD Web 后无需另建联网角色。运行期间升级请使用 `/reload` 或退出后用 `ud --resume` 恢复。
 
 可以说「让 reviewer 并行检查启动、配置、搜索三条路径，按问题列出证据」。同一轮可发起多个前台 `subagent` 调用，也可通过 `tasks` 一次提交独立工作。批量结果按输入顺序汇总，依赖前一步的工作用 `chain`。避免同时修改同一个文件。
 

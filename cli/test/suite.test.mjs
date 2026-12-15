@@ -293,22 +293,65 @@ test("four background researchers reach the active Web tool and release the resu
     assert.doesNotMatch(text(receipt.result),/0 admitted/);
     assert.ok(receipt.result.details.asyncId);
     assert.ok(receipt.result.details.runFanoutBudget);
-    // On one slot the second launch arrives after the first Web read. The
-    // parent must still reject that later launch within the protected turn.
+    // One slot forces the second child to wait until the first has read Web.
+    // Both static requests must reach the approval hook before either read.
     env.UD_TEST_PARALLEL_WEB="1";
     const queued=lines(run(["-p","--mode","json","--no-context-files","--no-skills","--no-mcp","-e",fixture,
       "--ud-continue","off","核对两份手册的来源。"],[
         ["subagent",{async:true,tasks:tasks.slice(0,2)}], ["bg_wait",{all:true,timeoutMs:30000}]
       ])).filter(e=>e.type==="tool_execution_end");
     const admissions=queued.filter(e=>e.toolName==="subagent_launch");
-    assert.deepEqual(admissions.map(e=>e.isError),[false,true]);
-    assert.match(text(admissions[1].result),/同一轮仅允许使用网页工具/);
-    assert.equal(queued.filter(e=>e.toolName==="web_open").length,1);
+    assert.deepEqual(admissions.map(e=>e.isError),[false,false],admissions.map(e=>text(e.result)).join("\n"));
+    assert.ok(queued.indexOf(admissions[1])<queued.findIndex(e=>e.toolName==="web_open"));
+    assert.equal(queued.filter(e=>e.toolName==="web_open").length,2);
     assert.equal(readdirSync(root,{recursive:true}).filter(f=>f.endsWith(".write-lock")).length,0);
   } finally {
     delete env.UD_TEST_PARALLEL_WEB;
     env.PI_OFFLINE="1";
     writeFileSync(worker,original);
+    rmSync(config,{force:true});
+  }
+});
+test("parallel researchers accept per-task labels in the public tool schema",()=>{
+  const tasks=["RED","BLUE"].map(color=>({agent:"researcher",task:"RETURN_"+color,label:"核对 "+color}));
+  const [result]=prompt([["subagent",{tasks,async:false}]]);
+  assert.equal(result.error,false,text(result));
+  assert.match(text(result),/CHILD_RED[\s\S]*CHILD_BLUE/);
+});
+test("foreground Web batches respect denied launches and keep later local calls blocked",()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  const gate=join(root,"research-gate.mjs");
+  writeFileSync(gate,`export default function(pi) {
+    pi.on("tool_call", e => {
+      if(e.toolName==="subagent_launch" && e.input.task==="RETURN_BLUE")
+        return {block:true,reason:"research approval denied"};
+    });
+  }`);
+  writeFileSync(config,JSON.stringify({python:join(root,"unused")}));
+  delete env.PI_OFFLINE;
+  env.UD_TEST_PARALLEL_WEB="1";
+  try {
+    const tasks=[{agent:"researcher",task:"TEST_CALL_WEB"},{agent:"evidence-auditor",task:"TEST_CALL_WEB"},
+      {agent:"researcher",task:"RETURN_BLUE"}];
+    const args=["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","-e",gate,"核对来源。"];
+    const ends=actions=>lines(run(args,actions)).filter(e=>e.type==="tool_execution_end");
+    const results=ends([["subagent",{tasks,async:false}],["read",{path:"denied.txt"}]]);
+    const approvals=results.filter(e=>e.toolName==="subagent_launch");
+    assert.deepEqual(approvals.map(e=>e.isError),[false,false,true]);
+    assert.match(text(approvals[2].result),/research approval denied/);
+    assert.equal(results.filter(e=>e.toolName==="web_open").length,2);
+    assert.ok(!trace().some(t=>t.reply==="CHILD_BLUE"));
+    assert.match(text(results.find(e=>e.toolName==="read").result),/同一轮仅允许使用网页工具/);
+    // A mixed batch keeps just-in-time checks. A local role must not inherit
+    // the research-only approval path after the first child has read Web.
+    const mixed=ends([["subagent",{tasks:[tasks[0],{agent:"worker",task:"RETURN_RED"}],async:false}]]);
+    const later=mixed.filter(e=>e.toolName==="subagent_launch");
+    assert.deepEqual(later.map(e=>e.isError),[false,true]);
+    assert.match(text(later[1].result),/同一轮仅允许使用网页工具/);
+    assert.ok(!trace().some(t=>t.reply==="CHILD_RED"));
+  } finally {
+    delete env.UD_TEST_PARALLEL_WEB;
+    env.PI_OFFLINE="1";
     rmSync(config,{force:true});
   }
 });

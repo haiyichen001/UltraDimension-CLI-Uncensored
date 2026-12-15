@@ -14,11 +14,15 @@ const legacy = serialize({asyncByDefault:false,globalConcurrencyLimit:3,maxSubag
 export function team(root,agent,write,previousVersion) {
   const entry=join(root,"team-runtime.mjs");
   if (!existsSync(entry)) throw Error("Missing pi-subagents");
+  // Pi can reload the wrapper in a process whose ESM cache still holds the
+  // previous team's role definitions. Change the import URL on upgrades only.
+  const runtime=pathToFileURL(entry);
+  runtime.searchParams.set("ud",JSON.parse(readFileSync(join(root,"package.json"),"utf8")).version);
   const wrapper=`// UltraDimension Pi managed team entry
 export default async function team(pi) {
   if (process.env.UD_SUITE==="0" || process.env.PI_SUBAGENT_CHILD==="1" ||
       process.argv.some(x=>/^--(ud-eval|no-tools|tools)(=|$)/.test(x))) return;
-  const mod=await import(${JSON.stringify(pathToFileURL(entry).href)});
+  const mod=await import(${JSON.stringify(runtime.href)});
   await mod.default(pi);
 }
 `;

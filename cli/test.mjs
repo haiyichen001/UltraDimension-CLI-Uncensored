@@ -53,6 +53,8 @@ test("the repository command works offline without a configured model", () => {
 });
 test("bootstrap, preservation and offline update checks", () => {
   assert.match(run(["doctor"]), /Thinking xhigh/);
+  const wrapper=readFileSync(join(agent,"extensions/ud-team/index.ts"),"utf8");
+  assert.ok(wrapper.includes("team-runtime.mjs?ud="+pkg.version));
   assert.equal(read("settings.json").theme,"ultradimension");
   assert.equal(read("settings.json").hideThinkingBlock,true);
   assert.ok(existsSync(join(agent,"themes/ultradimension.json")));

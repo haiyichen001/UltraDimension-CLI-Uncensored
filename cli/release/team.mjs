@@ -2,6 +2,34 @@ import { build } from "esbuild";
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
+// Reuse the upstream request builder and approval descriptor for foreground
+// and background runs. Never construct a second, less detailed approval.
+function wireResearchApprovals(source, replace) {
+  const builders = [...source.matchAll(/\.\.\.(prepareWorkflowChildLaunchParams\(\{ workflowDefaults: workflowChildDefaults, .*? \}\)), runFanoutAdmitted: admission\.admitted/g)];
+  if (builders.length !== 2) throw Error("Review pi-subagents workflow child preparation");
+  for (const [, build] of builders) {
+    const asyncRun = build.includes("parentWorkflowRunId: workflowRunId,");
+    const id = asyncRun ? "workflowRunId" : "foregroundWorkflowRunId";
+    const cwd = asyncRun ? "parentCwd" : "ctx.cwd";
+    const declaration = `const childOutputClaimPaths = new Map();\n${asyncRun ? "                    " : "            "}`;
+    replace(declaration + "const producedChildOutputPaths = new Set();",
+      declaration + `const udPrepare = (key, childParams) => ${build};
+        const udResearch = researchApprovals({
+          prepare:udPrepare, cwd:${cwd}, agents:workflowAgents,
+          eligible:publicWorkflowLaunch?.source === "structured" && !delegatedWorkflowPermit &&
+            !deps.config.worktree && !workflowChildDefaults.worktree && !workflowChildDefaults.output,
+          describe:(key, request, agent) => workflowChildLaunchArgs(${id}, key, request, agent, ${cwd}, discoverWorkflowAgents),
+          approve:(describe, signal) => approveWorkflowChildLaunch(approvalContext(ctx), describe, signal),
+        });
+        const producedChildOutputPaths = new Set();`);
+    replace("..." + build + ", runFanoutAdmitted:", "...udPrepare(key, childParams), runFanoutAdmitted:");
+    replace(`approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(${id}, key, childRequest, childParams.agent, ${cwd}, discoverWorkflowAgents), workflowSignal)`,
+      "udResearch.launch(key, childRequest, childParams.agent, workflowSignal)");
+  }
+  replace("childOutputOverrides.set(key, output);",
+    "childOutputOverrides.set(key, output);\nawait udResearch.admit(calls, admissionSignal);", 2);
+}
+
 // Compile the pinned MIT sources with UD's session scheduler. Keep the original
 // package for agents, workers and dependency resolution. Never edit node_modules.
 export async function buildTeam(root) {
@@ -39,6 +67,11 @@ export async function buildTeam(root) {
         'args.agent || (Array.isArray(args.tasks) ? "并行任务 × " + args.tasks.length : Array.isArray(args.chain) ? "任务链 · " + args.chain.length + " 步" : "任务")');
       replace('theme.fg("warning", "[async]")', 'theme.fg("warning", "[后台]")', 2);
     }],
+    ["src/extension/schemas.js", (_, replace) => {
+      // Only tasks[] accepts labels in the structured script builder.
+      replace('items: StructuredTask, description: "Parallel children',
+        'items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: { type: "string", minLength: 1, maxLength: 80 } } }, description: "Parallel children');
+    }],
     ["src/extension/doctor.js", (_, replace) => {
       replace("const configured = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun);",
         'const limit = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun); const configured = limit === Number.MAX_SAFE_INTEGER ? "dynamic" : limit;');
@@ -63,7 +96,7 @@ export async function buildTeam(root) {
         `const executeWithSingleDispatchGuard = (id, params, signal, onUpdate, ctx) =>
           withParent(deps, ctx, params, () => dispatchRequest(id, params, signal, onUpdate, ctx));
         const dispatchRequest = async (id, params, signal, onUpdate, ctx) => {`);
-      replace("await approveWorkflowChildLaunch(ctx,", "await approveWorkflowChildLaunch(approvalContext(ctx),", 2);
+      wireResearchApprovals(source, replace);
       replace("const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);",
         `if (depth && requestParams.agent && !requestParams.workflowScript) {
             const approval = await approveWorkflowChildLaunch(approvalContext(ctx), () => ({
@@ -106,6 +139,7 @@ export async function buildTeam(root) {
     plugins:[{name:"ud-team",setup(b) {
       b.onResolve({filter:/^ud-scheduler$/}, () => ({path:join(root,"suite/scheduler.mjs")}));
       b.onResolve({filter:/^ud-parent$/}, () => ({path:join(root,"suite/parent-session.mjs")}));
+      b.onResolve({filter:/^ud-research-approvals$/}, () => ({path:join(root,"suite/research-approvals.mjs")}));
       b.onResolve({filter:/^yaml$/}, () => ({path:"yaml",namespace:"team-dependency"}));
       b.onLoad({filter:/.*/,namespace:"team-dependency"}, () => ({contents:`
         import { createRequire } from "node:module";
@@ -123,7 +157,7 @@ export async function buildTeam(root) {
           adapters.delete(file);
           source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
-            source = 'import { dispatch, sessionFor } from "ud-scheduler";\n' + source;
+            source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;
         }
         const url = JSON.stringify("./node_modules/pi-subagents/"+file);
         return {contents:source.replaceAll("import.meta.url", "new URL("+url+", import.meta.url).href")};

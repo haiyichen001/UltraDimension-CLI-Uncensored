@@ -173,6 +173,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details>
+<summary>New in 3.14.3 · Queued Web research</summary>
+
+- For batches of built-in `researcher` and `evidence-auditor` tasks in the same directory, UD checks each launch before research starts. Approved tasks can run after the first Web read even with one free slot. This works in the foreground and background.
+- Parallel `tasks[]` entries accept a `label`. Restrictions on new local operations after a Web read still apply.
+- Sessions with UD Web enabled can use the built-in roles directly. After an upgrade, run `/reload` or restart with `ud --resume` to load the updated roles.
+
+</details>
+
+<details>
 <summary>New in 3.14.2 · Background progress and long-running tasks</summary>
 
 - Batch requests show the number of tasks and a submission receipt. The live view reports progress. On Windows, result notifications now release their locks under paths containing Chinese characters.
