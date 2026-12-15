@@ -74,6 +74,15 @@ def parse(query):
 
 def api(path, limit):
     r = request("https://api.github.com/" + path, limit=limit, timeout=7, single=True)
+    moved = False
+    if r.status in (301, 308) and path.startswith("repos/") and path.endswith("/git/trees/HEAD?recursive=1"):
+        # A renamed repository redirects this endpoint to its immutable numeric ID.
+        # Only accept that exact operation on GitHub's API, once.
+        location = r.headers.get("location", "")
+        if not re.fullmatch(r"https://api\.github\.com/repositories/[1-9]\d{0,19}/git/trees/HEAD\?recursive=1", location):
+            raise WebError("GitHub 文件树迁移地址无效")
+        r = request(location, limit=limit, timeout=7, single=True)
+        moved = True
     if r.status == 429 or (r.status == 403 and (
         r.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in r.headers
     )):
@@ -84,16 +93,23 @@ def api(path, limit):
         raise Throttled(retry or "60", "GitHub 请求限流")
     if r.status == 422:
         raise WebError("GitHub HTTP 422，请检查公开仓库名和搜索限定词")
-    return json.loads(require_ok(r).data)
+    return json.loads(require_ok(r).data), moved
 
 
 def files(plan, count, notes):
     # Match the filename locally and pin each result to the returned commit.
-    data = api(f"repos/{plan.repo}/git/trees/HEAD?recursive=1", MAX_BYTES)
+    data, moved = api(f"repos/{plan.repo}/git/trees/HEAD?recursive=1", MAX_BYTES)
     sha = data.get("sha", "")
     # Both SHA-1 and SHA-256 repositories return full object IDs.
     if not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", sha):
         raise WebError("GitHub 未返回有效的文件树版本")
+    repo = plan.repo
+    if moved:
+        canonical = re.fullmatch(rf"https://api\.github\.com/repos/({REPO})/git/trees/{sha}", data.get("url") or "")
+        if not canonical:
+            raise WebError("GitHub 迁移后无法核对仓库名和文件树版本")
+        repo = canonical[1]
+        notes.append(f"GitHub 文件树已迁移，{plan.repo} → {repo}")
     if data.get("truncated"):
         notes.append("GitHub 仅返回部分文件树，未命中不能排除文件存在")
     needle = plan.text.casefold()
@@ -106,8 +122,8 @@ def files(plan, count, notes):
         name = path.rsplit("/", 1)[-1].casefold()
         matches.append((path.casefold() != needle, path != plan.text, name != needle, needle not in name, len(path), path))
     for *_, path in sorted(matches)[:count]:
-        yield dict(url=f"{ROOT}{plan.repo}/blob/{sha}/{quote(path)}", title=path,
-                   engine="GitHub", published="", snippet=f"{plan.repo} · 默认分支文件路径，内容待核实")
+        yield dict(url=f"{ROOT}{repo}/blob/{sha}/{quote(path)}", title=path,
+                   engine="GitHub", published="", snippet=f"{repo} · 默认分支文件路径，内容待核实")
 
 
 def search(plan, count, notes):
@@ -121,7 +137,7 @@ def search(plan, count, notes):
         yield from files(plan, count, notes)
         return
     params = urlencode({"q": plan.text, "per_page": count})
-    data = api(f"search/{plan.kind}?{params}", 2_000_000)
+    data, _ = api(f"search/{plan.kind}?{params}", 2_000_000)
     if data.get("incomplete_results"):
         notes.append("GitHub 搜索结果不完整，可缩小检索范围后重试")
     for item in data["items"]:

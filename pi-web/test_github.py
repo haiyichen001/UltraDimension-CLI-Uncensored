@@ -99,6 +99,37 @@ class GitHub(unittest.TestCase):
             self.assertEqual(result["pages"][0]["gaps"], {})
             read.assert_called_once()
 
+    def test_moved_tree_uses_numeric_route_and_pins_new_canonical_repository(self):
+        sha = "a" * 40
+        path = "https://api.github.com/repositories/314/git/trees/HEAD?recursive=1"
+        data = dict(sha=sha, url="https://api.github.com/repos/new/lib/git/trees/" + sha,
+                    tree=[dict(type="blob", path="lib.py")])
+        moved = api({}, 301, {"location": path})
+        with patch.object(github_public, "request", side_effect=[moved, api(data)]) as fetch:
+            hits, notes = research.search("repo:example/lib path:lib.py")
+            self.assertEqual(hits[0]["url"], f"https://github.com/new/lib/blob/{sha}/lib.py")
+            self.assertIn("example/lib → new/lib", notes[0])
+            self.assertEqual(fetch.call_args.args[0], path)
+            self.assertTrue(all(call.kwargs["single"] for call in fetch.call_args_list))
+
+    def test_moved_tree_rejects_foreign_or_changed_endpoints_chains_and_sha_mismatch(self):
+        path = "https://api.github.com/repositories/314/git/trees/HEAD?recursive=1"
+        moved = api({}, 301, {"location": path})
+        plan = github_public.parse("repo:example/lib path:lib.py")
+        for location in (path.replace("api.github.com", "example.org"), path + "&extra=true",
+                         path.replace("314", "other"), path.replace("HEAD", "main")):
+            with self.subTest(location=location), patch.object(
+                    github_public, "request", return_value=api({}, 301, {"location": location})) as fetch:
+                with self.assertRaisesRegex(network.WebError, "迁移地址"):
+                    list(github_public.search(plan, 3, []))
+                self.assertEqual(fetch.call_count, 1)
+        wrong = api(dict(sha="a" * 40, url="https://api.github.com/repos/new/lib/git/trees/" + "b" * 40))
+        for reply in (moved, wrong):
+            with patch.object(github_public, "request", side_effect=[moved, reply]) as fetch:
+                with self.assertRaises(network.WebError):
+                    list(github_public.search(plan, 3, []))
+                self.assertEqual(fetch.call_count, 2)
+
     def test_sha256_tree_and_invalid_identifiers(self):
         for length in (39, 41, 63, 64, 65):
             sha = "b" * length
