@@ -10,7 +10,7 @@ permissions:
   contents: read
 concurrency:
   group: ud-uncensored-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   build:
     if: github.ref == 'refs/heads/main' && github.event.repository.private == false
@@ -22,7 +22,7 @@ jobs:
           - {runner: ubuntu-24.04, name: linux-x64}
           - {runner: ubuntu-24.04-arm, name: linux-arm64}
           - {runner: macos-15-intel, name: darwin-x64}
-          - {runner: macos-15, name: darwin-arm64}
+          - {runner: macos-26, name: darwin-arm64}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
