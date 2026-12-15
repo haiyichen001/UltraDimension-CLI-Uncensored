@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { atomic } from "./runtime.mjs";
+import { atomic, powerShellLauncher } from "./runtime.mjs";
 
 if (process.platform !== "win32") throw Error("此命令仅用于 Windows npm 全局安装");
 const prefix = execFileSync("cmd.exe", ["/d", "/c", "npm.cmd prefix -g"], { encoding: "utf8" }).trim();
@@ -33,7 +33,8 @@ const previous = {
 if ($MyInvocation`),
   "": legacy[""].replace("exec ", `case "$1" in --version|-v) exec ${version} ;; esac\nexec `),
 };
-const refresh = 'node "' + join(import.meta.dirname, "..", "refresh.mjs").replaceAll("\\", "/") + '"';
+const refreshFile = join(import.meta.dirname, "..", "refresh.mjs").replaceAll("\\", "/");
+const refresh = 'node "' + refreshFile + '"';
 const scripts = {
   ".cmd": previous[".cmd"].replace('@"%~dp0pi.cmd" %*',
     'if "%~1"=="--help" goto help\r\nif "%~1"=="-h" goto help\r\n' +
@@ -64,13 +65,16 @@ scripts[".ps1"] = scripts[".ps1"].replace("'models','use'", "'models','use','doc
   .replace("if ($args[0] -cin @('--help'", "if ($LASTEXITCODE -ne 0 -or $args[0] -cin @('--help'");
 scripts[""] = scripts[""].replace("models|use)", "models|use|doctor)")
   .replace(' "$@"\nexec ', ' "$@" || exit $?\nexec ');
+const previousPowerShell = scripts[".ps1"];
+scripts[".ps1"] = powerShellLauncher(refreshFile, version.replace("UltraDimension Pi ", "UltraDimension "));
 for (const [suffix, after] of Object.entries(scripts)) {
   const name = "ud" + suffix;
   const path = join(prefix, name);
   if (!existsSync(join(prefix, "pi" + suffix))) throw Error("找不到对应的 Pi 入口 " + suffix);
   const before = readFileSync(path, "utf8");
   if (before === after) continue;
-  if (before !== modelScripts[suffix] && before !== oldScripts[suffix] && before !== legacy[suffix] && before !== previous[suffix] &&
+  if (!(suffix === ".ps1" && before === previousPowerShell) &&
+      before !== modelScripts[suffix] && before !== oldScripts[suffix] && before !== legacy[suffix] && before !== previous[suffix] &&
       !before.replaceAll("\\", "/").includes("/node_modules/ultradimension-cli/dist/src/cli.js"))
     throw Error("已有其他 ud 命令，未覆盖 " + path);
   changes.push({ name, path, before, after });

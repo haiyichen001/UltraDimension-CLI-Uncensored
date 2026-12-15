@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   json,
   lock,
   pkg,
+  powerShellLauncher,
   readState,
   save,
   selected,
@@ -43,6 +45,30 @@ function sandbox(t) {
   }
   return { root, prefix };
 }
+test("Windows 启动器分开处理 UTF-8 字节流和 PowerShell 对象管道", {skip:process.platform !== "win32"}, t=>{
+  const {prefix}=sandbox(t);
+  const script=join(prefix,"ud.ps1");
+  const refresh=join(prefix,"refresh.mjs");
+  writeFileSync(refresh,'if(process.argv.includes("login"))process.stdin.pipe(process.stdout);');
+  writeFileSync(script,powerShellLauncher(refresh,'node --version'));
+  writeFileSync(join(prefix,"pi.ps1"),[
+    'if ($MyInvocation.ExpectingInput) { $input | node -e "process.stdin.pipe(process.stdout)" }',
+    'else { node -e "process.stdin.pipe(process.stdout)" }',
+  ].join("\n"));
+  const text="只输出下面两项之和，不加单位。18 + 24\n第二行";
+  for (const command of ["-p","login"]) {
+    for (const pipe of [true,false]) {
+      const args=pipe ? ["-Command","$env:UD_SAMPLE | & $env:UD_SHIM "+command] : ["-File",script,command];
+      const r=spawnSync("pwsh.exe",["-NoProfile","-NonInteractive",...args],{
+        encoding:"utf8",input:pipe?"":text,windowsHide:true,timeout:15000,
+        env:{...process.env,UD_SAMPLE:text,UD_SHIM:script},
+      });
+      assert.ifError(r.error);
+      assert.equal(r.status,0,r.stderr);
+      assert.equal(r.stdout.replaceAll("\r","").trim(),text);
+    }
+  }
+});
 test("升级验证仅复制本机配置，不读取其他服务的凭据", (t) => {
   const { root, prefix } = sandbox(t);
   const item = { baseUrl: "http://localhost/v1", models: [{ id: "test" }] };

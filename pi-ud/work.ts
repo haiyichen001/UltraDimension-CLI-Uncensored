@@ -22,6 +22,7 @@ export const workInstructions = [
   "遵守项目规则，以用户最新要求为准。核对对象、时间、单位和来源。项目清单、旧对话、相似名称和搜索摘要只能提供线索。区分用户提供的信息、实测和推测。工具失败时别猜，查不到就说还不确定，说错了就更正。",
   "用户只问问题、要方案或要求停下时，不擅自操作。已授权的本地任务直接做完并验证。遇到权限限制、危险或不可逆操作、缺少必要信息时，停下相关步骤并说明原因。",
   "多步任务在内部跟踪进度，压缩后接着做，不重复已成功的操作。需要执行就调用工具。纯文字回复会结束本轮，收尾前逐项核对结果，不用计划或承诺代替实际完成的工作。",
+  "读写当前目录内的文件时，优先照用用户给的相对路径。要求读完全文时，按读取结果提示的 offset 继续，直到最后一页。",
   "像跟同事说话一样，先回答对方最关心的问题。简单问题一两句话就够。用短句说清谁做了什么、有什么影响。少用套话和缩写，必要的术语第一次出现时用日常话解释。",
   "用户说没听懂时，换个具体例子，别重复原话。比如解释“只读”可以说“你能打开这个文件看，但不能把修改保存到原文件里。”示例只说明表达方式。",
   "出错时先说哪一步没成功、会影响什么，再给最有用的下一步。保留关键命令、数字和原始报错。一般对话不用固定标题、表格或重复总结。",
@@ -110,7 +111,7 @@ const writing =
   /翻译|译成|总结|摘要|概括|改写|润色|撰写|起草|写一|提取|整理成|列出|归纳|计算|换算|\b(?:translate|summarize|rewrite|calculate)\b/iu;
 const localObject = /文件|目录|仓库|本地|代码|项目|测试|文档|表格|报告|README|[\p{L}\p{N}_-]+\.\w+/iu;
 const localAction =
-  /读取|查看|检查|核对|整理|生成|创建|更新|写入|保存|修改|分析|统计|汇总|比较|对比|转换|校对|处理|合并|提取|实现|补齐|排查|定位|\b(?:read|compare|check|update|edit|write)\b/iu;
+  /读取|读完|阅读|查看|检查|核对|整理|生成|创建|更新|写入|保存|修改|分析|统计|汇总|比较|对比|转换|校对|处理|合并|提取|实现|补齐|排查|定位|\b(?:read|compare|check|update|edit|write)\b/iu;
 
 function requestText(prompt: string) {
   return prompt
@@ -126,6 +127,14 @@ function adviceOnly(ask: string): boolean {
   return clauses.length > 0 && clauses.every((s) =>
     /^(?:你是谁|你是(?:做|干)什么的|谁开发的|介绍(?:一下)?你自己|who are you|what can you do)$/iu.test(s) ||
     /^(?:你|UD(?:-Uncensored)?)?\s*(?:现在|到底|主要|最)?(?:能|会|可以|擅长|支持|主打).{0,60}(?:什么|啥|吗|么)$/iu.test(s));
+}
+
+// A secondary explanation or a protected test suite does not cancel the
+// acceptance criteria. Never use this reduced text to authorize tool calls.
+function completionRequest(ask: string) {
+  return ask.split(/([，,。；;\n])/u).filter(part =>
+    !/^\s*(?:(?:最后|再|然后|并)?(?:解释|说明|告诉我|分析)(?:一下)?.{0,12}(?:为什么|怎么|如何)|(?:不要|禁止|别|不能)(?:修改|改动|改写|动)(?:已有|原有|现有|原来)?(?:的)?(?:测试|用例|输入文件))/u.test(part),
+  ).join("");
 }
 
 const testRunner = /^(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?test|(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?(?:pytest|unittest)|(?:go|cargo)\s+test|(?:npx\s+)?(?:vitest|jest)|node(?:\s+--[\w-]+(?:=[^\s;&|]+)?)*?\s+--test)(?![\w-])/iu;
@@ -153,6 +162,24 @@ function executedRunner(command: string) {
   const last = shellOperators(command).replace(/\d*>&\d+/gu, "").split(/[;&|\n]/u).map(s=>s.trim()).filter(Boolean).at(-1);
   if (!last || /(?:^|\s)(?:--version|--help|--collect-only|--listTests|-h)(?:\s|$)/iu.test(last)) return;
   return runner(last);
+}
+
+// Allow formatting and scheduling flags, but not paths, filters or shards.
+function fullNodeSuite(command: string) {
+  const args = command.trim().split(/\s+/u);
+  if (args.shift() !== "node" || !args.includes("--test")) return false;
+  while (args.length) {
+    const arg = args.shift()!;
+    if (arg === "--test" || arg === "--permission" || /^--allow-fs-(read|write)=\S+$/u.test(arg)) continue;
+    const opt = /^--test-(reporter|concurrency|isolation)(?:=([\w-]+))?$/u.exec(arg);
+    if (!opt || !/^[\w]+(?:-[\w]+)*$/u.test(opt[2] ?? args.shift() ?? "")) return false;
+  }
+  return true;
+}
+
+function failedTestSummary(text: string) {
+  return /\b[1-9]\d* failed\b|\bfail [1-9]\d*\b|\btests 0\b|node:test run\(\) is being called recursively/iu.test(text) ||
+    /^(?:#|ℹ)\s+(?:pass 0|cancelled [1-9]\d*)\s*$/mu.test(text);
 }
 
 // Ignore shell literals when looking for operators. An arrow in a script or
@@ -217,23 +244,39 @@ export function promisedAction(text: string) {
 // Only track literal inputs in a read request. Output names and quoted materials
 // must not turn into new instructions to open a file.
 function requestedReads(ask: string) {
-  const clause = /(?:读取|读完|逐个读|\bread\b)([^。；;\n]{1,400})/iu
-    .exec(ask)?.[1]
-    ?.split(
-      /(?:然后|再将|保存|写入|输出|生成|导出|写到|并将|[，,]\s*(?:严格|实现|完成|开发|构建|编写))/u,
+  const names = new Map<string, boolean>();
+  const path = /["'“\x60]([^"'”\x60\n]+)["'”\x60]|((?:[a-z]:)?[\p{L}\p{N}\p{M}_.\\/-]+\.(?:txt|md|csv|tsv|jsonl?|ndjson|log|ya?ml|py|[cm]?[jt]sx?))\b/giu;
+  const parts = ask.split(/((?:完整|全文|逐行)?(?:读取|读完|逐个读|再读|阅读|\bread\b))/iu);
+  for (let i = 1; i < parts.length; i += 2) {
+    const part = parts[i + 1];
+    const entire = /完整|全文|逐行|读完/u.test(parts[i]);
+    const clause = part.split(
+      /(?:[。；;\n]|然后|再将|保存|写入|输出|生成|导出|写到|并将|[，,]\s*(?:严格|实现|完成|开发|构建|编写|修复|修改))/u,
       1,
     )[0];
-  if (!clause || /(?:任选|任意|其中一个|或者|示例|例如|不读|跳过|\bor\b)/iu.test(clause)) return [];
-  const names: string[] = [];
-  const path = /["'“\x60]([^"'”\x60\n]+)["'”\x60]|((?:[a-z]:)?[\p{L}\p{N}\p{M}_.\\/-]+\.(?:txt|md|csv|tsv|json|log|ya?ml|py|[cm]?[jt]sx?))\b/giu;
-  const inputs = clause.replace(/^\s*(?:以下|这两个|两个)?文件[：:]?/u, "")
-    .replace(/(\.\w{1,5})(?:和|与|及)(?=[^\s，。；]+\.)/gu, "$1 ");
-  for (const m of inputs.matchAll(path)) {
-    const value = m[1] ?? m[2];
-    if (/\.(?:txt|md|csv|tsv|json|log|ya?ml|py|[cm]?[jt]sx?)$/iu.test(value))
-      names.push(posix.normalize(value.replaceAll("\\", "/")));
+    if (/(?:任选|任意|其中一个|或者|示例|例如|不读|跳过|\bor\b)/iu.test(clause)) continue;
+    const inputs = clause.replace(/^\s*(?:以下|这两个|两个)?文件[：:]?/u, "")
+      .replace(/(\.\w{1,6})(?:以及|和|与|及)(?=[^\s，。；]+\.)/gu, "$1 ");
+    for (const m of inputs.matchAll(path)) {
+      const value = m[1] ?? m[2];
+      if (/\.(?:txt|md|csv|tsv|jsonl?|ndjson|log|ya?ml|py|[cm]?[jt]sx?)$/iu.test(value)) {
+        const name = posix.normalize(value.replaceAll("\\", "/"));
+        names.set(name, entire || names.get(name) === true);
+      }
+    }
   }
-  return [...new Set(names)];
+  return names;
+}
+
+// Pi reports an explicit limit in the text footer, and a size cap in
+// details.truncation. Store half-open line ranges only, never file contents.
+type ReadDetails = { truncation?: { truncated?: boolean; firstLineExceedsLimit?: boolean; outputLines?: number } };
+function readEnd(start: number, text: string, details?: ReadDetails) {
+  const cap = details?.truncation;
+  if (cap?.firstLineExceedsLimit) return start;
+  if (cap?.truncated && cap.outputLines != null) return start + cap.outputLines;
+  const next = /\n\n\[(?:Showing lines \d+-\d+ of \d+(?: \([^\n]* limit\))?|\d+ more lines in file)\. Use offset=(\d+) to continue\.\]\s*$/u.exec(text);
+  return next ? Number(next[1]) : cap?.truncated ? start : Infinity;
 }
 const blocker =
   /授权|权限|批准|不可逆|破坏性|有风险|危险|付费|缺少|缺失|请确认|确认后|请提供|请选择|无法继续|需要你|需要您|permission|approval|blocked/iu;
@@ -250,7 +293,8 @@ export class Work {
   local: boolean;
   private ask: string;
   private restricted: boolean;
-  private reads: string[];
+  private reads: Map<string, boolean>;
+  private pages = new Map<string, Map<number, number>>();
   // Keep a single user-named project brief in memory for *this* request only.
   // It is a read result, not a prompt and never an instruction to open more files.
   private brief?: { id: string; file: string; text: string; outline: string[] };
@@ -268,6 +312,7 @@ export class Work {
   lastComparison = "";
   private evidence = new Set<string>();
   private requestTests: boolean;
+  private checkLocal: boolean;
   private runner?: string;
   private textTask: boolean;
   private translation: boolean;
@@ -279,6 +324,7 @@ export class Work {
   succeeded = new Set<string>();
   commands = new Map<string, string>();
   paths = new Map<string, string>();
+  readOffsets = new Map<string, number>();
   recent: string[] = [];
   testsPassed = false;
   possibleWrite = false;
@@ -297,14 +343,16 @@ export class Work {
     this.translation = /翻译|译成|译为|\btranslate\b/iu.test(this.ask);
     this.restricted = involvesRemote(prompt) || sensitiveAction(prompt);
     this.local = localWork(prompt);
-    this.reads = this.local ? requestedReads(this.ask) : [];
+    const requirements = completionRequest(this.ask);
+    this.checkLocal = this.local || (!this.restricted && localWork(requirements));
+    this.reads = this.checkLocal ? requestedReads(requirements) : new Map();
     this.fullNodeTest =
-      this.local &&
-      /node --test\b/iu.test(this.ask) &&
-      /全测|全量测试|全部测试|所有测试|full (?:test )?suite/iu.test(this.ask);
+      this.checkLocal &&
+      /全测|全量测试|全部测试|所有测试|full (?:test )?suite/iu.test(requirements) &&
+      [...requirements.matchAll(/\bnode\s/giu)].some(m => runner(requirements.slice(m.index)) === "node --test");
     this.requestTests =
-      this.local && (this.fullNodeTest || requestsTestRun(this.ask));
-    this.runner = requestedRunner(this.ask);
+      this.checkLocal && (this.fullNodeTest || requestsTestRun(requirements));
+    this.runner = requestedRunner(requirements);
     this.textTask =
       !this.local &&
       !this.restricted &&
@@ -319,7 +367,7 @@ export class Work {
       !id ||
       !text.trim() ||
       !/\.(?:md|txt)$/i.test(file) ||
-      !this.reads.includes(file) ||
+      !this.reads.has(file) ||
       !/(?:实现|完成|开发|构建|编写|implement|build)/iu.test(this.ask) ||
       !this.ask.includes(file) ||
       (this.brief && this.brief.file !== file)
@@ -396,6 +444,8 @@ export class Work {
     const output = patch?.written === true && typeof patch.dest === "string" ? patch.dest : "";
     const path = output || this.paths.get(id);
     this.paths.delete(id);
+    const offset = this.readOffsets.get(id) ?? 1;
+    this.readOffsets.delete(id);
     if (path) {
       this.recent.push((failed ? "失败 " : "成功 ") + name + " " + JSON.stringify(path.slice(-120)));
       if (this.recent.length > 6) this.recent.shift();
@@ -427,12 +477,8 @@ export class Work {
     const tested = command && executedRunner(command);
     if (command && tested) {
       this.lastNodeTest = /^node\s+(?:\S+\s+)*--test(?:\s|$)/u.test(command.trim());
-      const whole = /^node\s+--test(?:\s+--test-reporter=[\w-]+)?$/u.test(command.trim());
-      const ok =
-        !failed &&
-        !/\b[1-9]\d* failed\b|\bfail [1-9]\d*\b|\btests 0\b|node:test run\(\) is being called recursively/iu.test(
-          text,
-        );
+      const whole = fullNodeSuite(command);
+      const ok = !failed && !failedTestSummary(text);
       const signature =
         failed && text.trim()
           ? createHash("sha256")
@@ -475,13 +521,15 @@ export class Work {
       if (doc) this.moduleDocs.add(doc);
     }
     if (name === "read" && path) {
-      const file = this.recordRead(path);
-      this.rememberBrief(file, id, text);
+      const end = readEnd(offset, text, details as ReadDetails);
+      const file = this.recordRead(path, offset, end);
+      if (file && offset === 1 && end === Infinity) this.rememberBrief(file, id, text);
     }
     if (name === "bash" && command) {
       // Only accept a direct read of one named input, not arbitrary shell success.
       const direct = /^(?:cat|type|get-content(?:\s+-literalpath)?)\s+(?:"([^"$]+)"|'([^']+)'|([^\s;&|<>$\x60]+))$/iu.exec(command.trim());
-      if (direct) this.recordRead(direct[1] ?? direct[2] ?? direct[3]);
+      if (direct && !(details as ReadDetails)?.truncation?.truncated)
+        this.recordRead(direct[1] ?? direct[2] ?? direct[3], 1, Infinity);
     }
     this.succeeded.add(name);
     if (
@@ -618,7 +666,9 @@ export class Work {
             result.fail +
             " 项。先核对失败原因和规格，不能把该项记作完成。",
         ),
-      ...(this.reads.length ? ["还没有成功读取记录的输入文件 " + JSON.stringify(this.unread())] : []),
+      ...this.unread().map(file => this.pages.has(file)
+        ? "尚未读完 " + JSON.stringify(file) + "，从 offset=" + this.nextLine(file) + " 继续。"
+        : "还没有成功读取记录的输入文件 " + JSON.stringify(file)),
     ].join("\n");
   }
 
@@ -627,7 +677,7 @@ export class Work {
     this.missing = "";
     if (this.interrupted) return;
     if (
-      this.local &&
+      this.checkLocal &&
       !blocker.test(text) &&
       !/无法|不能|报错|失败|未通过|未执行|未运行|未完成|未修改/u.test(text)
     ) {
@@ -659,21 +709,40 @@ export class Work {
     return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
   }
 
-  private recordRead(path: string) {
-    const file = this.reads.find(name => this.sameFile(path, name)) ?? path;
+  private nextLine(file: string) {
+    let next = 1;
+    const ranges = this.pages.get(file);
+    if (!ranges) return next;
+    for (const [start, end] of [...ranges].sort(([a], [b]) => a - b)) {
+      if (start > next) break;
+      next = Math.max(next, end);
+    }
+    return next;
+  }
+
+  private recordRead(path: string, start: number, end: number) {
+    const file = [...this.reads.keys()].find(name => this.sameFile(path, name));
+    if (!file) return;
+    if (this.reads.get(file) && !this.evidence.has(file)) {
+      const pages = this.pages.get(file) ?? new Map<number, number>();
+      pages.set(start, Math.max(pages.get(start) ?? start, end));
+      this.pages.set(file, pages);
+      if (this.nextLine(file) !== Infinity) return;
+      this.pages.delete(file);
+    }
     this.evidence.add(file);
     return file;
   }
 
   private unread() {
-    return this.reads.filter((name) => !this.evidence.has(name));
+    return [...this.reads.keys()].filter((name) => !this.evidence.has(name));
   }
 
   // Inspect every normal stop, including after earlier tool calls. Only this
   // assessment is shared across modes. Tool eligibility is checked separately.
   inspect(text: string, assessment: Assessment): Assessment & { replace?: boolean } {
     this.reason = this.missing = "";
-    if (this.interrupted || assessment.label !== "answer" || adviceOnly(this.ask)) return assessment;
+    if (this.interrupted || assessment.label !== "answer" || (!this.checkLocal && adviceOnly(this.ask))) return assessment;
     if (this.literal && this.goal.includes(text.trim())) return assessment;
     // Some models copy the terminal's diagnostic verbatim into their next
     // answer. Only discard that exact marker when matching blockers. Actual

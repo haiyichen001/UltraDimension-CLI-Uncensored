@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { agent, home, pkg, login, prepare, read, signedIn, syncContext, mayRefresh, migrateProviderState, diagnostics,
-  modelHelp, modelCommand } from "./lib/profile.mjs";
+  commandHelp, modelHelp, modelCommand } from "./lib/profile.mjs";
 import { update } from "./lib/update.mjs";
 import { web } from "./lib/web.mjs";
 
@@ -22,8 +22,9 @@ ud --help               显示此帮助`;
 async function main([command, ...rest]) {
   if (["--version","-v"].includes(command)) return console.log(title);
   if (["--help","-h","help"].includes(command)) return console.log(title + "\n" + help);
+  const usage = commandHelp([command,...rest]);
+  if (usage) return console.log(usage);
   if (command === "update") return update(rest);
-  if (command === "login" && rest.includes("--help")) return console.log(modelHelp);
   if (process.argv.some(arg => /^--agent-dir(?:=|$)/.test(arg))) throw Error("请用 UD_HOME 指定独立配置目录");
   migrateProviderState();
   if (["logout","models","use"].includes(command)) return modelCommand([command,...rest]);

@@ -58,6 +58,53 @@ async function lab(cwd,actions) {
   return checkResults(events,actions);
 }
 test.before(()=>run(["login","--base-url","https://example.invalid/v1","--key-stdin"]));
+test("reconcile a batch, recover a missed input, then resume and process a correction",()=>{
+  const cwd=join(root,"订单 回归");
+  mkdirSync(cwd);
+  const write=(file,content)=>writeFileSync(join(cwd,file),content);
+  const read=file=>readFileSync(join(cwd,file),"utf8");
+  const count=50000;
+  const rows=Array.from({length:count},(_,i)=>JSON.stringify({cents:i%10}));
+  write("SPEC.md","汇总每日订单，金额以分计。");
+  write("规则.md","按整数分汇总，第二批在原总额上追加。");
+  write("orders.jsonl",rows.join("\n"));
+  write("sum.mjs","export const sum=items=>0;\n");
+  write("sum.test.mjs",[
+    "import assert from 'node:assert/strict';",
+    "import {sum} from './sum.mjs';",
+    "assert.equal(sum([{cents:8},{cents:-5}]),3);",
+  ].join("\n"));
+  const cli=["-p","--offline","--no-context-files","--no-mcp","--no-skills","--tools","read,write,bash"];
+  const load=path=>["read",{path}];
+  const shell=command=>["bash",{command}];
+  const put=(path,content)=>["write",{path,content}];
+  const check=shell("node --test --test-reporter spec");
+  const build=shell("node batch.mjs");
+  const batch=[
+    "import {readFileSync,writeFileSync} from 'node:fs';",
+    "import {sum} from './sum.mjs';",
+    "const load=f=>readFileSync(f,'utf8').trim().split('\\n').map(JSON.parse);",
+    "writeFileSync('result.json',JSON.stringify({net:sum(load('orders.jsonl'))}));",
+  ].join("\n");
+  const first=run([...cli,"先读取 SPEC.md，然后读取 规则.md。修复项目，运行全测 node --test。"],[
+    load("SPEC.md"),check,
+    put("sum.mjs","export const sum=items=>items.reduce((n,item)=>n+item.cents,0);\n"),
+    put("batch.mjs",batch),build,check,"已完成，测试通过。",
+    load("规则.md"),load("result.json"),"BATCH_ONE_DONE",
+  ],cwd);
+  assert.equal(first.trim(),"BATCH_ONE_DONE");
+  assert.deepEqual(JSON.parse(read("result.json")),{net:225000});
+  write("更正.jsonl",'{"cents":-500}\n{"cents":21}\n');
+  const second=run([...cli,"--continue","读取 更正.jsonl，修改项目并运行全测 node --test，最后解释为什么有差额。"],[
+    load("更正.jsonl"),load("batch.mjs"),
+    put("batch.mjs",batch.replace("sum(load('orders.jsonl'))","sum([...load('orders.jsonl'),...load('更正.jsonl')])")),
+    build,check,load("result.json"),"测试通过。更正后为 224521 分。",
+  ],cwd);
+  assert.equal(trace()[0].resumed,true);
+  assert.equal(second.trim(),"测试通过。更正后为 224521 分。");
+  assert.deepEqual(JSON.parse(read("result.json")),{net:224521});
+  assert.equal(read("orders.jsonl"),rows.join("\n"));
+});
 test("Hermes persists corrections and scopes memory to the working directory",()=>{
   const call=(action,text="蓝鲸")=>["ud_memory",{action,category:"memory",text}];
   const a=prompt([call("add","蓝鲸版本七")],{prompt:"记住项目代号 蓝鲸样本513"});

@@ -630,6 +630,8 @@ export default async function init(pi: ExtensionAPI) {
       status(ctx);
     }
     if (run?.work && toolName === "bash") run.work.commands.set(toolCallId, String(args?.command ?? ""));
+    if (run?.work && toolName === "read" && typeof args?.offset === "number" && args.offset > 1)
+      run.work.readOffsets.set(toolCallId, args.offset);
     if (
       run?.work &&
       ["read", "edit", "write", "browser_local", "re_probe", "re_patch"].includes(toolName) &&

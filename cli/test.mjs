@@ -28,6 +28,13 @@ function run(args, opts = {}, expected = 0) {
 test("help and version do not write user files", () => {
   assert.match(run(["--help"]),/ud --resume/);
   assert.equal(run(["--version"]).trim(),"UltraDimension " + pkg.version);
+  for (const cmd of ["login","models","use","logout","doctor","web","web install","web use","update"]) {
+    for (const flag of ["--help","-h"]) {
+      const help = run([...cmd.split(" "), flag]);
+      assert.ok(help.startsWith("ud " + cmd), cmd);
+      assert.doesNotMatch(help, /UD_HOME|^Node /m);
+    }
+  }
   assert.ok(!existsSync(agent));
 });
 test("bootstrap, preservation and offline update checks", () => {

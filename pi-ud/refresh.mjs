@@ -7,6 +7,8 @@ const args = process.argv.slice(2);
 const custom = process.env.PI_CODING_AGENT_DIR && resolve(process.env.PI_CODING_AGENT_DIR);
 process.env.UD_HOME = custom ? dirname(custom) : join(homedir(), ".pi");
 const profile = await import("../cli/lib/profile.mjs");
+const command = ["login","logout","use","models","doctor"].includes(args[0]);
+const usage = command && profile.commandHelp(args);
 if (["--help","-h"].includes(args[0])) {
   console.log(`UltraDimension
 ud                     开始会话
@@ -19,9 +21,10 @@ ud doctor              检查本地配置
 ud --version           显示版本
 ${profile.modelHelp}
 会话中输入 /ud help 查看更多命令。`);
+} else if (usage) {
+  console.log(usage);
 } else {
   try {
-    const command = ["login","logout","use","models","doctor"].includes(args[0]);
     if (custom && basename(custom) !== "agent") {
       if (command) throw Error("开发入口的自定义配置目录需以 agent 结尾");
     } else {

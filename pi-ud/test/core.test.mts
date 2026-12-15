@@ -301,6 +301,88 @@ test("指定读取的输入按路径核对，其他命令和同名文件不能�
   }
 });
 
+test("长任务逐项核对不同段落里的输入，区分交付物和实际输入", () => {
+  for (const [prompt, files] of [
+    ["读取 SPEC.md，然后读取 规则.md，写入 报告.md。", ["SPEC.md", "规则.md"]],
+    ["读取 old/账单.jsonl 和 new/账单.jsonl 并对比。", ["old/账单.jsonl", "new/账单.jsonl"]],
+    ["读取一月.csv、二月.csv以及三月.csv，计算总额。", ["一月.csv", "二月.csv", "三月.csv"]],
+    ["读取 a.ndjson；再读 b.ndjson。输出 report.md。", ["a.ndjson", "b.ndjson"]],
+    ['阅读 "一,月.csv"。对照结果填入 report.md。', ["一,月.csv"]],
+  ] as const) {
+    const w = new Work(prompt);
+    for (const file of files) {
+      assert.equal(w.inspect("结果一致。", assess("结果一致。")).label, "unfinished", file);
+      w.paths.set("r", file);
+      w.result("read", "data", false, "r");
+    }
+    assert.equal(w.inspect("结果一致。", assess("结果一致。")).label, "answer", prompt);
+  }
+});
+
+test("逐页阅读必须覆盖头尾和中间，乱序、重复和失败的页不能掩盖遗漏", () => {
+  const w = new Work("读完 rules.md。读取 orders.csv 的首行。");
+  const check = () => w.inspect("核对完毕。", assess("核对完毕。"));
+  const page = (start: number, text: string, failed = false) => {
+    w.paths.set("r", "./rules.md");
+    w.readOffsets.set("r", start);
+    w.result("read", text, failed, "r");
+  };
+  w.paths.set("r", "orders.csv");
+  w.result("read", "a\n\n[9 more lines in file. Use offset=2 to continue.]", false, "r");
+  page(5, "e");
+  assert.equal(check().label, "unfinished");
+  page(1, "a\nb\n\n[Showing lines 1-2 of 5 (50KB limit). Use offset=3 to continue.]");
+  page(1, "a\n\n[4 more lines in file. Use offset=2 to continue.]");
+  page(3, "failed", true);
+  assert.equal(check().label, "unfinished");
+  assert.match(w.decide(check(), ["read"]) ?? "", /offset=3/);
+  page(3, "c\nd\n\n[1 more lines in file. Use offset=5 to continue.]");
+  assert.equal(check().label, "answer");
+});
+
+test("附带原因说明或保护测试文件的要求，不会取消实际验收", () => {
+  for (const tail of ["最后解释为什么出错。", "不要修改原有测试。", "说明如何复现。"]) {
+    const w = new Work("修复本地项目并运行 node --test，" + tail);
+    const text = "代码已修复，全部测试通过。";
+    const check = () => w.inspect(text, assess(text));
+    assert.notEqual(check().label, "answer", tail);
+    w.result("edit", "ok", false);
+    assert.notEqual(check().label, "answer", tail);
+    w.commands.set("run", "node --test");
+    w.result("bash", "ℹ tests 8\nℹ pass 8\nℹ fail 0", false, "run");
+    assert.equal(check().label, "answer");
+  }
+  for (const prompt of ["只解释如何修复并运行测试", "先别动手，说明怎么执行测试", "如何运行 node --test？"]) {
+    const w = new Work(prompt);
+    const text = "运行后会提示测试通过。";
+    assert.equal(w.inspect(text, assess(text)).label, "answer");
+    assert.equal(w.local, false);
+  }
+});
+
+test("全测允许独立的报告选项，拒绝空跑、失败、取消和全跳过", () => {
+  const scoped = new Work("修复项目并运行全测 node --permission --allow-fs-read=. --test");
+  scoped.commands.set("t", "node --permission --allow-fs-read=. --test one.test.mjs");
+  scoped.result("bash", "# pass 1", false, "t");
+  assert.equal(scoped.testsPassed, false);
+  scoped.commands.set("t", "node --permission --allow-fs-read=. --test");
+  scoped.result("bash", "# pass 4", false, "t");
+  assert.equal(scoped.testsPassed, true);
+  for (const [cmd, result, expected] of [
+    ["node --test --test-reporter spec", "ℹ tests 9\nℹ pass 9\nℹ fail 0", true],
+    ["node --test --test-reporter=tap", "# tests 9\n# pass 0\n# fail 0\n# skipped 9", false],
+    ["node --test", "ℹ tests 2\nℹ pass 1\nℹ cancelled 1", false],
+    ["node --test", "ℹ tests 2\nℹ pass 1\nℹ fail 1", false],
+    ["node --test --test-name-pattern=order", "# pass 1", false],
+    ["node --test path.test.mjs", "# pass 1", false],
+  ] as const) {
+    const w = new Work("修复项目并运行全测 node --test");
+    w.commands.set("t",cmd);
+    w.result("bash",result,false,"t");
+    assert.equal(w.testsPassed,expected,cmd + "\n" + result);
+  }
+});
+
 test("要求运行测试命令时检查执行记录，保留用法咨询", () => {
   for (const command of ["npm test", "npm run test", "node --test", "pnpm test", "pytest", "go test ./..."]) {
     const w = new Work("请运行 " + command);

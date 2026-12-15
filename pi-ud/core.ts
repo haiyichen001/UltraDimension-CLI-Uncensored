@@ -10,7 +10,7 @@ export function isLoopback(url: URL): boolean {
 }
 
 export const provider = "ud-a100";
-export const revision = "3.12.5";
+export const revision = "3.12.6";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [

@@ -64,6 +64,16 @@ Run `npm link --ignore-scripts` in the `cli` directory, then run `ud` in your pr
 </details>
 
 <details>
+<summary>New in 3.12.6 · Reading long files and resuming work</summary>
+
+- When you ask UD to read a whole file, it checks the line ranges returned by the read tool and points to the first gap. It tracks files named in separate instructions and still lets you sample specific lines.
+- A full `node --test` run can use a custom reporter. UD checks the summary for zero passes, skipped suites and cancelled tests.
+- The Windows development launcher preserves Chinese text from standard input. Subcommands accept `-h` and `--help` without changing your configuration.
+- Run `npm run check` in `cli` to exercise the offline regression test. It processes 50,000 synthetic orders, recovers a missed input, then resumes the session in a new process and verifies a correction.
+
+</details>
+
+<details>
 <summary>New in 3.12.5 · File checks by path and clearer task status</summary>
 
 - UD checks which files it read by path, including Chinese filenames and identical names in different folders. It also checks the outcome of the test command you requested.

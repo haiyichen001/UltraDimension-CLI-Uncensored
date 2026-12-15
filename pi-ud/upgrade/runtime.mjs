@@ -62,6 +62,36 @@ export async function launch(config, args) {
 // Only replace the entry path in npm's own generated scripts, never the
 // official package. Validate all three before writing any of them.
 export const suffixes = [".cmd", ".ps1", ""];
+
+// A direct reference to PowerShell's automatic input variable makes pwsh
+// decode redirected bytes before the script starts, using the console's
+// code page. Keep raw stdin connected to Node. Only read PowerShell objects
+// when the caller actually used a PowerShell pipeline.
+export function powerShellLauncher(refreshFile, versionCommand) {
+  return `#!/usr/bin/env pwsh
+$refreshFile = '${refreshFile.replaceAll("'", "''")}'
+if ($args.Count -eq 1 -and $args[0] -cin @('--version','-v')) {
+  ${versionCommand}
+  exit $LASTEXITCODE
+}
+$localCommand = $args[0] -cin @('login','logout','models','use','doctor','--help','-h')
+if ($localCommand -and $MyInvocation.ExpectingInput) {
+  $OutputEncoding = [Text.UTF8Encoding]::new($false)
+  $ExecutionContext.SessionState.PSVariable.GetValue('input') | & node $refreshFile @args
+} else {
+  & node $refreshFile @args
+}
+if ($localCommand -or $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($MyInvocation.ExpectingInput) {
+  $OutputEncoding = [Text.UTF8Encoding]::new($false)
+  $ExecutionContext.SessionState.PSVariable.GetValue('input') | & "$PSScriptRoot/pi.ps1" @args
+} else {
+  & "$PSScriptRoot/pi.ps1" @args
+}
+exit $LASTEXITCODE
+`;
+}
+
 export function wrappers(prefix, oldTarget, newTarget) {
   return suffixes.map((suffix) => {
     const path = join(prefix, "pi" + suffix);

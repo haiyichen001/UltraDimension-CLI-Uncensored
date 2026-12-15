@@ -25,7 +25,8 @@ const transport=async (input,init)=>{
   if (step>actions.length+3) throw Error("Unexpected continuation");
   const tool=Array.isArray(action);
   const recalled=body.messages.some(m=>m.role==="system" && JSON.stringify(m.content).includes("蓝鲸版本七"));
-  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,reply:tool?action[0]:action})+"\n");
+  const resumed=body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("BATCH_ONE_DONE"));
+  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,reply:tool?action[0]:action})+"\n");
   const delta=tool ? {role:"assistant",tool_calls:[{index:0,id:"call_"+(++serial),type:"function",
     function:{name:action[0],arguments:JSON.stringify(action[1])}}]} : {role:"assistant",content:action};
   const chunk=(delta,reason)=>"data: "+JSON.stringify({id:"chatcmpl-ud-"+serial,object:"chat.completion.chunk",

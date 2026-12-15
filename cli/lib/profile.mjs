@@ -344,15 +344,36 @@ export function useModel(args) {
   save("settings.json",{...settings,defaultProvider:id,defaultModel:name});
   console.log("新会话默认模型 " + ref);
 }
-export const modelHelp = [
-  usage, "ud models [--provider 名称] [--refresh]    查看或刷新模型",
-  "ud use 服务商/模型ID    切换默认模型", "ud logout [--provider 名称]    注销指定服务，省略名称时注销当前默认服务",
+const modelUsage = {
+  login: usage,
+  models: "ud models [--provider 名称] [--refresh]    查看或刷新模型",
+  use: "ud use 服务商/模型ID    切换默认模型",
+  logout: "ud logout [--provider 名称]    注销指定服务，省略名称时注销当前默认服务",
+};
+const loginFlags = [
   "登录时可用 --model ID 配合 --vision on|off、--tools on|off、--reasoning on|off|xhigh、--context-window N、--max-output N",
   "--manual 跳过模型清单，--no-key 仅限无认证的本机接口",
-].join("\n");
+];
+export const modelHelp = [...Object.values(modelUsage), ...loginFlags].join("\n");
+// Help must run before any profile migration, network request or installer.
+export function commandHelp([command,...args]) {
+  const stop = args.indexOf("--");
+  if (!args.slice(0,stop < 0 ? args.length : stop).some(arg => arg === "--help" || arg === "-h")) return;
+  switch (command) {
+    case "login": return [usage, ...loginFlags].join("\n");
+    case "logout": case "models": case "use": return modelUsage[command];
+    case "doctor": return "ud doctor    检查本地配置，不测试服务连通性";
+    case "web": {
+      const install = "ud web install    用 uv 安装联网、PDF 和视频工具";
+      const use = "ud web use <Python 绝对路径> [PDF Python] [视频 Python]    使用已有环境";
+      return args[0] === "use" ? use : args[0] === "install" ? install : install + "\n" + use;
+    }
+    case "update": return "ud update    查看更新方式\nud update <安装程序.exe 或 npm 包.tgz> <SHA256>    核对文件后安装";
+  }
+}
 export async function modelCommand([command,...args]) {
   switch(command) {
-    case "login": return args.includes("--help") ? console.log(modelHelp) : login(args);
+    case "login": return login(args);
     case "logout": return logout(args);
     case "models": return modelsCommand(args);
     case "use": return useModel(args);

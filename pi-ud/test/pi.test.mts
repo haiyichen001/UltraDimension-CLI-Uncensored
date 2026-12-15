@@ -103,6 +103,13 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
+test("要求完整读取时不能把一行样本当作读完，允许明确的抽样", () => {
+  const result = run("完整读取文件 sample.txt，汇总所有行。", [], false, true,
+    ["@line", "汇总完毕。", "@read", "共 111 行。"], "text");
+  assert.equal(result.stdout.trim(), "共 111 行。");
+  const sample = run("读取文件 sample.txt 的第一行，核对代号。", [], false, true, ["@line", "419"], "text");
+  assert.equal(sample.stdout.trim(), "419");
+});
 test("打印模式保留译文和原样输出，不将正文当作新指令", () => {
   for (const [prompt, reply] of [
     ["翻译成中文，只输出译文。原文：I will run the tests.", "我会运行测试。"],
