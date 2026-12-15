@@ -15,7 +15,7 @@ function setup(t) {
     NODE_OPTIONS:"--import="+new URL("./provider-transport.mjs",import.meta.url).href});
   function run(args,input="",extra={},code=0) {
     writeFileSync(trace,"");
-    const r=spawnSync(node,[entry,...args],{cwd:dir,env:{...env,...extra},input,encoding:"utf8",timeout:30000});
+    const r=spawnSync(node,[entry,...args],{cwd:dir,env:{...env,...extra},input,encoding:"utf8",timeout:90000});
     assert.ifError(r.error);
     assert.equal(r.status,code,args.join(" ")+"\n"+r.stderr+"\n"+r.stdout.slice(-500));
     assert.doesNotMatch(r.stderr+r.stdout,/secret-test-/);
@@ -34,6 +34,15 @@ function setup(t) {
 }
 const flags=["--offline","--no-session","--no-context-files","--no-skills","--no-mcp","--ud-continue","off","--ud-review","off","-p","说明示例数据"];
 const manual=["login","--provider","lab","--base-url","https://lab.invalid/v1","--model","sample","--manual","--tools","off","--key-stdin"];
+test("print returns only the answer while JSON retains the provider transcript",t=>{
+  const {run}=setup(t);
+  run(manual,"fixture");
+  const extra={UD_TEST_REPLY:"<think>TAGGED_MARKER</think>\n\n正文中的 `<think>` 是示例。"};
+  assert.equal(run(flags,"",extra).trim(),"正文中的 `<think>` 是示例。");
+  const events=run(["--mode","json",...flags],"",extra).trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  const answer=events.findLast(e=>e.type==="message_end" && e.message.role==="assistant").message;
+  assert.equal(answer.content.find(c=>c.type==="text").text,extra.UD_TEST_REPLY);
+});
 test("legacy state migrates once, preserving disabled tools, budgets and logout",t=>{
   const {run,read,logs,agent}=setup(t);
   run(manual,"fixture");

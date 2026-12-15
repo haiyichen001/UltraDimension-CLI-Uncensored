@@ -54,11 +54,13 @@ test("the repository command works offline without a configured model", () => {
 test("bootstrap, preservation and offline update checks", () => {
   assert.match(run(["doctor"]), /Thinking xhigh/);
   assert.equal(read("settings.json").theme,"ultradimension");
+  assert.equal(read("settings.json").hideThinkingBlock,true);
   assert.ok(existsSync(join(agent,"themes/ultradimension.json")));
   assert.ok(existsSync(join(agent,"extensions/ultradimension/net.py")));
-  writeFileSync(join(agent,"settings.json"),JSON.stringify({...read("settings.json"),custom:42}));
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({...read("settings.json"),custom:42,hideThinkingBlock:false}));
   run(["doctor"]);
   assert.equal(read("settings.json").custom,42);
+  assert.equal(read("settings.json").hideThinkingBlock,false);
   run(["update",entry,"0".repeat(64)],{},1);
   assert.ok(!existsSync(env.PI_CODING_AGENT_DIR));
 });

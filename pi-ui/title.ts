@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { clean } from "./layout.ts";
+import { answerText } from "./reply.ts";
 
 const marker = "ud-auto-title";
 const brand = "超维方程 · UltraDimension";
@@ -201,7 +202,7 @@ export function sessionTitles(pi: ExtensionAPI) {
       .then(response => {
         if (signal.aborted || draft !== current || ctx.sessionManager.getSessionId() !== id ||
             (ctx.sessionManager.getSessionName() ?? "") !== auto || response.stopReason !== "stop") return;
-        const raw = textOf(response.content).trim();
+        const raw = answerText(textOf(response.content)).trim();
         if (/[\r\n]/.test(raw)) return;
         const title = unwrap(excerpt(raw));
         if (!valid(title)) return;

@@ -1,0 +1,94 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { join, resolve } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+
+// One snapshot per dispatch. A batch can outlive the turn and two Pi hosts can
+// share this module, so there must not be a process-wide "current" parent.
+const parents = new AsyncLocalStorage();
+const native = new Set(["subagent", "subagent_supervisor", "contact_supervisor", "bg_wait"]);
+const builtin = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
+
+export function withParent({pi, config, childRuntime}, ctx, params, run) {
+  const active = new Set(pi.getActiveTools());
+  const tools = pi.getAllTools().filter(t => active.has(t.name) &&
+    (native.has(t.name) || (t.exposure !== "model-only" && t.exposure !== "hidden")));
+  const approval = childRuntime ? approvalContext(ctx) : ctx;
+  const preference = params.context ?? config.defaultSubagentContext;
+  const memory = !ctx.sessionManager.getSessionFile() && !preference
+    ? ctx.sessionManager.buildSessionProjection().messages : undefined;
+  return parents.run({pi, ctx, tools, approval, memory, thinking:pi.getThinkingLevel()}, run);
+}
+
+export function approvalContext(ctx) {
+  return parents.getStore()?.approval ?? ctx;
+}
+
+// Apply before Pi's user/project overrides and thinking ceilings. Leave custom
+// definitions and external CLIs (which have a separate tool host) alone.
+export function inheritSession(agents, defaultThinking, defaultGlobal) {
+  const parent = parents.getStore();
+  if (!parent) return agents;
+  const context = !process.argv.includes("--no-context-files");
+  return agents.map(agent => {
+    if (agent.source !== "builtin" || agent.runner) return agent;
+    let systemPrompt = agent.systemPrompt;
+    if (agent.name === "researcher" || agent.name === "evidence-auditor") {
+      systemPrompt = systemPrompt.split("\n").filter(line =>
+        !/\b(?:web_search|source_check|fetch_content|get_search_content)\b/.test(line)).join("\n") +
+        "\nUse the available UD Web tools to search, open and verify original sources. If offline, disclose the limitation. Never invent citations.";
+    }
+    return {...agent, thinking:defaultThinking ?? parent.thinking,
+      defaultContext:"fork", systemPromptMode:"append", systemPrompt,
+      inheritSkills:!process.argv.includes("--no-skills"),
+      inheritProjectContext:context, inheritGlobalContext:context && (defaultGlobal ?? true),
+      tools:parent.tools.map(t=>t.name)};
+  });
+}
+
+// Child-specific orchestration stays inside pi-subagents (depth, routing and
+// cancellation). Other tools go through Pi's live parent dispatcher, including
+// validation and permission hooks. Never redirect worktree I/O to another cwd.
+export function parentHooks(input, plan, hooks, extensionPaths) {
+  const parent = parents.getStore();
+  if (!input.udBuiltin || !parent || input.host !== "parent" || input.machine ||
+      plan.capabilityCeiling?.denyExtensions) return hooks;
+  const {pi, ctx, tools} = parent;
+  const sameDir = resolve(ctx.cwd) === resolve(input.cwd);
+  const allowed = new Set(plan.effectiveToolAllowlist);
+  const candidates = tools.filter(t => allowed.has(t.name) && !native.has(t.name));
+  // Commands without a calling tool have no executeTool. Also run directory-
+  // sensitive UD tools in the target checkout, never in the launcher's cwd.
+  const dir = join(getAgentDir(),"extensions");
+  const web = resolve(dir,"pi-web/index.ts");
+  const local = new Set([resolve(dir,"ud-suite/index.js"),resolve(dir,"ultradimension/index.ts"),web]);
+  const forwarded = [];
+  for (const tool of candidates) {
+    const source = tool.sourceInfo?.path;
+    if (!ctx.executeTool || (!sameDir && (!source || resolve(source) !== web))) {
+      if (builtin.has(tool.name)) continue;
+      if (source && local.has(resolve(source))) {
+        if (!extensionPaths.includes(source)) extensionPaths.push(source);
+        continue;
+      }
+      if (!ctx.executeTool) continue;
+    }
+    forwarded.push(tool);
+  }
+  return [...hooks, {name:"ud:parent-tools", factory(api) {
+    // With --no-session there is no file to fork. Provide prior turns at
+    // request time only, without writing them to the child's session log.
+    if (parent.memory?.length && input.udContext === "fork") {
+      const history = parent.memory.filter(m=>["user","assistant","toolResult"].includes(m.role));
+      if (history.at(-1)?.role === "assistant") history.pop();
+      api.on("context", event => ({messages:[...structuredClone(history), ...event.messages]}));
+    }
+    for (const {name, description, parameters, outputSchema, annotations, promptGuidelines} of forwarded) {
+      api.registerTool({name, label:name, description, parameters, outputSchema, annotations, promptGuidelines,
+        async execute(_id, args, signal, onUpdate) {
+          if (!pi.getActiveTools().includes(name)) throw Error(name + " 已被主会话停用");
+          const outcome = await ctx.executeTool(name, args, {signal, onUpdate});
+          return {...outcome.result, isError:outcome.isError};
+        }});
+    }
+  }}];
+}

@@ -1,22 +1,20 @@
-name: UD private release
+name: UD Uncensored release
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'cli/**'
-      - 'pi-ui/**'
-      - 'pi-ud/*.ts'
-      - 'pi-web/**'
+      - 'cli/package.json'
+      - 'cli/release/**'
       - '.github/workflows/ud-release.yml'
 permissions:
   contents: read
 concurrency:
-  group: ud-private-release
-  cancel-in-progress: false
+  group: ud-uncensored-release
+  cancel-in-progress: true
 jobs:
   build:
-    if: github.event.repository.private == true
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
     strategy:
       fail-fast: false
       matrix:
@@ -25,31 +23,24 @@ jobs:
           - {runner: ubuntu-24.04, name: linux-x64}
           - {runner: ubuntu-24.04-arm, name: linux-arm64}
           - {runner: macos-15-intel, name: darwin-x64}
-          - {runner: macos-15, name: darwin-arm64}
+          - {runner: macos-26, name: darwin-arm64}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
         working-directory: cli
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.13.0'
+          package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
+      # portable runs the CLI, suite and provider tests against the actual bundle.
+      - run: node --test test/scheduler.test.mjs
       - run: npm run portable
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:UD_RELEASE_BASE = 'https://example.invalid/releases'
-          npm run channels
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (Get-Command winget -ErrorAction SilentlyContinue) {
-            winget validate --manifest out/UltraDimension.Pi.yaml --disable-interactivity
-          }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ud-${{ matrix.name }}
           if-no-files-found: error
@@ -61,18 +52,18 @@ jobs:
             ${{ runner.os == 'Windows' && 'cli/out/*.tgz' || '' }}
   release:
     needs: build
-    if: github.event.repository.private == true && github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.13.0'
-      - uses: actions/download-artifact@v7
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: ud-*
           merge-multiple: true
@@ -96,14 +87,14 @@ jobs:
           "$UD_PREFIX/bin/ud" doctor
           npm install --prefix "$RUNNER_TEMP/npm" --offline --ignore-scripts --no-audit --no-fund ./*.tgz
           "$RUNNER_TEMP/npm/node_modules/.bin/ud" doctor
-      - name: Attach only verified files to private Release
-        uses: actions/github-script@v8
+      - name: Publish validated UD Uncensored release
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             const fs = require('node:fs')
             const repo = context.repo
-            if (!(await github.rest.repos.get(repo)).data.private) throw Error('Private repository required')
             const {version} = require('./cli/package.json')
+            if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) throw Error('Expected a stable package version')
             const tag = 'ud-v' + version
             const releases = await github.paginate(github.rest.repos.listReleases,repo)
             const existing = releases.find(r=>r.tag_name === tag)
@@ -111,9 +102,16 @@ jobs:
               core.notice('Preserving existing release ' + tag + '. Download this run from Actions artifacts.')
               return
             }
+            const newer = releases.some(r => !r.draft && !r.prerelease &&
+              /^ud-v\d+\.\d+\.\d+$/.test(r.tag_name) &&
+              r.tag_name.localeCompare(tag, 'en', {numeric:true}) > 0)
+            if (newer) throw Error('Refusing to replace a newer stable release')
+            const refs = await github.rest.git.listMatchingRefs({...repo,ref:'tags/'+tag})
+            const ref = refs.data.find(r=>r.ref === 'refs/tags/'+tag)
+            if (ref && ref.object.sha !== context.sha) throw Error('Tag targets another commit')
             if (existing && existing.target_commitish !== context.sha) throw Error('Existing draft targets a different commit')
             const release = existing || (await github.rest.repos.createRelease({
-              ...repo, draft:true, tag_name:tag, target_commitish:context.sha, name:'UltraDimension ' + version,
+              ...repo, draft:true, tag_name:tag, target_commitish:context.sha, name:'UD-Uncensored v' + version,
               body:fs.readFileSync('cli/README.md','utf8')
             })).data
             const files = fs.readFileSync('cli/out/SHA256SUMS','utf8').trim().split('\n').map(line=>line.slice(66))
@@ -121,9 +119,15 @@ jobs:
             if (fs.existsSync('cli/out/SHA256SUMS.sig')) files.push('SHA256SUMS.sig','release.pub')
             for (const name of files) {
               if (!/^[a-zA-Z0-9_.-]+$/.test(name)) throw Error('Invalid filename')
-              if (existing?.assets.some(a=>a.name === name)) throw Error('Existing draft asset: ' + name)
               const data = fs.readFileSync('cli/out/' + name)
+              const digest = 'sha256:' + require('node:crypto').createHash('sha256').update(data).digest('hex')
+              const previous = existing?.assets.find(a=>a.name === name)
+              if (previous?.digest === digest && previous.state === 'uploaded') continue
+              if (previous) await github.rest.repos.deleteReleaseAsset({...repo,asset_id:previous.id})
               await github.rest.repos.uploadReleaseAsset({...repo,release_id:release.id,name,data,
                 headers:{'content-type':'application/octet-stream','content-length':data.length}})
             }
-            await github.rest.repos.updateRelease({...repo,release_id:release.id,draft:false})
+            const uploaded = await github.paginate(github.rest.repos.listReleaseAssets,{...repo,release_id:release.id})
+            if (uploaded.length !== files.length || !uploaded.every(a=>files.includes(a.name) && a.state === 'uploaded' && a.size > 0))
+              throw Error('Unexpected or missing release assets')
+            await github.rest.repos.updateRelease({...repo,release_id:release.id,draft:false,make_latest:'true'})

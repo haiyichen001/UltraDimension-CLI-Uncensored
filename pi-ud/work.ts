@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename, posix, resolve } from "node:path";
 import type { Assessment } from "./core.ts";
+import { requestsTestRun, TestRuns } from "./test-runs.ts";
 
 // Normalize only Node TAP's own timing fields when comparing failed runs.
 // Test values (including a field named duration_ms) must remain significant.
@@ -137,50 +138,7 @@ function completionRequest(ask: string) {
   ).join("");
 }
 
-const testRunner = /^(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?test|(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?(?:pytest|unittest)|(?:go|cargo)\s+test|(?:npx\s+)?(?:vitest|jest)|node(?:\s+--[\w-]+(?:=[^\s;&|]+)?)*?\s+--test)(?![\w-])/iu;
-
-function runner(text: string) {
-  const match = testRunner.exec(text)?.[0].toLowerCase().replace(/\s+/gu, " ");
-  return match?.replace(/^npx |^python\S* -m /u, "").replace(/ run test$/u, " test").replace(/^node .+ --test$/u, "node --test");
-}
-
-function requestedRunner(ask: string) {
-  for (const m of ask.matchAll(/(?:运行|执行|跑|\brun\b)\s*(?:一下)?\s*[\x60"']?/giu)) {
-    const name = runner(ask.slice(m.index + m[0].length));
-    if (name) return name;
-  }
-}
-
-function requestsTestRun(ask: string) {
-  return /(?:运行|跑|执行).{0,8}测试|run tests/iu.test(ask) || !!requestedRunner(ask);
-}
-
 const shellOperators = (command: string) => command.replace(/"(?:\\.|[^"\\])*"|'[^']*'|\\./gu, " ");
-
-function executedRunner(command: string) {
-  // Only a test whose exit status is returned can establish success.
-  const last = shellOperators(command).replace(/\d*>&\d+/gu, "").split(/[;&|\n]/u).map(s=>s.trim()).filter(Boolean).at(-1);
-  if (!last || /(?:^|\s)(?:--version|--help|--collect-only|--listTests|-h)(?:\s|$)/iu.test(last)) return;
-  return runner(last);
-}
-
-// Allow formatting and scheduling flags, but not paths, filters or shards.
-function fullNodeSuite(command: string) {
-  const args = command.trim().split(/\s+/u);
-  if (args.shift() !== "node" || !args.includes("--test")) return false;
-  while (args.length) {
-    const arg = args.shift()!;
-    if (arg === "--test" || arg === "--permission" || /^--allow-fs-(read|write)=\S+$/u.test(arg)) continue;
-    const opt = /^--test-(reporter|concurrency|isolation)(?:=([\w-]+))?$/u.exec(arg);
-    if (!opt || !/^[\w]+(?:-[\w]+)*$/u.test(opt[2] ?? args.shift() ?? "")) return false;
-  }
-  return true;
-}
-
-function failedTestSummary(text: string) {
-  return /\b[1-9]\d* failed\b|\bfail [1-9]\d*\b|\btests 0\b|node:test run\(\) is being called recursively/iu.test(text) ||
-    /^(?:#|ℹ)\s+(?:pass 0|cancelled [1-9]\d*)\s*$/mu.test(text);
-}
 
 // Ignore shell literals when looking for operators. An arrow in a script or
 // a descriptor duplication is not a filesystem redirect.
@@ -245,8 +203,14 @@ export function promisedAction(text: string) {
 // must not turn into new instructions to open a file.
 function requestedReads(ask: string) {
   const names = new Map<string, boolean>();
-  const path = /["'“\x60]([^"'”\x60\n]+)["'”\x60]|((?:[a-z]:)?[\p{L}\p{N}\p{M}_.\\/-]+\.(?:txt|md|csv|tsv|jsonl?|ndjson|log|ya?ml|py|[cm]?[jt]sx?))\b/giu;
-  const parts = ask.split(/((?:完整|全文|逐行)?(?:读取|读完|逐个读|再读|阅读|\bread\b))/iu);
+  // Protect names before parsing verbs, separators or Markdown lists. An
+  // output verb inside a quoted filename must not end the input clause.
+  const quoted: string[] = [];
+  const instructions = ask.replaceAll("\0", "")
+    .replace(/["'“\x60]([^"'”\x60\n]+)["'”\x60]/gu, (_, value) => "\0" + (quoted.push(value) - 1) + "\0")
+    .replace(/\r?\n[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gu, "、");
+  const path = /\0(\d+)\0|((?:[a-z]:)?[\p{L}\p{N}\p{M}_.\\/-]+\.(?:txt|md|csv|tsv|jsonl?|ndjson|log|ya?ml|py|[cm]?[jt]sx?))\b/giu;
+  const parts = instructions.split(/((?:完整|全文|逐行)?(?:读取|读完|逐个读|再读|阅读|读回|回读|重读|\bread\b))/iu);
   for (let i = 1; i < parts.length; i += 2) {
     const part = parts[i + 1];
     const entire = /完整|全文|逐行|读完/u.test(parts[i]);
@@ -258,7 +222,7 @@ function requestedReads(ask: string) {
     const inputs = clause.replace(/^\s*(?:以下|这两个|两个)?文件[：:]?/u, "")
       .replace(/(\.\w{1,6})(?:以及|和|与|及)(?=[^\s，。；]+\.)/gu, "$1 ");
     for (const m of inputs.matchAll(path)) {
-      const value = m[1] ?? m[2];
+      const value = m[1] === undefined ? m[2] : quoted[Number(m[1])];
       if (/\.(?:txt|md|csv|tsv|jsonl?|ndjson|log|ya?ml|py|[cm]?[jt]sx?)$/iu.test(value)) {
         const name = posix.normalize(value.replaceAll("\\", "/"));
         names.set(name, entire || names.get(name) === true);
@@ -294,6 +258,7 @@ export class Work {
   private ask: string;
   private restricted: boolean;
   private reads: Map<string, boolean>;
+  private readBack: boolean;
   private pages = new Map<string, Map<number, number>>();
   // Keep a single user-named project brief in memory for *this* request only.
   // It is a read result, not a prompt and never an instruction to open more files.
@@ -313,7 +278,7 @@ export class Work {
   private evidence = new Set<string>();
   private requestTests: boolean;
   private checkLocal: boolean;
-  private runner?: string;
+  private tests: TestRuns;
   private textTask: boolean;
   private translation: boolean;
   private literal: boolean;
@@ -346,13 +311,10 @@ export class Work {
     const requirements = completionRequest(this.ask);
     this.checkLocal = this.local || (!this.restricted && localWork(requirements));
     this.reads = this.checkLocal ? requestedReads(requirements) : new Map();
-    this.fullNodeTest =
-      this.checkLocal &&
-      /全测|全量测试|全部测试|所有测试|full (?:test )?suite/iu.test(requirements) &&
-      [...requirements.matchAll(/\bnode\s/giu)].some(m => runner(requirements.slice(m.index)) === "node --test");
-    this.requestTests =
-      this.checkLocal && (this.fullNodeTest || requestsTestRun(requirements));
-    this.runner = requestedRunner(requirements);
+    this.readBack = this.checkLocal && /读回|回读|重读|重新读取|再读一遍|后再读取|read back/iu.test(requirements);
+    this.tests = new TestRuns(this.checkLocal ? requirements : "");
+    this.fullNodeTest = this.tests.fullNode;
+    this.requestTests = this.checkLocal && (this.fullNodeTest || requestsTestRun(requirements));
     this.textTask =
       !this.local &&
       !this.restricted &&
@@ -469,16 +431,15 @@ export class Work {
     if (
       name === "browser_local" &&
       /(?:浏览器|页面|表单|HTML)测试/iu.test(this.ask) &&
-      !this.runner && !/单元测试|全量|所有测试|全部测试|npm test|pytest|--test/iu.test(this.ask)
+      !this.tests.required.size && !/单元测试|全量|所有测试|全部测试|npm test|pytest|--test/iu.test(this.ask)
     ) {
       const result = details as { checks?: number; blocked?: number } | undefined;
       this.testsPassed = !failed && result?.blocked === 0 && (result.checks ?? 0) > 0;
     }
-    const tested = command && executedRunner(command);
+    const tested = command && this.tests.record(command, text, failed);
     if (command && tested) {
-      this.lastNodeTest = /^node\s+(?:\S+\s+)*--test(?:\s|$)/u.test(command.trim());
-      const whole = fullNodeSuite(command);
-      const ok = !failed && !failedTestSummary(text);
+      this.lastNodeTest = tested.node;
+      const { whole, ok } = tested;
       const signature =
         failed && text.trim()
           ? createHash("sha256")
@@ -497,7 +458,7 @@ export class Work {
           : undefined;
       this.lastComparison = comparison ?? "";
       if (ok) this.ineffectiveEdits = 0;
-      this.testsPassed = ok && (!this.fullNodeTest || whole) && (!this.runner || this.runner === tested);
+      this.testsPassed = tested.complete;
       const module = /^node\s+--test\s+(?:[\w./-]+\/)?([\w-]+)\.test\.[cm]?[jt]sx?$/u.exec(command.trim())?.[1];
       if (module) {
         if (ok) {
@@ -549,8 +510,15 @@ export class Work {
         const module = /^([\w-]+)(?:\.test)?\.[cm]?[jt]sx?$/u.exec(basename(path))?.[1];
         if (module) this.checkedModules.delete(module);
       }
-      const trackingNote = path && /^(?:PROGRESS|README|CHANGELOG)\.md$/iu.test(basename(path));
-      if (!this.lastNodeTest || !trackingNote) this.testsPassed = false;
+      const input = path && this.requestedFile(path);
+      if (input) {
+        this.pages.delete(input);
+        if (this.readBack) this.evidence.delete(input);
+      }
+      if (!path || input || !this.isTestReport(path)) {
+        this.tests.reset();
+        this.testsPassed = false;
+      }
       this.possibleWrite = true;
     }
     if (!text.trim()) return;
@@ -652,6 +620,7 @@ export class Work {
               "。按用户要求核对是否漏交文档，实际已交付或采用其他命名时不必重做。",
           ]
         : []),
+      ...(this.tests.pending().length ? ["尚未通过的测试命令 " + this.tests.pending().join("、")] : []),
       ...(this.fullNodeTest && !this.testsPassed
         ? ["尚无本轮全量测试通过记录，单个测试文件通过仅代表阶段进度。"]
         : []),
@@ -709,6 +678,20 @@ export class Work {
     return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
   }
 
+  private requestedFile(path: string) {
+    return [...this.reads.keys()].find(name => this.sameFile(path, name));
+  }
+
+  private isTestReport(path: string) {
+    if (!/\.md$/iu.test(path)) return false;
+    if (this.lastNodeTest && /^(?:PROGRESS|README|CHANGELOG)\.md$/iu.test(basename(path))) return true;
+    // Only explicit test reports are exempt. Other Markdown can be test data.
+    const after = this.ask.split(/(?:运行|执行|跑).{0,40}?(?:测试|test\b|pytest\b)/iu).slice(1).join("\n");
+    for (const match of after.matchAll(/(?:写入|保存到|记录到|写到)\s*["“'\x60]?([^"”'\x60，,。；;\n]+?\.md)\b/giu))
+      if (this.sameFile(path, match[1])) return true;
+    return false;
+  }
+
   private nextLine(file: string) {
     let next = 1;
     const ranges = this.pages.get(file);
@@ -721,7 +704,7 @@ export class Work {
   }
 
   private recordRead(path: string, start: number, end: number) {
-    const file = [...this.reads.keys()].find(name => this.sameFile(path, name));
+    const file = this.requestedFile(path);
     if (!file) return;
     if (this.reads.get(file) && !this.evidence.has(file)) {
       const pages = this.pages.get(file) ?? new Map<number, number>();

@@ -8,6 +8,12 @@ export async function buildTeam(root) {
   const pkg = join(root, "node_modules/pi-subagents");
   const version = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")).version;
   if (version !== "0.90.0") throw Error("Review pi-subagents scheduling API for " + version);
+  // Each lease contains only the verified owner's record. Recursive rmSync
+  // can silently leave this directory behind on Windows under Unicode paths.
+  const releaseOwner = `{
+            fs.unlinkSync(path.join(lockPath, "owner.json"));
+            fs.rmdirSync(lockPath);
+        }`;
   const adapters = new Map([
     // The upstream cross-process manifest requires a positive, JSON-safe
     // integer. Use the largest representable count for an unmetered run.
@@ -19,12 +25,56 @@ export async function buildTeam(root) {
     ["src/runs/shared/run-fanout-budget.js", (_, replace) => {
       replace("function formatRunFanoutBudget(snapshot) {",
         'function formatRunFanoutBudget(snapshot) { if (snapshot.limit === Number.MAX_SAFE_INTEGER) return "Run fan-out: " + snapshot.used + " admitted (dynamic)";');
+      replace(`if (readAdmissionLockOwner(lockPath)?.token === owner.token)
+            fs.rmSync(lockPath, { recursive: true, force: true });`,
+        `if (readAdmissionLockOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
+    }],
+    ["src/shared/file-lease.js", (_, replace) => {
+      replace(`if (readOwner(lockPath)?.token === owner.token)
+            fs.rmSync(lockPath, { recursive: true });`,
+        `if (readOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
+    }],
+    ["src/extension/index.js", (_, replace) => {
+      replace('args.agent || "?"',
+        'args.agent || (Array.isArray(args.tasks) ? "并行任务 × " + args.tasks.length : Array.isArray(args.chain) ? "任务链 · " + args.chain.length + " 步" : "任务")');
+      replace('theme.fg("warning", "[async]")', 'theme.fg("warning", "[后台]")', 2);
     }],
     ["src/extension/doctor.js", (_, replace) => {
       replace("const configured = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun);",
         'const limit = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun); const configured = limit === Number.MAX_SAFE_INTEGER ? "dynamic" : limit;');
     }],
+    ["src/agents/agents.js", (_, replace) => {
+      replace("return applySubagentDefaultInheritGlobalContext(applySubagentDefaultSubagentOnlyExtensions(",
+        "agents = inheritSession(agents, defaultThinking, defaultInheritGlobalContext); return applySubagentDefaultInheritGlobalContext(applySubagentDefaultSubagentOnlyExtensions(");
+    }],
+    ["src/runs/foreground/execution.js", (_, replace) => {
+      replace("tools: agent.tools,", 'tools: agent.tools, udBuiltin: agent.source === "builtin", udContext: agent.defaultContext,');
+    }],
+    ["src/runs/shared/child-launch.js", (_, replace) => {
+      replace("hooks: capturedHooks.hooks,", "hooks: parentHooks(input, toolPlan, capturedHooks.hooks, extensionPaths),");
+    }],
     ["src/runs/foreground/subagent-executor.js", (source, replace) => {
+      // The receipt precedes child admission. Keep the budget snapshot for
+      // diagnostics, but leave progress reporting to the live workflow.
+      replace("content: options.annotateContent === false",
+        'content: options.annotateContent === false || (result.details?.mode === "workflow" && result.details.asyncId && !result.isError)');
+      replace("formatAsyncStartedMessage(`Async workflow [", "formatAsyncStartedMessage(`后台工作流已提交 [");
+      replace("const executeWithSingleDispatchGuard = async (id, params, signal, onUpdate, ctx) => {",
+        `const executeWithSingleDispatchGuard = (id, params, signal, onUpdate, ctx) =>
+          withParent(deps, ctx, params, () => dispatchRequest(id, params, signal, onUpdate, ctx));
+        const dispatchRequest = async (id, params, signal, onUpdate, ctx) => {`);
+      replace("await approveWorkflowChildLaunch(ctx,", "await approveWorkflowChildLaunch(approvalContext(ctx),", 2);
+      replace("const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);",
+        `if (depth && requestParams.agent && !requestParams.workflowScript) {
+            const approval = await approveWorkflowChildLaunch(approvalContext(ctx), () => ({
+              workflowRunId:deps.childRuntime.runId ?? id, key:id, agent:requestParams.agent,
+              task:requestParams.task, model:requestParams.model, cwd:requestParams.cwd ?? ctx.cwd,
+              async:requestParams.async, worktree:requestParams.worktree
+            }), signal);
+            if (approval.refusal) return {isError:true, content:[{type:"text",text:approval.refusal}],details:{}};
+            if (approval.task !== undefined) requestParams.task = approval.task;
+        }
+        const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);`);
       const from = source.indexOf("        if (deps.state.subagentInProgress === true)");
       const to = source.indexOf("\n    };", from);
       if (from < 0 || to < 0 || !source.slice(from,to).includes("return duplicateSubagentCallResult(requestParams)"))
@@ -55,6 +105,7 @@ export async function buildTeam(root) {
     packages:"external",
     plugins:[{name:"ud-team",setup(b) {
       b.onResolve({filter:/^ud-scheduler$/}, () => ({path:join(root,"suite/scheduler.mjs")}));
+      b.onResolve({filter:/^ud-parent$/}, () => ({path:join(root,"suite/parent-session.mjs")}));
       b.onResolve({filter:/^yaml$/}, () => ({path:"yaml",namespace:"team-dependency"}));
       b.onLoad({filter:/.*/,namespace:"team-dependency"}, () => ({contents:`
         import { createRequire } from "node:module";
@@ -70,6 +121,7 @@ export async function buildTeam(root) {
             source = source.replaceAll(before, () => after);
           });
           adapters.delete(file);
+          source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\n' + source;
         }

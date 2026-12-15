@@ -1,0 +1,33 @@
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
+import { dirname, relative, resolve } from "node:path";
+
+export function delegation(pi: ExtensionAPI) {
+  let failedDelegation = false;
+  pi.on("before_agent_start", event => {
+    failedDelegation = false;
+    if (!event.systemPromptOptions.selectedTools.includes("subagent")) return;
+    event.systemPromptOptions.sections.ud_delegation = [
+      "需要委派独立工作时，同轮并行提交，优先一次 subagent 的 tasks 数组，每项填写 agent 和 task。只读审查用 reviewer。明确分工，避免并发写同一文件。需要立即汇总时用 async=false，逐项核对失败和遗漏。遵守用户的委派和费用限制。",
+      "内置 researcher 和 evidence-auditor 使用当前会话已启用的 UD Web 工具。委派失败时核对具体错误，不要为重试而新建或改写用户级代理。后台提交只说明已收下请求，查询进度时根据实际状态区分等待、运行、完成和失败。",
+    ].join("\n");
+  });
+
+  // The two user-level role directories are shared by unrelated projects.
+  // A failed launch must not turn a retry into a persistent configuration edit.
+  pi.on("tool_result", e => {
+    if (e.toolName !== "subagent") return;
+    const details = e.details as {results?: {exitCode?: number}[]} | undefined;
+    if (e.isError || details?.results?.some(r => r.exitCode != null && r.exitCode !== 0))
+      failedDelegation = true;
+  });
+  pi.on("tool_call", (e, ctx) => {
+    if (!failedDelegation || (e.toolName !== "write" && e.toolName !== "edit")) return;
+    if (typeof e.input.path !== "string" || !/\.md$/i.test(e.input.path)) return;
+    const path = e.input.path.replace(/^@/,"").replace(/^~(?=[\\/])/, () => homedir());
+    const dir = dirname(resolve(ctx.cwd, path));
+    const targets = [resolve(getAgentDir(), "agents"), resolve(homedir(), ".agents")];
+    if (!targets.some(target => relative(target, dir) === "")) return;
+    return {block:true, reason:"委派失败后不能自动改写用户级代理。请说明失败原因，使用当前会话已启用的工具继续。"};
+  });
+}

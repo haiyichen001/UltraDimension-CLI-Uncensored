@@ -40,7 +40,10 @@ exec "$dir/node" "$dir/package/ud.mjs" "$@"
 `,{mode:0o755});
 }
 const entry = join(root,"package","ud.mjs");
-run(node,["--test",join(app,"test.mjs"),join(app,"test/suite.test.mjs"),join(app,"test/providers.test.mjs")],{env:{...process.env,UD_TEST_ENTRY:entry,UD_TEST_NODE:node}});
+// Isolate each macOS suite's independent process tree. In-suite parallel tests
+// still launch all their children and assert the original concurrency.
+const isolation = process.platform === "darwin" ? ["--test-concurrency=1"] : [];
+run(node,["--test",...isolation,join(app,"test.mjs"),join(app,"test/suite.test.mjs"),join(app,"test/providers.test.mjs")],{env:{...process.env,UD_TEST_ENTRY:entry,UD_TEST_NODE:node}});
 if (win) {
   run("cmd.exe",["/d","/c","bin\\ud.cmd","--version"],{cwd:root});
   run("tar",["-acf",join(out,label+".zip"),"bin","package","node.exe","NODE-LICENSE","LICENSE","README.md","ud.cmd"],{cwd:root});

@@ -20,7 +20,78 @@ registerHooks({
 const { Container, Text, Spacer, visibleWidth } = await import("@earendil-works/pi-tui");
 const { welcome, clean, split, hideSkillWarnings, elapsedTime, workingFrames } = await import("./layout.ts");
 const { registerTools } = await import("./tools.ts");
+const { answerText } = await import("./reply.ts");
+const { default: ui } = await import("./index.ts");
+function loadUI(overrides = {}) {
+  const handlers = {};
+  ui({on(name, handler) { handlers[name] = handler; }, registerToolRenderer() {}, registerMarkdownTransformer() {}, ...overrides});
+  return handlers;
+}
 const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, web: true, ud: true };
+
+test("reasoning envelopes never flash while streaming and code examples are literal", () => {
+  for (const tag of ["think", "Thinking", "analysis", "REASONING"]) {
+    const block = "<"+tag+">第一行\n<think>第二行</think>\n</"+tag+">";
+    for (let i = 1; i <= block.length; i++)
+      assert.equal(answerText(block.slice(0,i), true), "", tag + " prefix " + i);
+    assert.equal(answerText(block + "\n\n正文"), "正文");
+    assert.equal(answerText("A"+block+"B"+block+"C"), "ABC");
+  }
+  assert.equal(answerText("已有内容\n<think>未结束"), "已有内容\n");
+  assert.equal(answerText("<think>draft</think>\n\n    indented code"), "    indented code");
+  assert.equal(answerText("<think>内部例子 `</think>` 结束</think>正文"), "正文");
+  for (const example of ["`<think>原样</think>`", "```xml\n<analysis>原样</analysis>\n```",
+    "~~~html\n<thinking>原样\n~~~", "x < y && y > z", "  保留缩进\n", "思考过程和答案", "末尾 <thi"]) {
+    assert.equal(answerText(example), example);
+  }
+});
+
+test("Pi renders live and resumed messages with no hidden rows, and a gutter on explicit expansion", async () => {
+  const {AssistantMessageComponent, initTheme} = await import("@earendil-works/pi-coding-agent");
+  initTheme("dark");
+  let render;
+  loadUI({registerMarkdownTransformer(fn, options) {
+    assert.deepEqual(options.messageTypes, ["assistant", "assistant-thinking"]);
+    render = fn;
+  }});
+  const message = text => ({role:"assistant",stopReason:"stop",content:[
+    {type:"thinking",thinking:"NATIVE_MARKER"}, {type:"text",text},
+  ]});
+  const component = new AssistantMessageComponent(undefined, true, undefined, "", 1, [render]);
+  const rows = (c, w) => c.render(w).map(line => plain(line).trim()).filter(Boolean);
+  component.updateContent(message(""), true);
+  assert.deepEqual(component.render(50), []);
+  const prefix = "<think>TAGGED_MARKER</think>";
+  for (let i = 1; i <= prefix.length; i++) {
+    component.updateContent(message(prefix.slice(0,i)), true);
+    assert.deepEqual(rows(component,50), []);
+  }
+  const complete = message(prefix+"正文");
+  component.updateContent(complete, false);
+  const resumed = new AssistantMessageComponent(complete, true, undefined, "", 1, [render], "old-id");
+  for (const c of [component, resumed]) {
+    assert.deepEqual(rows(c,50), ["正文"]);
+    c.setHideThinkingBlock(false);
+    assert.deepEqual(rows(c,50), ["│ 思考", "│ NATIVE_MARKER", "正文"]);
+    c.setHideThinkingBlock(true);
+    for (const width of [16,40,120]) assert.deepEqual(rows(c,width), ["正文"]);
+  }
+});
+
+test("only clean assistant text for human-facing modes, preserving signatures, tools and protocols", () => {
+  const handlers = loadUI();
+  const native = {type:"thinking",thinking:"native",thinkingSignature:"signature"};
+  const call = {type:"toolCall",name:"read",arguments:{path:"test.md"}};
+  const message = {role:"assistant",content:[native,{type:"text",text:"<think>draft</think>正文",textSignature:"id"},call]};
+  for (const mode of ["tui","print"]) {
+    const result = handlers.message_end({message},{mode});
+    assert.deepEqual(result.message.content,[native,{type:"text",text:"正文",textSignature:"id"},call]);
+    assert.equal(handlers.message_end({message:result.message},{mode}), undefined);
+    assert.equal(handlers.message_end({message:{...message,role:"user"}},{mode}), undefined);
+  }
+  for (const mode of ["json","rpc"]) assert.equal(handlers.message_end({message},{mode}), undefined);
+  assert.equal(message.content[1].text,"<think>draft</think>正文");
+});
 
 test("colored title, five cells and plain terminal fallback", () => {
   const old = process.env.NO_COLOR;
@@ -46,9 +117,7 @@ test("colored title, five cells and plain terminal fallback", () => {
 });
 
 test("tab title follows session names and keeps the UD brand", async () => {
-  const {default: ui} = await import("./index.ts");
-  const handlers = {};
-  ui({on:(name,fn)=>{handlers[name]=fn;},registerToolRenderer() {}});
+  const handlers = loadUI();
   for (const name of ["", "报告"]) {
     let title;
     handlers.session_info_changed({}, {mode:"tui",sessionManager:{getSessionName:()=>name},
@@ -147,6 +216,15 @@ test("summarize during a long task, save only when successful and do not request
   assert.equal(s.name,s.title);
   assert.equal(s.calls.length,1);
   assert.equal(s.entries.filter(e=>e.type==="session_info").length,1);
+});
+
+test("discard reasoning envelopes before saving a generated title",async t=>{
+  const s=titleSession(t);
+  s.ask("检查代码");
+  s.calls[0].finish("<think>草稿</think>\n检查模块配置");
+  await tickTitle();
+  s.finish();
+  assert.equal(s.name,"检查模块配置");
 });
 
 test("do not save verbose, echoed, partial or empty model replies",async t=>{
@@ -297,10 +375,8 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   assert.equal(elapsedTime(3599999), "59:59");
   assert.equal(elapsedTime(3600000), "01:00:00");
   assert.equal(elapsedTime(90061000), "25:01:01");
-  const {default: ui} = await import("./index.ts");
-  const handlers = {}, messages = [];
+  const handlers = loadUI(), messages = [];
   let summary;
-  ui({ on: (name, fn) => { handlers[name] = fn; }, registerToolRenderer() {} });
   const ctx = {mode:"tui", ui:{
     setWorkingMessage(s) { messages.push(s); },
     setWidget(_, factory) { summary = factory?.(null, {fg: (_, s) => s}).render(80)[0]; }
@@ -315,19 +391,31 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   t.mock.method(globalThis, "clearInterval", () => { tick = undefined; });
   handlers.agent_start({}, ctx);
   assert.equal(messages.at(-1), "处理中 · 00:00");
+  const update = type => handlers.message_update({assistantMessageEvent: {type}}, ctx);
+  update("thinking_start");
+  const count = messages.length;
+  update("thinking_delta");
+  assert.equal(messages.length, count);
+  assert.equal(messages.at(-1), "思考中 · 00:00");
+  update("text_start");
+  assert.equal(messages.at(-1), "正在回复 · 00:00");
+  handlers.tool_execution_start({}, ctx);
+  handlers.tool_execution_start({}, ctx);
+  handlers.tool_execution_end({isError:false}, ctx);
+  assert.equal(messages.at(-1), "执行工具 · 00:00");
   now = 37450;
-  handlers.tool_execution_end({isError:false});
+  handlers.tool_execution_end({isError:false}, ctx);
   handlers.agent_start({}, ctx);
   tick();
   assert.equal(messages.at(-1), "处理中 · 00:37");
   handlers.agent_settled({aborted:true}, ctx);
   assert.equal(tick, undefined);
-  assert.match(summary, /已中断 · 用时 00:37 · 工具 1/);
+  assert.match(summary, /已中断 · 用时 00:37 · 工具 2/);
   handlers.agent_start({}, ctx);
   assert.equal(messages.at(-1), "处理中 · 00:00");
   now += 63200;
   handlers.agent_settled({aborted:false}, ctx);
-  assert.match(summary, /完成 · 用时 01:03 · 工具 0/);
+  assert.equal(summary.trim(), "完成 · 用时 01:03");
   assert.equal(tick, undefined);
   handlers.agent_start({}, ctx);
   handlers.session_shutdown();
@@ -337,9 +425,7 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
 });
 
 test("终端区分截断、暂停、中断、失败和重试后完成", async () => {
-  const {default: ui} = await import("./index.ts");
-  const handlers = {};
-  ui({on:(name, fn)=>{handlers[name]=fn;}, registerToolRenderer() {}});
+  const handlers = loadUI();
   let summary;
   let leaf;
   const ctx = {mode:"tui", ui:{setWorkingMessage(){}, setWidget(_, widget) {
@@ -350,6 +436,7 @@ test("终端区分截断、暂停、中断、失败和重试后完成", async ()
     [["length"],"已截断"], [["stop","pause"],"已暂停"], [["error"],"失败"],
     [["length","stop"],"完成"], [["error","stop"],"完成"], [["aborted"],"已中断"],
     [["stop","appended"],"已暂停"],
+    [["empty"],"未收到正文"],
   ]) {
     leaf = undefined;
     handlers.agent_start({},ctx);
@@ -358,18 +445,67 @@ test("终端区分截断、暂停、中断、失败和重试后完成", async ()
       reasons.pop();
     }
     for (const stopReason of reasons) handlers.message_end({message:stopReason==="pause"
-      ? {role:"custom",customType:"ud-paused"} : {role:"assistant",stopReason,usage:{totalTokens:3}}},ctx);
+      ? {role:"custom",customType:"ud-paused"} : {role:"assistant",stopReason:stopReason==="empty"?"stop":stopReason,
+        content:[{type:"text",text:stopReason==="empty"?"<think>sample":"正文"}]}},ctx);
     handlers.agent_settled({aborted:reasons.includes("aborted")},ctx);
     assert.equal(summary.split(" · ")[0],label);
   }
 });
 
+test("editor hints follow Pi's live expansion state, configured keys and restored sessions", async () => {
+  const {KeybindingsManager} = await import(pathToFileURL(join(pkg,"dist/core/keybindings.js")).href);
+  const keys = new KeybindingsManager();
+  let editor, expanded = false, hidden = true;
+  const handlers = loadUI({getCommands:()=>[], getSettings:()=>({hideThinkingBlock:hidden})});
+  const ctx = {
+    mode:"tui",
+    sessionManager:{getBranch:()=>[], getSessionName:()=>undefined},
+    ui:{
+      theme:{fg:(_,s)=>"\x1b[36m"+s+"\x1b[39m", bold:s=>s},
+      getToolsExpanded:()=>expanded,
+      setEditorComponent(factory) {
+        editor = factory({terminal:{rows:24}}, {borderColor:s=>s}, keys);
+      },
+      setHeader(){}, setFooter(){}, setHiddenThinkingLabel(){}, setWorkingMessage(){}, setWorkingIndicator(){},
+    },
+  };
+  const border = width => {
+    const line = editor.render(width)[0];
+    assert.equal(visibleWidth(line), width);
+    return plain(line);
+  };
+  handlers.session_start({reason:"startup"},ctx);
+  assert.match(border(80), /UltraDimension .*Ctrl\+O 展开工具输出  Ctrl\+T 展开思考/);
+  assert.match(border(42), /UD .*Ctrl\+O 展开工具  Ctrl\+T 展开思考/);
+  assert.match(border(26), /Ctrl\+O 展开工具 $/);
+  assert.doesNotMatch(border(16), /Ctrl/);
+  expanded = true;
+  assert.match(border(80), /Ctrl\+O 收起工具输出  Ctrl\+T 展开思考/);
+  hidden = false;
+  assert.match(border(80), /Ctrl\+O 收起工具输出  Ctrl\+T 收起思考/);
+  handlers.session_start({reason:"resume"},ctx);
+  assert.match(border(42), /Ctrl\+O 收起工具  Ctrl\+T 收起思考/);
+  keys.setUserBindings({"app.tools.expand":["shift+ctrl+e","f4"], "app.thinking.toggle":[]});
+  assert.match(border(80), /Shift\+Ctrl\+E 收起工具输出/);
+  assert.doesNotMatch(border(80), /Ctrl\+[OT]|思考/);
+  for (let w = 1; w <= 120; w++) {
+    const line = border(w);
+    if (line.includes("Shift")) assert.match(line,/Shift\+Ctrl\+E 收起工具/);
+  }
+  keys.setUserBindings({"app.tools.expand":[], "app.thinking.toggle":"f6"});
+  assert.match(border(80), /F6 收起思考/);
+  assert.doesNotMatch(border(80), /工具/);
+  keys.setUserBindings({});
+  editor.setText("滚动输入\n".repeat(12));
+  assert.match(border(80), /more/);
+  assert.doesNotMatch(border(80), /Ctrl/);
+  handlers.session_shutdown();
+});
+
 test("footer keeps the full model ID and labels the live UD version", async () => {
-  const {default: ui} = await import("./index.ts");
-  const handlers = {};
-  let footer;
+  let footer, hiddenLabel;
   const statuses = new Map([["ud", "UD · 自动 · 复核开 · 空闲"], ["ud-version", "UD v9.8.7"]]);
-  ui({on: (name, fn) => { handlers[name] = fn; }, registerToolRenderer() {},
+  const handlers = loadUI({
     getCommands: () => [{name:"ud"}], getActiveTools: () => ["web_search"], getThinkingLevel: () => "xhigh"});
   const ctx = {
     mode:"tui", cwd:"项目", model:{provider:"lab", id:"sample-long-id-Uncensored"},
@@ -377,6 +513,7 @@ test("footer keeps the full model ID and labels the live UD version", async () =
     sessionManager:{getSessionName: () => undefined, getBranch: () => [], getLeafId: () => "a"},
     ui:{
       setHeader() {}, setEditorComponent() {}, setWorkingMessage() {}, setWorkingIndicator() {},
+      setHiddenThinkingLabel(label) { hiddenLabel = label; },
       setFooter(factory) {
         footer = factory({}, {fg: (role, text) => (role === "thinkingText" ? "\x1b[94m" : "\x1b[36m") + text + "\x1b[39m"}, {
           onBranchChange: () => () => {}, getExtensionStatuses: () => statuses, getGitBranch: () => "main"
@@ -385,6 +522,7 @@ test("footer keeps the full model ID and labels the live UD version", async () =
     }
   };
   handlers.session_start({reason:"resume"}, ctx);
+  assert.equal(hiddenLabel, "");
   const lines = footer.render(100).map(plain);
   assert.match(lines[0], /^lab · sample-long-id-Uncensored +xhigh/);
   assert.ok(footer.render(100)[1].startsWith("\x1b[94mUD v9.8.7 Uncensored\x1b[39m"));
@@ -428,6 +566,7 @@ test("wide, short, compact and resumed sessions", () => {
   assert.equal(wide.split("\n").filter(line => /[\u2801-\u28ff]/u.test(line)).length, 13);
   assert.doesNotMatch(small, /[\u2801-\u28ff]|\/web/u);
   assert.equal(welcome(info, 120, 40, true).length, 1);
+  assert.equal(plain(welcome({...info,model:"long-model-name"}, 42, 22, true)[0]), "超维方程  /  UltraDimension");
   assert.equal(welcome(info, 110, 10, false).length, 1);
 });
 
@@ -466,10 +605,17 @@ test("only presentation changes, errors stay visible and expanded results use Pi
   assert.equal(resolve("unrelated", () => original), original);
   const read = resolve("read", () => original);
   const theme = { fg: (_, s) => s };
-  const ctx = { keyText: () => "ctrl+o" };
+  const ctx = { args: {path:"示例.md"}, isPartial:false, durationMs:43 };
   const result = { content: [{ type: "text", text: "first\nsecond" }] };
-  const row = read.renderResult(result, {}, theme, ctx);
-  assert.match(row.render(70)[0], /读取完成/);
+  const call = opts => read.renderCall(ctx.args, theme, {...ctx,...opts});
+  assert.deepEqual(call().render(70), [" 读取  示例.md"]);
+  assert.deepEqual(call({isPartial:true}).render(70), [" 读取…  示例.md"]);
+  assert.match(call({isError:true}).render(70)[0], /读取失败/);
+  assert.deepEqual(call({durationMs:1234}).render(70), [" 读取  示例.md"]);
+  for (let w = 1; w < 40; w++) assert.ok(visibleWidth(call().render(w)[0]) <= w);
+  assert.deepEqual(read.renderResult(result, {}, theme, ctx).render(70), []);
+  assert.deepEqual(read.renderResult(result, {isPartial:true}, theme, ctx).render(70), []);
+  assert.equal(read.renderResult({content:[{type:"image"}]}, {}, theme, ctx), "native");
   assert.equal(read.renderResult(result, { expanded: true }, theme, ctx), "native");
   const error = read.renderResult(result, {}, theme, { ...ctx, isError: true });
   assert.match(error.render(70).join("\n"), /first[\s\S]+second/);

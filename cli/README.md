@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.13.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.13.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.14.2.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.14.2.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -62,7 +62,13 @@ ud logout --provider lab
 
 用 `ud models -h`、`ud web install --help` 等命令查看用法时，UD 不会登录、迁移配置或启动安装。要求完整读取长文件时，UD 会核对读取工具返回的行段，提示从漏读位置继续。只需抽查时，可以直接指定行号或范围。
 
-底栏首行显示所选模型的完整名称，第二行用统一的蓝灰色显示 `UD v3.13.0 Uncensored`。切换到不带该后缀的模型时，标记随之隐藏。五格动画旁每秒更新本次任务用时。结束时显示总用时，并区分完成、暂停、截断、中断和失败。
+输入框上边框提示下一次按键的作用。默认按 `Ctrl+O` 展开工具输出，再按一次收起。按 `Ctrl+T` 切换模型单独返回的思考块。新会话、任务执行中和恢复会话时都能看到提示。自定义按键后显示首个绑定，取消绑定后隐藏对应提示。窗口过窄时优先显示工具快捷键，多行输入滚动时优先显示被遮住的行数。
+
+会话默认收起思考块。Pi 会把选择保存在 `settings.json` 的 `hideThinkingBlock` 中。升级会保留已有选择。显示偏好不影响推理强度。
+
+常用工具默认只显示动作和目标，展开后可以查看文件内容和差异。错误直接显示。输入框上方显示当前阶段和用时，结束时区分完成、暂停、截断、中断、失败和未收到正文。底栏保留模型、上下文用量、版本和目录，使用 `/ud analyze` 查看请求次数、用量和结束原因。
+
+部分服务会把思考写入回答正文。交互界面和 `ud -p` 会过滤 `<think>`、`<thinking>`、`<reasoning>`、`<analysis>` 包裹的内容，遇到未闭合的开始标签时隐藏该文本块的剩余部分。展示标签示例时请使用行内代码或围栏代码块。没有明确标记的普通文字会保留。收起思考不会清除历史记录，原始会话、JSON 和 RPC 可能仍包含推理数据。
 
 自动标题概括动作和对象，例如 `修复会话恢复`，整条最多 10 个字符，英文、数字和空格也计入。发出提问后先在本机提取目标，任务运行时即可更新标题，成功后保存到会话。恢复旧会话时，如果标题缺失或曾被截断，UD 会从最近的有效提问重新提取预览。用 `/name 自定义标题` 手动命名后，自动命名不会覆盖它。
 
@@ -85,7 +91,17 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 | pi-deep-research | 配置联网后使用 `/skill:ud-research 研究问题`。由 Pi Web 阅读原文，`research_checkpoint` 按轮次、来源和矛盾提示是否补查。统计依赖调用方提供的数据，不能证明结论属实。 |
 | pi-autoresearch | 在独立、干净且有初始提交的 Git 仓库启动 `ud --ud-lab`，再输入 `/autoresearch 目标`。先设定轮数上限。会运行脚本并自动提交或回退代码，记录在 `.auto/log.jsonl`。用 `/autoresearch pause` 暂停，`/autoresearch off` 关闭。Windows 需要 Git for Windows。仅用终端面板，关闭网页导出。 |
 
+### 子代理能力与权限
+
+从 3.14.0 起，`scout`、`worker`、`reviewer`、`researcher`、`evidence-auditor`、`oracle` 和 `delegate` 默认跟随当前主会话。每次委派都读取当前模型和推理档位，继承会话历史、项目和全局指令、技能以及已启用的工具。角色提示负责分工。例如主会话使用 `xhigh` 时，`scout` 也使用 `xhigh`，可能增加耗时和费用。
+
+同目录前台子代理通过主会话调用搜索、文件操作、记忆、UD Web 等工具，共用网页编号和权限检查。切换工作目录时，文件操作和本地搜索在目标目录执行。后台任务在独立进程加载扩展，无法共享只存在于主进程内存中的工具状态。第三方扩展标记为仅模型可调用的工具受 Pi 调用规则约束。
+
+只读审查是角色指令。若需强制隔离，请用 `--exclude-tools` 排除相应工具或在权限配置中限制操作。已禁用工具、审批、嵌套深度、用户和项目显式配置仍然生效。需要只看本次任务时可以指定 `options.context` 为 `fresh`。自定义角色和外部 CLI 继续使用各自的定义。
+
 ### 并行委派和搜索
+
+后台任务的第一条回执只确认已提交。请查看实时任务列表里的完成数、运行数和错误。要求当轮汇总时，用 `async=false` 等待执行结果。内置 `researcher` 可以使用主会话启用的 UD Web。若委派失败，同一轮的 `write` 和 `edit` 不能改写用户级代理定义。已有自定义角色仍然保留。
 
 可以说「让 reviewer 并行检查启动、配置、搜索三条路径，按问题列出证据」。同一轮可发起多个前台 `subagent` 调用，也可通过 `tasks` 一次提交独立工作。批量结果按输入顺序汇总，依赖前一步的工作用 `chain`。避免同时修改同一个文件。
 
