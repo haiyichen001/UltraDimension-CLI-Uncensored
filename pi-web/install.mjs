@@ -46,6 +46,7 @@ const files = new Map(
     "knowledge-sources.yaml",
     "knowledge.ts",
     "library.ts",
+    "recall.ts",
     "evidence.ts",
     "reference.ts",
     "index.ts",

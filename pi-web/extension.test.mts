@@ -227,6 +227,26 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     await start("帮我搜 GitHub 上的公开仓库");
     assert.equal(handlers.agent_before_settle(done, ctx).continue, true);
   });
+  await t.test("跨页命令和工具都只查缓存，关闭工具或限定摘录时不放行", async () => {
+    handlers.session_start();
+    await commands.web.handler("recall 蓝鲸 2024", ctx);
+    assert.match(notices.at(-1)!, /本次未联网.*还没有可查/);
+    const input = { url: "all", pattern: "蓝鲸 2024" };
+    const call = (args = input) => handlers.tool_call({ toolName: "web_find", input: args });
+    await start("不要联网，只查已读网页");
+    assert.equal(call(), undefined);
+    const result = await tools.web_find.execute("id", input);
+    assert.match(result.content[0].text, /本次未联网/);
+    assert.equal(result.details.cached, true);
+    assert.ok(call({ ...input, url: "https://example.org/" }).block);
+    await start("不要联网，只看摘录");
+    assert.ok(call().block);
+    await assert.rejects(tools.web_find.execute("id", input), /联网已关闭/);
+    await commands.web.handler("off", ctx);
+    await commands.web.handler("recall 蓝鲸 2024", ctx);
+    assert.match(notices.at(-1)!, /未启用/);
+    await commands.web.handler("on", ctx);
+  });
   await t.test("明确联网却没查时最多补提醒一次", () => {
     start("请上网查发布日期");
     assert.equal(handlers.agent_before_settle(done, ctx).continue, true);

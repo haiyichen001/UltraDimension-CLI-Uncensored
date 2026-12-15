@@ -105,6 +105,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | --- | --- |
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
+| `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |
 | `/web github vuejs/core` | Read a public repository or [look up issues, pull requests and file paths](pi-web/README.md#查阅公开-github-仓库) |
 | `/tasks` | See tasks and remaining steps |
 | `/ud repo` | Show UD’s own GitHub URL regardless of the current project |

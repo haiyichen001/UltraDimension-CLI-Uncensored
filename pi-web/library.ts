@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { inspect, type Evidence } from "./evidence.ts";
+import { recall } from "./recall.ts";
 
 export type Config = { python: string; pdfPython: string; videoPython?: string; exportRoot: string };
 type Link = { text: string; url: string };
@@ -573,13 +574,44 @@ export class Library {
   canReadClip(r: Request) {
     return !!this.clipEntry(r);
   }
-  // Offline turns use this synchronous path exclusively. Never resolve a URL or start a worker.
+  // Offline reads never resolve a URL or start a worker.
   readClip(r: Request) {
     const entry = this.clipEntry(r);
     if (!entry) throw Error("联网已关闭，仅可按 W 编号读取本次会话内的用户摘录或浏览器快照");
     this.latest = [entry.id];
     this.displayed.add(entry.id);
     return r.action === "find" ? find(entry, r, this.misses) : show(entry, r);
+  }
+  findAcross(pattern: string) {
+    const { scanned, results } = recall(this.entries.values(), pattern);
+    const lines = ["本地查找 · 已读公开正文 " + scanned + " 页 · 本次未联网"];
+    this.latest = [];
+    const matched = new Set<string>();
+    this.coverage.set(pattern, matched);
+    if (!scanned) return lines[0] + "。还没有可查的公开正文，摘要、用户摘录、快照和出版元数据不参与。";
+    if (!results.length) return lines[0] + "。正文未命中，试试更短的关键词。";
+    for (const { id, start, end, missing, copies } of results) {
+      const e = this.entries.get(id)!;
+      const page = e.page!;
+      const excerpt = page.lines.slice(start, end + 1).map((s, i) => "L" + (start + i + 1) + " " + s).join("\n");
+      const clipped = excerpt.length > 1400;
+      const detail = missing.length ? "该段缺少 " + missing.join("、") :
+        start === end ? "同一行命中全部词" : "相邻两行合计命中全部词，需核对关联";
+      const same = copies.length ? "\n相同文字也见 " + copies.slice(0, 4).join("、") +
+        (copies.length > 4 ? " 等 " + copies.length + " 页" : "") + "，不能据此认定来源独立。" : "";
+      const block = heading(e) + "\n" + detail + same + "\n" + (clipped
+        ? excerpt.slice(0, 1400) + "\n长行已截短，用 web_find 指定 " + id + " 查阅完整命中行。" : excerpt);
+      if (lines.join("\n\n").length + block.length > 18000) break;
+      lines.push(block);
+      this.latest.push(id);
+      this.displayed.add(id);
+      if (!missing.length && !clipped) {
+        matched.add(id);
+        this.misses.delete(id);
+      }
+    }
+    if (!matched.size) lines.splice(1, 0, "未展示同时包含全部条件的完整段落，不要跨页拼接为同一事实。");
+    return tidy(lines.join("\n\n"));
   }
   sources() {
     return (
@@ -683,6 +715,11 @@ export class Library {
     trace?: (t: SearchTrace[]) => void,
     preview?: (jpeg: string) => void,
   ) {
+    if (input.action === "find" && input.url?.trim().toLowerCase() === "all") {
+      signal?.throwIfAborted();
+      if (input.refresh || input.line !== undefined) throw Error("跨页查找只使用缓存，翻页或刷新请指定单个 W 编号");
+      return this.findAcross(input.pattern?.trim() || "");
+    }
     if (input.refresh || !["search", "research"].includes(input.action))
       return this.runOnce(input, signal, progress, trace, preview);
     signal?.throwIfAborted();
@@ -904,7 +941,9 @@ export class Library {
           }
           lines.push(heading(e) + "\n" + excerpt.slice(0, cap));
         }
-        lines.push("用 web_find 查找关键实体、数字或年份，web_open 继续阅读。");
+        lines.push(docs.length > 1
+          ? '用 web_find(url="all", pattern="主体 年份 指标") 跨页核对已读正文，web_open 按编号继续阅读。'
+          : "用 web_find 查找关键实体、数字或年份，web_open 继续阅读。");
       } else if (searching && r.verify !== false && leads.length)
         lines.push("未能核验原文。以下只有搜索线索，不能当成已读证据。");
       if (searching && r.verify !== false) {

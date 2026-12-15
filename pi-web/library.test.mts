@@ -172,6 +172,76 @@ const page = {
   truncated: false,
   rendered: false,
 };
+test("跨页查找按同一行、相邻行和缺词排序，合并重复段落并复用 W 编号", async () => {
+  const documents = [
+    ["2024 年海洋普查", "蓝鲸样品数为 12 个"],
+    ["2023 蓝鲸样品数 91 个", "2024 结果待发布"],
+    ["表头", "蓝鲸样品数 2024 年为 13 个"],
+    ["蓝鲸样品数 ２０２４ 年为 13 个"],
+    ["蓝鲸样品数 2024", "普通页脚"],
+  ];
+  let calls = 0;
+  const lib = new Library(async () => {
+    calls++;
+    return { pages: documents.map((lines, i) => ({ ...page, lines, url: url + "/" + i,
+      links: i === 4 ? [{ text: lines[0], url: url + "/nav" }] : [] })) };
+  });
+  await lib.run({ action: "research", queries: ["蓝鲸"], count: 5 });
+  lib.beginTurn();
+  const query = "蓝鲸 2024 样品数";
+  const output = await lib.run({ action: "find", url: "all", pattern: query });
+  assert.equal(calls, 1);
+  assert.match(output, /本次未联网[\s\S]*\[W3\][\s\S]*L2 蓝鲸样品数 2024 年为 13 个/);
+  assert.match(output, /\[W3\][\s\S]*\[W1\][\s\S]*相邻两行[\s\S]*L1 2024 年海洋普查\nL2 蓝鲸样品数为 12 个/);
+  assert.match(output, /\[W2\][\s\S]*缺少 2024/);
+  assert.doesNotMatch(output, /\[W[45]\]/);
+  assert.match(output, /相同文字也见 W4 L1，不能据此认定来源独立/);
+  assert.match(lib.evidenceReport(), /蓝鲸 2024 样品数 → W3、W1$/);
+  assert.equal(lib.citations("13 个 [W3](" + url + "/2) L2"), "");
+  assert.match(lib.evidenceReport(), /W3 L2/);
+  lib.clear();
+  assert.match(lib.findAcross(query), /还没有可查/);
+  assert.equal(calls, 1);
+});
+
+test("跨页查找不读取摘要、用户摘录、快照和元数据，不把日期或版本前缀当成命中", async () => {
+  let calls = 0;
+  const lib = new Library(async (r) => {
+    calls++;
+    if (r.action === "search") return { results: [{ ...hit, snippet: "内部测试 2024" }] };
+    if (r.action === "tab") return { pages: [{ ...page, url: r.url!, browserTab: true, lines: ["内部测试 2024"] }] };
+    return { pages: [
+      { ...page, url: url + "/meta", metadataOnly: true, lines: ["内部测试 2024"] },
+      { ...page, url: url + "/data", lines: ["Task groups v3.10 12024", "Task group v3.1"] },
+    ] };
+  });
+  await lib.run({ action: "search", query: "测试", verify: false });
+  lib.clip("W1", "内部测试 2024");
+  await lib.tab("W1");
+  await lib.run({ action: "research", queries: ["Task"], count: 2 });
+  const request = { action: "find", url: "all", pattern: "内部测试 2024" };
+  assert.match(await lib.run(request), /已读公开正文 1 页.*正文未命中/);
+  assert.match(lib.findAcross('"Task group" v3.1'), /同一行命中全部词\nL2 Task group v3.1/);
+  assert.match(lib.findAcross("v3.10 2024"), /未展示同时包含全部条件[\s\S]*缺少 2024/);
+  await assert.rejects(lib.run({ ...request, refresh: true }), /只使用缓存/);
+  await assert.rejects(lib.run(request, AbortSignal.abort()), /abort/i);
+  assert.throws(() => lib.findAcross("a".repeat(501)), /500/);
+  assert.throws(() => lib.findAcross(Array.from({ length: 17 }, (_, i) => String(i)).join(" ")), /16/);
+  assert.equal(calls, 3);
+});
+
+test("跨页查找最多展示五个来源，淘汰和刷新后不再返回旧正文", async () => {
+  let serial = 0;
+  const lib = new Library(async (r) => ({ pages: [{ ...page, url: r.url!, lines: ["记录 no" + (++serial) + " 数据"] }] }));
+  for (let i = 0; i <= 80; i++) await lib.run({ action: "open", url: url + "/" + i });
+  assert.equal(lib.findAcross("记录").match(/^\[W\d+\]/gm)?.length, 5);
+  assert.match(lib.findAcross('"no1 数据"'), /正文未命中/);
+  assert.match(lib.findAcross('"no81 数据"'), /\[W81\]/);
+  await lib.run({ action: "open", url: "W81", refresh: true });
+  assert.match(lib.findAcross('"no81 数据"'), /正文未命中/);
+  assert.match(lib.findAcross('"no82 数据"'), /\[W82\]/);
+});
+
 test("搜索、打开、复用、按编号查找、刷新和点击", async () => {
   let calls = 0;
   const lib = new Library(async (r) => {
