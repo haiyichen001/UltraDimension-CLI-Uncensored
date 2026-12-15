@@ -2,12 +2,17 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 const actions=JSON.parse(process.env.UD_TEST_ACTIONS);
-// These two offline fixtures test simultaneous launches. Hold only the
-// memory sample constant so runner cache pressure cannot serialize them.
-// The actual queue, workers, locks and completion assertions run unchanged.
+// Pin resource samples only for these offline scheduling fixtures. A Web
+// batch needs distinct coverage for simultaneous and queued admissions.
 if (process.env.UD_TEST_BARRIER || process.env.UD_TEST_PARALLEL_WEB) {
   const { mock } = await import("node:test");
   mock.method(process, "availableMemory", () => 4 * 1024 ** 3);
+  if (process.env.UD_TEST_PARALLEL_WEB) {
+    const { default: os } = await import("node:os");
+    const { syncBuiltinESMExports } = await import("node:module");
+    mock.method(os, "availableParallelism", () => Number(process.env.UD_TEST_PARALLEL_WEB));
+    syncBuiltinESMExports();
+  }
 }
 let step=0, serial=0;
 const transport=async (input,init)=>{

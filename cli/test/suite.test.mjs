@@ -268,7 +268,7 @@ test("four background researchers reach the active Web tool and release the resu
   writeFileSync(config,JSON.stringify({python}));
   delete env.PI_OFFLINE;
   try {
-    env.UD_TEST_PARALLEL_WEB="1";
+    env.UD_TEST_PARALLEL_WEB="4";
     const tasks=Array.from({length:4},(_,i)=>({agent:"researcher",task:"TEST_CALL_WEB"+(withPython?"_"+i:" 手册 "+i)}));
     const actions=[["subagent",{async:true,tasks}],["bg_wait",{all:true,timeoutMs:30000}]];
     const events=lines(run(["-p","--mode","json","--no-context-files","--no-skills","--no-mcp","-e",fixture,
@@ -293,6 +293,18 @@ test("four background researchers reach the active Web tool and release the resu
     assert.doesNotMatch(text(receipt.result),/0 admitted/);
     assert.ok(receipt.result.details.asyncId);
     assert.ok(receipt.result.details.runFanoutBudget);
+    // On one slot the second launch arrives after the first Web read. The
+    // parent must still reject that later launch within the protected turn.
+    env.UD_TEST_PARALLEL_WEB="1";
+    const queued=lines(run(["-p","--mode","json","--no-context-files","--no-skills","--no-mcp","-e",fixture,
+      "--ud-continue","off","核对两份手册的来源。"],[
+        ["subagent",{async:true,tasks:tasks.slice(0,2)}], ["bg_wait",{all:true,timeoutMs:30000}]
+      ])).filter(e=>e.type==="tool_execution_end");
+    const admissions=queued.filter(e=>e.toolName==="subagent_launch");
+    assert.deepEqual(admissions.map(e=>e.isError),[false,true]);
+    assert.match(text(admissions[1].result),/同一轮仅允许使用网页工具/);
+    assert.equal(queued.filter(e=>e.toolName==="web_open").length,1);
+    assert.equal(readdirSync(root,{recursive:true}).filter(f=>f.endsWith(".write-lock")).length,0);
   } finally {
     delete env.UD_TEST_PARALLEL_WEB;
     env.PI_OFFLINE="1";

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'cli/package.json'
+      - 'cli/release/**'
       - '.github/workflows/ud-release.yml'
 permissions:
   contents: read
