@@ -247,6 +247,23 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     assert.match(notices.at(-1)!, /未启用/);
     await commands.web.handler("on", ctx);
   });
+  await t.test("反查命令支持本机候选列表，离线时仅放行明确指定本机的调查", async () => {
+    handlers.session_start();
+    await commands.web.handler("solve --local 夜航,长夜 => 青松奖 | 星河社", ctx);
+    assert.match(notices.at(-1)!, /仅本机，未联网[\s\S]*夜航 · 0\/2[\s\S]*长夜 · 0\/2/);
+    await commands.web.handler("solve --locl 青松奖 | 星河社", ctx);
+    assert.match(notices.at(-1)!, /用法/);
+    const input = { solve: true, queries: ["青松奖", "星河社"], localOnly: true };
+    const invoke = (args = input) => handlers.tool_call({ toolName: "web_research", input: args });
+    await start("不要联网，只查已读网页");
+    assert.equal(invoke(), undefined);
+    const res = await tools.web_research.execute("id", input);
+    assert.match(res.content[0].text, /仅本机，未联网/);
+    assert.ok(invoke({ ...input, localOnly: false }).block);
+    await assert.rejects(tools.web_research.execute("id", { ...input, localOnly: false }), /联网已关闭/);
+    await start("离线，只查摘录");
+    assert.ok(invoke().block);
+  });
   await t.test("明确联网却没查时最多补提醒一次", () => {
     start("请上网查发布日期");
     assert.equal(handlers.agent_before_settle(done, ctx).continue, true);

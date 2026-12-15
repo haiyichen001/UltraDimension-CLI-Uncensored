@@ -3,7 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { inspect, type Evidence } from "./evidence.ts";
-import { recall } from "./recall.ts";
+import { publicPages, recall } from "./recall.ts";
+import { followUps, intersect, investigation } from "./solve.ts";
 
 export type Config = { python: string; pdfPython: string; videoPython?: string; exportRoot: string };
 type Link = { text: string; url: string };
@@ -67,6 +68,9 @@ export type Request = {
   cacheGaps?: Record<string, number[]>;
   guides?: Record<string, string>;
   queries?: string[];
+  solve?: boolean;
+  candidates?: string[];
+  localOnly?: boolean;
   domain?: string;
   count?: number;
   depth?: number;
@@ -708,6 +712,89 @@ export class Library {
     while (this.entries.size > 80) this.entries.delete(this.entries.keys().next().value!);
     return e;
   }
+  private async solve(r: Request, signal?: AbortSignal, progress?: Progress, trace?: (t: SearchTrace[]) => void) {
+    const plan = investigation(r.queries ?? [], r.candidates);
+    const epoch = this.epoch;
+    const events: SearchTrace[] = [];
+    const notes: string[] = [];
+    const docs = new Map<string, Entry>();
+    const budget = number(r.count, 6, 8);
+    const check = () => {
+      signal?.throwIfAborted();
+      if (epoch !== this.epoch) throw Error("网页请求已取消");
+    };
+    const collect = async (queries: string[], count: number) => {
+      check();
+      await this.runOnce({ action: "research", queries, count, engine: r.engine, domain: r.domain, deep: r.deep },
+        signal, progress, t => events.push(...t), undefined, { docs, notes });
+      check();
+    };
+    check();
+    if (r.localOnly) {
+      if (r.domain || r.engine) throw Error("本机调查不支持指定在线来源");
+      for (const e of this.entries.values()) docs.set(e.id, e);
+    } else {
+      progress?.("反向调查 · 分查 " + plan.clues.length + " 条线索");
+      await collect(plan.clues, r.deep === false ? budget : Math.min(budget, Math.max(plan.clues.length, budget - 2)));
+    }
+    let pages = publicPages(docs.values());
+    let board = intersect(plan, pages);
+    const extra = r.localOnly || r.deep === false || docs.size >= budget ? [] :
+      followUps(plan, board).slice(0, budget - docs.size);
+    if (extra.length) {
+      progress?.("反向调查 · 尚无共同命中，组合线索补查 " + extra.length + " 项");
+      try {
+        await collect(extra, Math.min(2, budget - docs.size));
+        pages = publicPages(docs.values());
+        board = intersect(plan, pages);
+      } catch (err) {
+        check();
+        notes.push("补查未完成，保留首轮结果。" + (err instanceof Error ? err.message : String(err)));
+      }
+    }
+    if (events.length) trace?.(events);
+    const rows = [
+      "反向调查 · " + (r.localOnly ? "仅本机，未联网" : extra.length ? "已尝试补查 " + extra.join(" | ") : "首轮") +
+        " · 已读公开正文 " + pages.length + " 页",
+      plan.clues.map((q, i) => "Q" + (i + 1) + " " + q).join(" | "),
+      board.complete ? "共同命中 " + board.complete + " 个候选，仍需核实同名和语义。" :
+        "尚无完整候选。缺证不等于不成立，不能拼接不同主体的资料。",
+      "问号表示含否定、疑问、多年份或多主体，待复核。按同句共现判断。GitHub 仓库首页与文件按所属仓库归组，命中只表示含有这些词。",
+    ];
+    const passages = new Map<string, Map<string, string>>();
+    const location = (s: { id: string; line: number; text: string }) => {
+      if (!passages.has(s.id)) passages.set(s.id, new Map());
+      passages.get(s.id)!.set(s.line + " " + s.text, "L" + s.line + " " + s.text);
+      return s.id + " L" + s.line;
+    };
+    const coverage = plan.clues.map(() => new Set<string>());
+    for (const candidate of board.ranked.slice(0, 4)) {
+      const parts = candidate.cells.map(({ hit, caution }, j) => {
+        if (hit && !caution) coverage[j].add(hit.id);
+        const details = [hit && location(hit), caution && "? " + location(caution)].filter(Boolean);
+        return "Q" + (j + 1) + " " + (details.join(" / ") || "缺证");
+      });
+      rows.push(candidate.name + " · " + candidate.covered + "/" + plan.clues.length + " · " + parts.join(" · "));
+    }
+    if (board.limited) rows.push("候选过多，已截断。请指定候选名称复查。");
+    if (board.ranked.length > 4) rows.push("按命中数展示前四个候选，共 " + board.ranked.length + " 个。");
+    for (const [i, sample] of board.samples.entries()) {
+      if (!coverage[i].size && sample) rows.push("Q" + (i + 1) + " 待辨认主体 " + location(sample));
+      this.coverage.set(plan.clues[i], coverage[i]);
+    }
+    if (!board.ranked.length) rows.push("未识别到名称。可提供候选列表，或用 web_find 继续核对。");
+    this.latest = pages.map(p => p.id);
+    for (const [id, snippets] of passages) {
+      const e = docs.get(id)!;
+      this.displayed.add(id);
+      rows.push("\n" + heading(e) + "\n" + [...snippets.values()].join("\n"));
+    }
+    if (!passages.size && pages.length)
+      rows.push(...pages.slice(0, 5).map(p => heading(docs.get(p.id)!) + "\n" + rankLines(docs.get(p.id)!.page!, plan.clues, 600)));
+    for (const note of [...new Set(notes)].slice(0, 6)) rows.push("提示 " + note);
+    const raw = tidy(rows.join("\n"));
+    return raw.length > 21500 ? raw.slice(0, 21450) + "\n输出已截短，用编号分段读取" : raw;
+  }
   async run(
     input: Request,
     signal?: AbortSignal,
@@ -720,6 +807,12 @@ export class Library {
       if (input.refresh || input.line !== undefined) throw Error("跨页查找只使用缓存，翻页或刷新请指定单个 W 编号");
       return this.findAcross(input.pattern?.trim() || "");
     }
+    if (input.localOnly && !(input.action === "research" && input.solve))
+      throw Error("本机调查请使用 web_research 的 solve 模式");
+    if (input.action === "research" && input.solve && input.refresh)
+      throw Error("反向调查不支持 refresh");
+    if (input.candidates && !(input.action === "research" && input.solve))
+      throw Error("指定候选请使用 web_research 的 solve 模式");
     if (input.refresh || !["search", "research"].includes(input.action))
       return this.runOnce(input, signal, progress, trace, preview);
     signal?.throwIfAborted();
@@ -727,12 +820,14 @@ export class Library {
     // Share the completed rendering as well as the fetch so W IDs stay unique.
     const terms = input.action === "search" ? [input.query ?? ""] : input.queries ?? [];
     const key = JSON.stringify([input.action, terms.map(q => q.trim().replace(/\s+/g, " ")),
-      input.domain, input.engine ?? "auto", input.count, input.verify !== false, input.deep]);
+      input.domain, input.engine ?? "auto", input.count, input.verify !== false, input.deep,
+      input.solve, input.candidates, input.localOnly]);
     const batch = this.pendingSearches.get(signal) ?? new Map<string, Promise<string>>();
     const pending = batch.get(key);
     if (pending) return pending;
     this.pendingSearches.set(signal, batch);
-    const task = this.runOnce(input, signal, progress, trace, preview);
+    const task = input.action === "research" && input.solve
+      ? this.solve(input, signal, progress, trace) : this.runOnce(input, signal, progress, trace, preview);
     batch.set(key, task);
     try {
       return await task;
@@ -747,6 +842,7 @@ export class Library {
     progress?: Progress,
     trace?: (t: SearchTrace[]) => void,
     preview?: (jpeg: string) => void,
+    collect?: { docs: Map<string, Entry>; notes: string[] },
   ) {
     const epoch = this.epoch;
     const r = { ...input };
@@ -856,6 +952,12 @@ export class Library {
           }
           return url;
         });
+      // The second pass needs new evidence. Reuse a first-pass page only
+      // as fallback, never let it consume a slot ahead of an unread hit.
+      if (collect) for (const e of collect.docs.values()) {
+        const url = e.page!.requestedUrl || e.url;
+        if (r.skip.includes(url)) r.cacheGaps[url] = qs.map((_, i) => i);
+      }
     }
     const result = await this.request({ ...r, action: one ? "open" : r.action }, signal, progress);
     if (epoch !== this.epoch || signal?.aborted) throw Error("网页请求已取消");
@@ -901,6 +1003,13 @@ export class Library {
       const e = this.add({ page: withoutPreview }, prior?.page ? undefined : prior);
       docs.push(e);
       attribution.set(e.id, page.queryIds ?? []);
+    }
+    if (collect) {
+      for (const e of leads) if (!e.page) this.turnLeads.add(e.id);
+      for (const err of result.errors ?? []) this.noteFailure(err.url, err.error);
+      for (const e of docs) collect.docs.set(e.id, e);
+      collect.notes.push(...(result.warnings ?? []), ...(result.errors ?? []).map(e => "未读 " + e.url + " " + e.error));
+      return "";
     }
     if (one) {
       if (!docs.length) throw Error("没有读取到正文");

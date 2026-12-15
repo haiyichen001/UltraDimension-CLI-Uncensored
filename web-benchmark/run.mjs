@@ -74,6 +74,7 @@ for (const [base, installed, names] of [
       "index.ts",
       "library.ts",
       "recall.ts",
+      "solve.ts",
       ...(v3 ? ["evidence.ts", "knowledge.ts", "knowledge.py", "reference.ts"] : []),
       "extract.py",
       "research.py",

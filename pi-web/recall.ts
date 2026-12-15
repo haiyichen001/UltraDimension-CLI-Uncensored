@@ -16,9 +16,9 @@ type Document = {
 type Passage = { id: string; start: number; end: number; mask: number; text: string };
 type Match = Pick<Passage, "id" | "start" | "end"> & { missing: string[]; copies: string[] };
 
-const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 
-function termsFor(pattern: string) {
+export function termsFor(pattern: string) {
   if (!pattern.trim() || pattern.length > 500) throw Error("请提供 1 到 500 个字符的本地查找词");
   const terms = new Set<string>();
   for (const m of normalize(pattern).matchAll(/["“]([^"”]+)["”]|[^\s"“”]+/gu)) {
@@ -29,7 +29,7 @@ function termsFor(pattern: string) {
   return [...terms];
 }
 
-function contains(text: string, term: string) {
+export function contains(text: string, term: string) {
   if (!/^v?\d+(?:\.\d+)*$/u.test(term)) return text.includes(term);
   // Avoid matching 3.1 in 3.10, or 2024 in an identifier such as 12024.
   for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + 1)) {
@@ -39,6 +39,18 @@ function contains(text: string, term: string) {
         !(text[end] === "." && /\d/u.test(text[end + 1] || ""))) return true;
   }
   return false;
+}
+
+export function publicPages(documents: Iterable<Document>) {
+  // Refresh creates a new W ID so old citations can still be checked. Search
+  // only the newest full copy of a URL, retaining distinct PDF ranges and selections.
+  const current = new Map<string, Document & { page: NonNullable<Document["page"]> }>();
+  for (const { id, page } of documents) {
+    if (!page || page.userCopy || page.browserTab || page.metadataOnly) continue;
+    const key = page.scoped ? id : JSON.stringify([page.url, page.pageStart]);
+    current.set(key, { id, page });
+  }
+  return [...current.values()];
 }
 
 export function recall(documents: Iterable<Document>, pattern: string) {
@@ -52,17 +64,10 @@ export function recall(documents: Iterable<Document>, pattern: string) {
     [...text.matchAll(/(?<!\d)(?:19|20)\d\d(?!\d)/gu)].some(m => m[0] !== years[0]);
   const candidates: Passage[] = [];
   const frequency = terms.map(() => 0);
-  // Refresh creates a new W ID so old citations can still be checked. Search
-  // only the newest full copy of a URL, retaining distinct PDF ranges and selections.
-  const current = new Map<string, Document & { page: NonNullable<Document["page"]> }>();
-  for (const { id, page } of documents) {
-    if (!page || page.userCopy || page.browserTab || page.metadataOnly) continue;
-    const key = page.scoped ? id : JSON.stringify([page.url, page.pageStart]);
-    current.set(key, { id, page });
-  }
+  const current = publicPages(documents);
   // Keep one passage per page. A scan needs no second
   // copy of the cache, and evictions, replacements and /web clear take effect immediately.
-  for (const { id, page } of current.values()) {
+  for (const { id, page } of current) {
     const labels = new Set(page.sourceFile ? [] : page.links.map(l => normalize(l.text)));
     let best: Passage | undefined;
     let bestScore = 0, seen = 0, previous = 0, priorText = "";
@@ -102,5 +107,5 @@ export function recall(documents: Iterable<Document>, pattern: string) {
         missing: terms.filter((_, i) => !(p.mask & (1 << i))) });
     }
   }
-  return { scanned: current.size, results: [...unique.values()] };
+  return { scanned: current.length, results: [...unique.values()] };
 }

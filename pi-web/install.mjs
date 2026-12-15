@@ -47,6 +47,7 @@ const files = new Map(
     "knowledge.ts",
     "library.ts",
     "recall.ts",
+    "solve.ts",
     "evidence.ts",
     "reference.ts",
     "index.ts",

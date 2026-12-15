@@ -10,7 +10,7 @@ const tmp = mkdtempSync(join(root, ".stage-"));
 const sources = {
   "pi-ud": "package.json browser.py browser.ts core.ts direct.ts index.ts work.ts brain-index.py re-triage.py re-sample.py binary.py net.py probe.ts probe-window.ts reprobe.ts reprobe-tool.ts arsenal-bin.ts re.ts re-pe.ts re-elf.ts patch.ts patch-tool.ts patch-io.ts patch-core.ts patch-format.ts",
   "pi-ui": "package.json index.ts layout.ts tools.ts title.ts title-LICENSE.txt ultradimension.json",
-  "pi-web": "package.json index.ts knowledge.ts library.ts recall.ts evidence.ts reference.ts network.py retrieval.py github_public.py passages.py media.py frame.py ocr.ps1 extract.py pdf_text.py render.py research.py worker.py tab.py knowledge.py knowledge-sources.yaml",
+  "pi-web": "package.json index.ts knowledge.ts library.ts recall.ts solve.ts evidence.ts reference.ts network.py retrieval.py github_public.py passages.py media.py frame.py ocr.ps1 extract.py pdf_text.py render.py research.py worker.py tab.py knowledge.py knowledge-sources.yaml",
 };
 for (const [dir, names] of Object.entries(sources)) {
   for (const name of names.split(" ")) {
