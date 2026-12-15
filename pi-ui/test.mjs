@@ -391,6 +391,8 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   t.mock.method(globalThis, "clearInterval", () => { tick = undefined; });
   handlers.agent_start({}, ctx);
   assert.equal(messages.at(-1), "处理中 · 00:00");
+  handlers.before_provider_request({}, ctx);
+  assert.equal(messages.at(-1), "等待模型响应 · 00:00");
   const update = type => handlers.message_update({assistantMessageEvent: {type}}, ctx);
   update("thinking_start");
   const count = messages.length;
@@ -399,20 +401,30 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   assert.equal(messages.at(-1), "思考中 · 00:00");
   update("text_start");
   assert.equal(messages.at(-1), "正在回复 · 00:00");
+  now = 30000;
+  tick();
+  assert.match(messages.at(-1), /没有新响应.*Esc/);
+  update("text_delta");
+  tick();
+  assert.equal(messages.at(-1), "正在回复 · 00:30");
+  handlers.message_end({message:{role:"assistant",stopReason:"error",content:[]}},ctx);
+  handlers.before_provider_request({}, ctx);
+  assert.equal(messages.at(-1), "正在重试模型请求 · 00:30");
   handlers.tool_execution_start({}, ctx);
   handlers.tool_execution_start({}, ctx);
   handlers.tool_execution_start({parentToolCallId:"group", toolName:"subagent_launch"}, ctx);
   handlers.tool_execution_end({parentToolCallId:"group", isError:false}, ctx);
   handlers.tool_execution_end({isError:false}, ctx);
-  assert.equal(messages.at(-1), "执行工具 · 00:00");
-  now = 37450;
+  now = 67450;
+  tick();
+  assert.equal(messages.at(-1), "执行工具 · 01:07");
   handlers.tool_execution_end({isError:false}, ctx);
   handlers.agent_start({}, ctx);
   tick();
-  assert.equal(messages.at(-1), "处理中 · 00:37");
+  assert.equal(messages.at(-1), "处理中 · 01:07");
   handlers.agent_settled({aborted:true}, ctx);
   assert.equal(tick, undefined);
-  assert.match(summary, /已中断 · 用时 00:37 · 工具 2/);
+  assert.match(summary, /已中断 · 用时 01:07 · 工具 2/);
   handlers.agent_start({}, ctx);
   assert.equal(messages.at(-1), "处理中 · 00:00");
   now += 63200;
@@ -438,12 +450,17 @@ test("终端区分截断、暂停、中断、失败和重试后完成", async ()
     [["length"],"已截断"], [["stop","pause"],"已暂停"], [["error"],"失败"],
     [["length","stop"],"完成"], [["error","stop"],"完成"], [["aborted"],"已中断"],
     [["stop","appended"],"已暂停"],
+    [["stop","loop"],"已暂停"],
     [["empty"],"未收到正文"],
   ]) {
     leaf = undefined;
     handlers.agent_start({},ctx);
     if (reasons.at(-1) === "appended") {
       leaf = {id:"notice",type:"custom_message",customType:"ud-paused"};
+      reasons.pop();
+    }
+    if (reasons.at(-1) === "loop") {
+      leaf = {id:"loop",type:"message",message:{role:"assistant",stopReason:"error",errorMessage:"UD 已暂停。重复操作。"}};
       reasons.pop();
     }
     for (const stopReason of reasons) handlers.message_end({message:stopReason==="pause"

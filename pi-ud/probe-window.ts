@@ -889,7 +889,7 @@ function pycReader(view: View): Reader {
 // 按窗口首部的公开签名分派。未收录的容器退回通用报告，不猜测结构。
 export function identify(view: View, name = ""): Reader {
   if (view.size < 4) return empty("过短", "窗口不足 4 字节，只能报告长度与熵 " + entropy(view.buf).toFixed(2));
-  const head = view.u32(0, BE) >>> 0;
+  const head = view.u32(0, BE);
   const b = view.buf;
   if (head === 0x7f454c46) return elfReader(view);
   if (b[0] === 0x4d && b[1] === 0x5a) return peReader(view);

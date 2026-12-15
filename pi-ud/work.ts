@@ -3,6 +3,11 @@ import { basename, posix, resolve } from "node:path";
 import type { Assessment } from "./core.ts";
 import { requestsTestRun, TestRuns } from "./test-runs.ts";
 
+// Pi has used both the single-edit and indexed batch forms.
+export function editMismatch(text: string) {
+  return /Could not find (?:the exact text|edits\[\d+\])|old\s?text must (?:match exactly|be unique)|edits\[\d+\] and edits\[\d+\] overlap/iu.test(text);
+}
+
 // Normalize only Node TAP's own timing fields when comparing failed runs.
 // Test values (including a field named duration_ms) must remain significant.
 export function testFailureText(command: string, text: string) {
@@ -422,9 +427,7 @@ export class Work {
         file &&
         this.ask.replaceAll("\\", "/").includes(file) &&
         /修复|修改|写入|写进|补写|更新|改为|校正|\b(?:edit|update|fix|write)\b/iu.test(this.ask) &&
-        /Could not find the exact text|old text must match exactly|edits\[\d+\] and edits\[\d+\] overlap/iu.test(
-          text,
-        )
+        editMismatch(text)
       )
         this.unmatchedEdits.add(file);
     }

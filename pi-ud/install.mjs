@@ -95,6 +95,7 @@ if (!args.includes("--config-only")) {
     "direct.ts",
     "endpoint.ts",
     "work.ts",
+    "tool-loop.ts",
     "test-runs.ts",
     "core.ts",
     "index.ts",

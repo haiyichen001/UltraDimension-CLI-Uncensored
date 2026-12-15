@@ -60,6 +60,23 @@ async function lab(cwd,actions) {
   return checkResults(events,actions);
 }
 test.before(()=>run(["login","--base-url","https://example.invalid/v1","--key-stdin"]));
+test("stop before repeating a batch again and resume in the same session",()=>{
+  const cwd=join(root,"loop");
+  mkdirSync(cwd);
+  writeFileSync(join(cwd,"count.mjs"),"import {appendFileSync} from 'node:fs'; appendFileSync('count.txt','x');");
+  const args=["-p","--offline","--no-context-files","--no-mcp","--no-skills","--tools","bash,read"];
+  const step=["bash",{command:"node count.mjs"}];
+  const events=lines(run([...args,"--mode","json","运行本地项目 count.mjs，核对结果。"],Array(8).fill(step),cwd));
+  const last=events.filter(e=>e.type==="message_end").at(-1).message;
+  assert.equal(last.stopReason,"error");
+  assert.match(last.errorMessage,/UD 已暂停.*重复/);
+  assert.equal(trace().length,6);
+  assert.equal(readFileSync(join(cwd,"count.txt"),"utf8"),"xxxxx");
+  const answer=run([...args,"--continue","再执行一次 count.mjs，读回 count.txt。"],
+    [step,["read",{path:"count.txt"}],"文件里有 6 个 x。"],cwd);
+  assert.equal(answer.trim(),"文件里有 6 个 x。");
+  assert.equal(readFileSync(join(cwd,"count.txt"),"utf8"),"xxxxxx");
+});
 test("reconcile a batch, recover a missed input, then resume and process a correction",()=>{
   const cwd=join(root,"订单 回归");
   mkdirSync(cwd);

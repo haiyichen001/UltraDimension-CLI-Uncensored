@@ -173,6 +173,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details>
+<summary>New in 3.14.5 · Pause repeated tool calls with no progress</summary>
+
+- After three cycles with identical inputs and results, UD asks the model to change approach. After five cycles, UD pauses before running the same batch again. Pagination and changing results count as progress. Parallel calls in one reply count as one batch. You can specify a repeat count for tests.
+- When an edit fails to match, UD asks the model to read the current file. After repeated misses, it can still use a correction based on the latest read. Give new instructions in the same session or reopen it with `ud --resume`. In print mode, a loop pause writes the reason to stderr and exits with code 1.
+- The terminal distinguishes waiting for the model, retrying a request and running a tool. After 30 seconds without a model update, it shows an `Esc` hint and leaves the task running.
+
+</details>
+
+<details>
 <summary>New in 3.14.4 · Grouped subagent progress</summary>
 
 Adjacent delegations in one reply share a progress list. It shows up to four tasks, prioritizing issues and active work. Successful groups collapse to one line. Press `Ctrl+O` for results or Down with an empty input to inspect active agents.

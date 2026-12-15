@@ -11,6 +11,8 @@ export default function fixture(pi: ExtensionAPI) {
   const script: string[] = JSON.parse(process.env.UD_FIXTURE_SCRIPT ?? "[]");
   const denied = script.includes("@denied");
   const pass = script.includes("@pass");
+  if (script.includes("@changing"))
+    pi.on("tool_result", () => ({ content: [{ type: "text" as const, text: "row " + turn }] }));
   if (pass)
     pi.on("tool_result", (event) => {
       if (event.toolName === "bash" && !event.isError)
@@ -92,10 +94,12 @@ export default function fixture(pi: ExtensionAPI) {
         turn++;
         const hasTool = process.env.UD_FIXTURE_TOOL === "1";
         const step = script[turn - 1];
-        if (step === "@reset" || step === "@sshreset") {
+        if (step === "@reset" || step === "@sshreset" || step === "@timeout") {
           message.stopReason = "error";
           message.errorMessage =
-            step === "@sshreset"
+            step === "@timeout"
+              ? "Request timed out. Connect Timeout Error private-text (UND_ERR_CONNECT_TIMEOUT)"
+              : step === "@sshreset"
               ? sshFailure(255, "client_loop: send disconnect: Connection reset\n").message
               : "read ECONNRESET private-text";
           stream.push({ type: "error", reason: "error", error: message });
@@ -137,14 +141,17 @@ export default function fixture(pi: ExtensionAPI) {
                       edits: [{ oldText: "return false", newText: "return true" }],
                     },
                   }
-                : step === "@noop"
+                : step === "@noop" || step === "@miss" || step === "@fix"
                   ? {
                       type: "toolCall" as const,
                       id: "call_sample_" + turn,
                       name: "edit",
                       arguments: {
                         path: "sample.txt",
-                        edits: [{ oldText: "token 419", newText: "token 419" }],
+                        edits: [{
+                          oldText: step === "@miss" ? "missing " + turn : "token 419",
+                          newText: step === "@noop" ? "token 419" : "token 420",
+                        }],
                       },
                     }
                   : {
@@ -158,9 +165,14 @@ export default function fixture(pi: ExtensionAPI) {
                     };
           message.stopReason = "toolUse";
           stream.push({ type: "start", partial: message });
-          message.content = [toolCall];
-          stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
-          stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: message });
+          const batch: ToolCall[] = [toolCall];
+          if (step === "@batch")
+            batch.push({ ...toolCall, id: "second_" + turn, arguments: { path: "other.txt" } });
+          message.content = batch;
+          for (const [contentIndex, call] of batch.entries()) {
+            stream.push({ type: "toolcall_start", contentIndex, partial: message });
+            stream.push({ type: "toolcall_end", contentIndex, toolCall: call, partial: message });
+          }
           stream.push({ type: "done", reason: "toolUse", message });
           stream.end();
           return;

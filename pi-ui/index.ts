@@ -31,7 +31,7 @@ export default function ui(pi: ExtensionAPI) {
   let compactHeader = false;
   let run: {
     start: number; tools: number; pending: number; errors: number; phase: string;
-    outcome: string; first: string | null;
+    outcome: string; first: string | null; lastModelEvent?: number;
   } | undefined;
   let clock: NodeJS.Timeout | undefined;
   function showPhase(ctx: ExtensionContext, phase: string) {
@@ -161,13 +161,23 @@ export default function ui(pi: ExtensionAPI) {
     run = { start, tools: 0, pending: 0, errors: 0, phase: "处理中",
       outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null };
     const tick = () => {
-      if (run) ctx.ui.setWorkingMessage(run.phase + " · " + elapsedTime(performance.now() - start));
+      if (!run) return;
+      const now = performance.now();
+      const quiet = run.lastModelEvent !== undefined && now - run.lastModelEvent >= 30_000;
+      const phase = quiet ? "模型已 30 秒以上没有新响应，按 Esc 中断" : run.phase;
+      ctx.ui.setWorkingMessage(phase + " · " + elapsedTime(now - start));
     };
     tick();
     clock = setInterval(tick, 1000).unref();
   });
+  pi.on("before_provider_request", (_, ctx) => {
+    if (!run || run.pending) return;
+    run.lastModelEvent = performance.now();
+    showPhase(ctx, run.outcome === "失败" ? "正在重试模型请求" : "等待模型响应");
+  });
   pi.on("message_update", ({ assistantMessageEvent }, ctx) => {
     if (!run) return;
+    run.lastModelEvent = performance.now();
     switch (assistantMessageEvent.type) {
       case "thinking_start":
       case "thinking_delta":
@@ -183,6 +193,7 @@ export default function ui(pi: ExtensionAPI) {
   });
   pi.on("tool_execution_start", (event, ctx) => {
     if (!run || event.parentToolCallId) return;
+    run.lastModelEvent = undefined;
     run.pending++;
     showPhase(ctx, event.toolName === "subagent" ? "子代理执行中" : "执行工具");
   });
@@ -208,7 +219,8 @@ export default function ui(pi: ExtensionAPI) {
       return { ...part, text };
     });
     if (run) {
-      run.outcome = message.stopReason === "error" ? "失败" :
+      run.lastModelEvent = undefined;
+      run.outcome = message.stopReason === "error" ? (message.errorMessage?.startsWith("UD 已暂停。") ? "已暂停" : "失败") :
         message.stopReason === "length" ? "已截断" : message.stopReason === "aborted" ? "已中断" :
         content.some(part => part.type === "text" && part.text.trim()) ? "完成" : "未收到正文";
     }
@@ -218,6 +230,10 @@ export default function ui(pi: ExtensionAPI) {
     if (!run || ctx.mode !== "tui") return;
     // Settlement entries are appended after message_end, including UD's pause notice.
     let entry = ctx.sessionManager?.getLeafEntry?.();
+    // The UI extension can load before the extension finalizing message_end.
+    if (entry?.type === "message" && entry.message.role === "assistant" &&
+        entry.message.stopReason === "error" && entry.message.errorMessage?.startsWith("UD 已暂停。"))
+      run.outcome = "已暂停";
     while (entry && entry.id !== run.first && entry.type !== "message") {
       if (entry.type === "custom_message" && entry.customType === "ud-paused") {
         run.outcome = "已暂停";

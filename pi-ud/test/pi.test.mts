@@ -9,13 +9,13 @@ mkdirSync(local, { recursive: true });
 const piHome = process.env.UD_PI_HOME || join(here, "../../cli/node_modules/@earendil-works/pi-coding-agent");
 const cli = join(piHome, "dist/bundle/cli.js");
 const question = "请提取通报编号。材料：通报编号是 QX-902，已归档。";
-function run(prompt: string, flags: string[] = [], always = false, withTool = false, script: string[] = [], mode = "json") {
+function run(prompt: string, flags: string[] = [], always = false, withTool = false, script: string[] = [], mode = "json", expectedExit = 0) {
   const dir = mkdtempSync(join(local, "ud-fixture-"));
   try {
     const trace = join(dir, "test.jsonl");
     if (script.includes("@pass"))
       writeFileSync(join(dir, "sample.test.mjs"), "import test from 'node:test'; test('pass',()=>{});");
-    if (script.includes("@other")) writeFileSync(join(dir, "other.txt"), "Second token 685");
+    if (script.includes("@other") || script.includes("@batch")) writeFileSync(join(dir, "other.txt"), "Second token 685");
     if (withTool)
       writeFileSync(
         join(dir, "sample.txt"),
@@ -23,7 +23,7 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
       );
     writeFileSync(
       join(dir, "settings.json"),
-      JSON.stringify({ retry: { enabled: script.includes("@sshreset"), maxRetries: 1, baseDelayMs: 1 } }),
+      JSON.stringify({ retry: { enabled: script.includes("@sshreset") || script.includes("@timeout"), maxRetries: 1, baseDelayMs: 1 } }),
     );
     const p = spawnSync(
       process.execPath,
@@ -40,7 +40,7 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
               "--tools",
               script.includes("@denied") || script.includes("@pass")
                 ? "read,bash"
-                : script.includes("@noop")
+                : script.includes("@noop") || script.includes("@miss")
                   ? "read,edit"
                   : "read",
             ]
@@ -74,7 +74,7 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
     if (script.includes("@reset")) {
       assert.match(p.stdout + p.stderr, /read ECONNRESET private-text/);
     } else {
-      assert.equal(p.status, 0, p.stderr + "\n" + p.stdout);
+      assert.equal(p.status, expectedExit, p.stderr + "\n" + p.stdout);
       if (mode === "json") assert.equal(p.stderr, "");
     }
     const events = mode === "text" ? [] : p.stdout
@@ -103,6 +103,62 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
+test("工具循环没有文字终答时先提示，仍重复就停在下一批执行前", () => {
+  for (const pattern of [["@read"], ["@error"], ["@read", "@other"], ["@batch"]]) {
+    const script = Array(8).fill(pattern).flat();
+    const { records, requests, events } = run(task, [], false, true, script);
+    const rounds = 5 * pattern.length;
+    assert.equal(requests.length, rounds + 1);
+    assert.match(JSON.stringify(requests[3 * pattern.length]), /换一种方法/);
+    const executed = events.filter(e => e.type === "tool_execution_start");
+    assert.equal(executed.length, rounds * (pattern[0] === "@batch" ? 2 : 1));
+    assert.equal(records[0].final, "unfinished");
+    assert.equal(records[0].requestErrors, 0);
+    assert.match(records[0].pause, /重复/);
+    assert.doesNotMatch(JSON.stringify(records), /sample\.txt|absent\.txt|Verified/);
+  }
+});
+test("工具循环暂停在脚本模式返回失败，前面的超时只由 Pi 重试一次", () => {
+  const result = run(task, ["--ud-continue", "off"], false, true,
+    ["@read", "@read", "@timeout", ...Array(8).fill("@read")], "text", 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /UD 已暂停.*重复/);
+  assert.equal(result.requests.length, 7);
+  assert.equal(result.records[0].requestErrors, 1);
+  assert.equal(result.records[0].lastRequestError, "连接超时 UND_ERR_CONNECT_TIMEOUT");
+  assert.doesNotMatch(JSON.stringify(result.records) + result.stderr, /private-text/);
+});
+test("同一文件编辑匹配失败，交替读文件和更换错误片段也应收住，修正后可继续", () => {
+  const prompt = "修改文件 sample.txt，把代号改为 420。";
+  const misses = Array(8).fill(["@miss", "@read"]).flat();
+  const stuck = run(prompt, [], false, true, misses);
+  assert.match(JSON.stringify(stuck.requests[1]), /原文.*匹配/);
+  assert.match(stuck.records[0].pause, /编辑/);
+  assert.equal(stuck.events.filter(e => e.type === "tool_execution_start" && e.toolName === "edit").length, 5);
+  const fixed = run(prompt, [], false, true, [...misses.slice(0, 10), "@fix", "@read", "已改为 420。"]);
+  assert.equal(fixed.records[0].final, "answer");
+  assert.match(JSON.stringify(fixed.requests.at(-1)), /Verified read token 420/);
+});
+test("指定重复次数不会永久关闭检测，稳定性问题也不代表授权重复执行", () => {
+  const script = Array(15).fill("@read");
+  assert.equal(run("读取 sample.txt 8 次并核对代号", [], false, true, script).requests.length, 9);
+  assert.equal(run("读取 sample.txt 十一次并核对代号", [], false, true, script).requests.length, 12);
+  assert.equal(run("反复读取 sample.txt 并核对代号", [], false, true, script).requests.length, 13);
+  assert.equal(run("排查稳定性问题，不要重复读取 sample.txt", [], false, true, script).requests.length, 6);
+});
+test("分页长任务、结果变化、按要求重复和主动换方法都能继续", () => {
+  for (const [prompt, steps] of [
+    [task, Array(105).fill("@line")],
+    [task, Array(12).fill("@changing")],
+    ["读取 sample.txt 8 次并核对代号", Array(8).fill("@read")],
+    [task, [...Array(5).fill("@read"), "@other"]],
+  ] as const) {
+    const result = run(prompt, [], false, true, [...steps, "代号为 419。"]);
+    assert.equal(result.requests.length, steps.length + 1);
+    assert.equal(result.records[0].final, "answer");
+    assert.equal(result.records[0].pause, undefined);
+  }
+});
 test("要求完整读取时不能把一行样本当作读完，允许明确的抽样", () => {
   const result = run("完整读取文件 sample.txt，汇总所有行。", [], false, true,
     ["@line", "汇总完毕。", "@read", "共 111 行。"], "text");

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { Work, workInstructions, testFailureText, localReference } from "./work.ts";
+import { ToolLoop } from "./tool-loop.ts";
 import { registerBrowser } from "./browser.ts";
 import { registerReprobe } from "./reprobe-tool.ts";
 import { registerPatch } from "./patch.ts";
@@ -55,6 +56,7 @@ type Turn = {
   messages: number;
   toolCount: number;
   work?: Work;
+  loop?: ToolLoop;
   deferTool?: string;
   greeting?: boolean;
   phase: string;
@@ -234,7 +236,10 @@ export default async function init(pi: ExtensionAPI) {
     const evaluation = pi.getFlag("ud-eval");
     if (!evaluation && event.prompt !== reviewNote) {
       run.greeting = !event.images?.length && greetingOnly(event.prompt);
-      if (!run.greeting) run.work = new Work(event.prompt, ctx.cwd);
+      if (!run.greeting) {
+        run.work = new Work(event.prompt, ctx.cwd);
+        run.loop = new ToolLoop(event.prompt);
+      }
     }
     if (!evaluation) {
       const tools = run.work && !run.toolsDisabled ? event.systemPromptOptions.selectedTools : [];
@@ -321,11 +326,7 @@ export default async function init(pi: ExtensionAPI) {
       // Keep the last successful result when the model starts imitating
       // identical calls. No sampling, monitoring or requested repetitions.
       let repeatSuccess = "";
-      if (
-        !/重复(?:执行|运行|测试|读取)|反复(?:执行|运行|测试|读取)|连(?:续)?跑|多次(?:执行|运行|读取)|(?:运行|执行|测试|读取)[^。；\n]{0,90}[\d一二三四五六七八九十]+\s*次|监控|轮询|压测|稳定性|flaky|\brepeat\b/iu.test(
-          run?.question ?? "",
-        )
-      ) {
+      if (!run.loop?.requestedRepeat) {
         let lastKey = "",
           count = 0;
         for (let i = messages.length - 1; i > 0; i -= 2) {
@@ -484,8 +485,12 @@ export default async function init(pi: ExtensionAPI) {
             : "相同调用已重复失败，保留最后一份报错。停止原样重试。先检查参数和实际存在的文件，再选择本轮允许的不同步骤。工具限制必须遵守，不能绕过。确实没有可行路径时说明具体阻塞。",
         });
     }
+    if (run.loop?.hint) messages.push({
+      role: "custom", customType: "ud-loop", display: false, timestamp: Date.now(), content: run.loop.hint,
+    });
     const cleaned =
       messages.length === event.messages.length &&
+      !run.loop?.hint &&
       !work.repeatedTest &&
       !run?.deferTool &&
       work.ineffectiveEdits < 3
@@ -637,8 +642,16 @@ export default async function init(pi: ExtensionAPI) {
     )
       run.work.paths.set(toolCallId, args.path);
   });
-  pi.on("message_end", ({ message }) => {
+  pi.on("turn_end", ({ message, toolResults }) => {
+    if (!run?.loop || message.role !== "assistant" || !toolResults.length) return;
+    run.loop.record(message.content.filter(b => b.type === "toolCall"), toolResults);
+  });
+  pi.on("message_end", ({ message }, ctx) => {
     if (!run) return;
+    // Steering messages can start a new objective inside a running agent.
+    if (run.loop && message.role === "user" && run.calls)
+      run.loop = new ToolLoop(typeof message.content === "string" ? message.content :
+        message.content.map(p => p.type === "text" ? p.text : "").join("\n"));
     if (message.role === "toolResult") {
       run.phase = message.isError ? "工具报错，等待下一步" : "工具已返回，等待下一步";
       run.work?.result(
@@ -662,8 +675,22 @@ export default async function init(pi: ExtensionAPI) {
       run.phase = run.last.reason;
       return;
     }
-    if (message.content.some((b) => b.type === "toolCall") || message.stopReason === "toolUse") {
+    const calls = message.content.filter(b => b.type === "toolCall");
+    if (calls.length || message.stopReason === "toolUse") {
       run.tool = true;
+      const reason = run.loop?.pauseBefore(calls, id => {
+        const entry = ctx.sessionManager.getLeafEntry();
+        if (entry?.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolCallId !== id)
+          return "";
+        return entry.message.content.map(p => p.type === "text" ? p.text : "").join("\n");
+      });
+      if (reason && run.work) {
+        // Pi finalizes message_end before scheduling the batch. A local,
+        // non-retryable error clears pending TUI tools and makes -p exit 1.
+        run.work.reason = reason;
+        run.last = { label: "unfinished", reason };
+        return { message: { ...message, content: [], stopReason: "error" as const, errorMessage: "UD 已暂停。" + reason + "。" } };
+      }
       run.last = undefined;
       return;
     }

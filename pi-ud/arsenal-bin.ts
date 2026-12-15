@@ -437,7 +437,7 @@ function segFlags(f: number): string {
 }
 
 /** ELF 动态段：DT_NEEDED 与 BIND_NOW 等，按 entsize 遍历到 DT_NULL。 */
-function dynamic(buf: Buffer, off: number, len: number, le: boolean, w: number, bits: number) {
+function dynamic(buf: Buffer, off: number, len: number, le: boolean, w: 4 | 8, bits: number) {
   const libs: string[] = [];
   if (!Number.isFinite(off) || off <= 0 || off >= buf.length) return { libs };
   const esz = w === 8 ? 16 : 8;

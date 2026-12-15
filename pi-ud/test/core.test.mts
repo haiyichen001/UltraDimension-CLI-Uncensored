@@ -20,8 +20,33 @@ import {
 } from "../core.ts";
 import { exact, triage } from "../score.ts";
 import { Work, localWork, maxContinuations, testFailureText } from "../work.ts";
+import { ToolLoop } from "../tool-loop.ts";
 import { directConfig, directFetch, sshFailure } from "../direct.ts";
 import { checkEndpoint } from "../endpoint.ts";
+
+test("按整批结果识别一到五步循环，忽略参数键顺序和流水号，不截断并行或等待", () => {
+  for (let width = 1; width <= 5; width++) {
+    const loop = new ToolLoop("核对分组");
+    for (let i = 0; i < 5 * width; i++) {
+      const offset = 1 + i % width;
+      const call = { type: "toolCall" as const, id: String(i), name: "read",
+        arguments: i % 2 ? { path: "table.txt", offset } : { offset, path: "table.txt" } };
+      assert.equal(loop.pauseBefore([call], () => ""), undefined);
+      loop.record([call], [{ role: "toolResult", toolCallId: call.id, toolName: call.name, isError: false,
+        content: [{ type: "text", text: "row " + offset }], timestamp: i }]);
+    }
+    const next = { type: "toolCall" as const, id: "next", name: "read", arguments: { path: "table.txt", offset: 1 } };
+    assert.match(loop.pauseBefore([next], () => "") ?? "", /重复/);
+    assert.equal(loop.pauseBefore([next, { ...next, id: "new", arguments: { path: "other.txt" } }], () => ""), undefined);
+  }
+  const wait = new ToolLoop("等待后台任务");
+  const call = { type: "toolCall" as const, id: "wait", name: "bg_wait", arguments: {} };
+  for (let i = 0; i < 30; i++) {
+    assert.equal(wait.pauseBefore([call], () => ""), undefined);
+    wait.record([call], [{ role: "toolResult", toolCallId: call.id, toolName: call.name, isError: false,
+      content: [{ type: "text", text: "running" }], timestamp: i }]);
+  }
+});
 
 test("提问能力不要求执行，附带本地任务时仍要验收", () => {
   const question = "你是谁，你到底能做什么？现在能帮我改代码和跑测试吗？";
@@ -109,6 +134,8 @@ test("单独问候与包含任务的输入分开处理", () => {
 
 test("诊断只保留固定分类，不写入完整错误或请求数据", () => {
   assert.equal(failureKind("read ECONNRESET private-text"), "连接错误 ECONNRESET");
+  assert.equal(failureKind("Connect Timeout Error private-text (UND_ERR_CONNECT_TIMEOUT)"), "连接超时 UND_ERR_CONNECT_TIMEOUT");
+  assert.equal(failureKind("Request timed out. private-text"), "模型请求超时");
   assert.equal(failureKind("Connection error. certificate has expired (CERT_HAS_EXPIRED)"), "服务证书已过期，请联系服务商更新证书");
   assert.equal(failureKind("connect ECONNREFUSED hidden-host"), "连接错误 ECONNREFUSED");
   assert.equal(failureKind("context_length_exceeded secret"), "上下文超限");
@@ -761,7 +788,8 @@ test("指定文件编辑未匹配时其他写入和全测成功不能替代，�
     w.paths.set("a", "docs/report.md");
     w.result(
       "edit",
-      "Could not find the exact text in docs/report.md. The old text must match exactly.",
+      fixed ? "Could not find the exact text in docs/report.md. The old text must match exactly."
+        : "Could not find edits[2] in docs/report.md. The oldText must match exactly including all whitespace and newlines.",
       true,
       "a",
     );
