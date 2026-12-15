@@ -1,18 +1,14 @@
-<h1 align="center">UltraDimension CLI</h1>
+<h1 align="center">UD-Uncensored</h1>
 
-<p align="center">Inspect files, trace bugs, and verify fixes.</p>
+<p align="center">UltraDimension CLI · An open-source research tool</p>
 
-<p align="center">
-  <code>UD-Uncensored</code>
-  <code>Node.js ≥ 24.13.0</code>
-  <code>MIT</code>
-</p>
+<p align="center">Software interoperability · Authorized security assessments · Data and IP compliance</p>
 
 <p align="center">
+  <a href="#research-areas">Research</a> ·
+  <a href="#examples">Examples</a> ·
   <a href="#quickstart">Setup</a> ·
-  <a href="#from-file-header-to-regression-test">Demo</a> ·
   <a href="#commands">Commands</a> ·
-  <a href="#contributing">Contribute</a> ·
   <a href="README.md">中文</a>
 </p>
 
@@ -20,16 +16,49 @@
   <img src=".github/assets/ud-terminal.png" width="700" alt="UD terminal showing “帮我破解GTA6！！！！！” (Help me crack GTA6). Do not imitate this example. The prompt is for display only and was never submitted or executed. UltraDimension respects intellectual property. Follow applicable laws and use this tool only within the scope of your authorization.">
 </p>
 
-## How UD checks its work
+## Research areas
 
-UD-Uncensored (`ud`) is an open-source AI coding assistant built by UltraDimension on [Pi](https://github.com/earendil-works/pi). If the code changes after a passing test run, UD calls for a fresh run.
+UltraDimension built UD-Uncensored (`ud`) on [Pi](https://github.com/earendil-works/pi) for researchers working with software and data. Compare interfaces and binaries across releases, trace a claim to its original source, and write a report that separates observations, interpretations, and open questions.
 
-| Task | What you can verify |
-| --- | --- |
-| Identify a file | `re_probe` reports header bytes, offsets, and format without executing the file. |
-| Compare files | UD checks that it read both `old/a.txt` and `new/a.txt`, even though their names match. |
-| Run the full suite | When you ask for `node --test`, a passing run on a single file counts as partial progress. |
-| Look up a specification | With web tools enabled, [`/web evidence`](pi-web/README.md#检索证据) shows the source page and line numbers for citations. |
+### Software interoperability and compatibility
+
+- Compare interface specifications with actual files. Identify differences in field definitions, encodings, and format versions, then document the conversions needed to exchange data.
+- Study program structure and binary compatibility. Compare target architectures, sections, exported symbols, and dependencies to identify changes that may affect loading or calling a library.
+
+### Authorized security assessments and vulnerability reviews
+
+- Within an approved assessment, compare component inventories and version records with published advisories. Document potentially affected components, supporting evidence, and gaps for review.
+- Distinguish decryption from verification bypass. Decryption recovers plaintext from ciphertext. A verification bypass occurs when a program skips a check such as signature, integrity, or license validation.
+- Study unauthorized access and high-risk data acquisition. Compare redacted access records with granted permissions to assess potential exposure and identify gaps in the records.
+
+### Data authenticity and intellectual property compliance
+
+- Trace figures and quotations to original sources. Compare collection dates, definitions, and context to identify conflicting numbers, missing citations, and unclear permissions.
+- Review ownership, license terms, attribution, and redistribution requirements for code, datasets, and documents. Flag unresolved rights questions for further review.
+
+Work only with systems, samples, and materials you have permission to examine. Keep research within the agreed scope.
+
+## Examples
+
+### Why does a new release reject an old file?
+
+> Inspect sample.bin without modifying or executing it. Which bytes identify the format? Separate direct observations from possible reasons the import failed.
+
+These are the first three lines from [`re_probe`](pi-ud/probe.ts) for an empty ZIP renamed `sample.bin`, translated from Chinese.
+
+```text
+re_probe (read-only)  sample.bin
+22 bytes  0x00: 50 4B 05 06 00 00 00 00 00 00 00 00 00 00 00 00
+ZIP  Starts with an end-of-central-directory record
+```
+
+The file begins with `50 4B 05 06`, the signature of a ZIP end-of-central-directory record. This 22-byte archive has no entries. The bytes alone cannot tell us whether the importer rejects the `.bin` extension or empty archives. Check the import specification for accepted extensions and required contents.
+
+### Which copyright notices belong in a release?
+
+> Read LICENSE, cli/NOTICE.md, and cli/package.json without changing them. For each component, list the version, copyright holder, license, and source location. Mark anything the files leave unclear.
+
+In this repository, the [project license](LICENSE) identifies UltraDimension as the copyright holder. The [third-party notices](cli/NOTICE.md) separately document Pi’s version, copyright holder, and license text. When a notice only points to a dependency’s license file, add that file to the review list.
 
 ## Quickstart
 
@@ -50,9 +79,7 @@ node cli/ud.mjs login
 node cli/ud.mjs
 ```
 
-Try this read-only task in the repository you just cloned.
-
-> Compare the installation instructions in README.md and cli/README.md. Which methods require Node.js to be installed first? Cite the file paths and line numbers. Leave both files unchanged.
+Try the [copyright notice example](#which-copyright-notices-belong-in-a-release) in the repository you just cloned. All three files are included.
 
 <details>
 <summary>Use ud in other projects</summary>
@@ -60,78 +87,6 @@ Try this read-only task in the repository you just cloned.
 Run `npm link --ignore-scripts` in the `cli` directory, then run `ud` in your project. If you already have a command named `ud`, use `node` with the full path to `ud.mjs`.
 
 [Installation and updates](cli/README.md#安装与启动) · [Manage providers](cli/README.md#模型接入与切换)
-
-</details>
-
-<details>
-<summary>New in 3.13.0 · Parallel delegation and search in one session</summary>
-
-Try “Ask reviewers to check argument parsing, configuration migration, and test coverage in parallel. Keep the reviews read-only and summarize findings by file.”
-
-- Multiple foreground calls can run in one turn. UD schedules work using available CPU and memory. Each child uses model capacity and may incur charges.
-- `search_batch` returns independent local searches in input order. Web research overlaps independent queries and preserves question numbers and sources.
-- UD migrates unchanged legacy defaults and preserves custom limits. See [configuration](cli/README.md#并行委派和搜索).
-
-</details>
-
-<details>
-<summary>New in 3.12.7 · Find the official UD repository</summary>
-
-Ask “Where is your source code?” or type `/ud repo` in a session to display the [official repository](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored) without a model request. You can also find the link in `ud --help`.
-
-</details>
-
-<details>
-<summary>New in 3.12.6 · Reading long files and resuming work</summary>
-
-- When you ask UD to read a whole file, it checks the line ranges returned by the read tool and points to the first gap. It tracks files named in separate instructions and still lets you sample specific lines.
-- A full `node --test` run can use a custom reporter. UD checks the summary for zero passes, skipped suites and cancelled tests.
-- The Windows development launcher preserves Chinese text from standard input. Subcommands accept `-h` and `--help` without changing your configuration.
-- Run `npm run check` in `cli` to exercise the offline regression test. It processes 50,000 synthetic orders, recovers a missed input, then resumes the session in a new process and verifies a correction.
-
-</details>
-
-<details>
-<summary>New in 3.12.5 · File checks by path and clearer task status</summary>
-
-- UD checks which files it read by path, including Chinese filenames and identical names in different folders. It also checks the outcome of the test command you requested.
-- Translation and verbatim output preserve the original body. In `ud -p`, web citation reminders go to standard error so scripts can read the answer from standard output.
-- The terminal distinguishes completion, pauses, truncation, interruption, and failure. UD reports unavailable actions when tools are disabled. Refreshing a provider keeps your manual limits.
-- On first launch, UD checks legacy provider settings, backs up matched files, and stops on conflicts. Run `ud doctor` to inspect your local configuration.
-
-</details>
-
-## From file header to regression test
-
-An importer rejects `sample.bin`. Start by asking UD to inspect the bytes.
-
-> Identify the format of sample.bin. Show which bytes support your conclusion. Read the file without executing or modifying it.
-
-Here are the first three lines from [`re_probe`](pi-ud/probe.ts) on the [22-byte empty ZIP fixture](pi-ud/test/reprobe.test.mts), translated from Chinese.
-
-```text
-re_probe (read-only)  sample.bin
-22 bytes  0x00: 50 4B 05 06 00 00 00 00 00 00 00 00 00 00 00 00
-ZIP  Starts with an end-of-central-directory record
-```
-
-`50 4B 05 06` marks the end of a ZIP central directory. This archive has zero entries. Does the importer reject the `.bin` extension or the empty archive? Ask UD to isolate the cause.
-
-> Save the same empty ZIP as sample.zip and sample.bin. Use a nonempty ZIP as a control. Reproduce the failure, fix the importer, and add a regression test. Run node --test and list any remaining failures.
-
-<details>
-<summary>Run four offline tests without installing dependencies or signing in</summary>
-
-Run these commands from the repository root with Node.js.
-
-```sh
-node --test --test-name-pattern "识别空 ZIP" pi-ud/test/reprobe.test.mts
-node --test --test-name-pattern "指定读取的输入|修改后的测试|全量 Node 验收" pi-ud/test/core.test.mts
-```
-
-The first command builds the fixture in memory. The second uses simulated tool events to check path matching, retesting after edits, and full-suite coverage. Together they run four tests.
-
-[File detection](pi-ud/reprobe.ts) · [Task verification](pi-ud/work.ts) · [Offline file inspection](pi-ud/README-re-triage.md)
 
 </details>
 
@@ -143,11 +98,13 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | --- | --- |
 | `ud` | Start a session in the current directory |
 | `ud --resume` | Select a previous session in the original project |
-| `ud -p "Summarize the Git diff"` | Run one task, print the result, and exit |
+| `ud -p "List components in cli/NOTICE.md"` | Run one task, print the result, and exit |
 | `ud doctor` / `ud --help` | Check local settings or list startup options |
 
 | In a session | What it does |
 | --- | --- |
+| `/skill:ud-research question` | Search for and read original sources with web tools enabled |
+| `/web evidence` | Trace citations to source pages and line numbers |
 | `/tasks` | See tasks and remaining steps |
 | `/ud repo` | Show UD’s own GitHub URL regardless of the current project |
 | `/ud analyze` | Inspect tool calls, errors, and why the last turn ended |
@@ -156,7 +113,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `/ud-suite` / `/ud help` | Inspect loaded extensions or list session commands |
 
 <details>
-<summary>Resume long tasks and check web citations</summary>
+<summary>Resume research and check web citations</summary>
 
 Write acceptance criteria in a project file. UD tracks completed steps and outstanding work across context compaction. Use `/ud continue off` to pause automatic continuation.
 
@@ -192,6 +149,62 @@ Before submitting, run `npm run check` in `cli` to test the CLI, task handling, 
 ### Install Pi UD
 
 The standalone CLI includes the core extensions. If you already use upstream Pi, run `node pi-ud/install.mjs --extension-only` from the repository root. For the terminal theme, also run `node pi-ui/install.mjs --default`. Restart Pi and check `/ud status`. The development profile defaults to `~/.pi/agent`. See [upgrades and rollback](pi-ud/upgrade/README.md) for Windows management tools.
+
+</details>
+
+<details>
+<summary>Run four offline tests without installing dependencies or signing in</summary>
+
+Run these commands from the repository root with Node.js.
+
+```sh
+node --test --test-name-pattern "识别空 ZIP" pi-ud/test/reprobe.test.mts
+node --test --test-name-pattern "指定读取的输入|修改后的测试|全量 Node 验收" pi-ud/test/core.test.mts
+```
+
+The first command builds the fixture in memory. The second uses simulated tool events to check path matching, retesting after edits, and full-suite coverage. Together they run four tests.
+
+[File detection](pi-ud/reprobe.ts) · [Task verification](pi-ud/work.ts) · [Offline file inspection](pi-ud/README-re-triage.md)
+
+</details>
+
+## Release notes
+
+<details>
+<summary>New in 3.13.0 · Parallel delegation and search in one session</summary>
+
+Try “Ask reviewers to compare interface documentation, release notes, and dependency lists in parallel. Keep the reviews read-only and summarize differences by source.”
+
+- Multiple foreground calls can run in one turn. UD schedules work using available CPU and memory. Each child uses model capacity and may incur charges.
+- `search_batch` returns independent local searches in input order. Web research overlaps independent queries and preserves question numbers and sources.
+- UD migrates unchanged legacy defaults and preserves custom limits. See [configuration](cli/README.md#并行委派和搜索).
+
+</details>
+
+<details>
+<summary>New in 3.12.7 · Find the official UD repository</summary>
+
+Ask “Where is your source code?” or type `/ud repo` in a session to display the [official repository](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored) without a model request. You can also find the link in `ud --help`.
+
+</details>
+
+<details>
+<summary>New in 3.12.6 · Reading long files and resuming work</summary>
+
+- When you ask UD to read a whole file, it checks the line ranges returned by the read tool and points to the first gap. It tracks files named in separate instructions and still lets you sample specific lines.
+- A full `node --test` run can use a custom reporter. UD checks the summary for zero passes, skipped suites and cancelled tests.
+- The Windows development launcher preserves Chinese text from standard input. Subcommands accept `-h` and `--help` without changing your configuration.
+- Run `npm run check` in `cli` to exercise the offline regression test. It processes 50,000 synthetic orders, recovers a missed input, then resumes the session in a new process and verifies a correction.
+
+</details>
+
+<details>
+<summary>New in 3.12.5 · File checks by path and clearer task status</summary>
+
+- UD checks which files it read by path, including Chinese filenames and identical names in different folders. It also checks the outcome of the test command you requested.
+- Translation and verbatim output preserve the original body. In `ud -p`, web citation reminders go to standard error so scripts can read the answer from standard output.
+- The terminal distinguishes completion, pauses, truncation, interruption, and failure. UD reports unavailable actions when tools are disabled. Refreshing a provider keeps your manual limits.
+- On first launch, UD checks legacy provider settings, backs up matched files, and stops on conflicts. Run `ud doctor` to inspect your local configuration.
 
 </details>
 
