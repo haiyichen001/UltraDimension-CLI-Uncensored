@@ -4,6 +4,9 @@ The MIT notices for pi-hermes-memory, pi-subagents, pi-tasks, pi-autoresearch,
 pi-braid and pi-deep-research are included in assets/ud/licenses.
 UD uses selected memory, verification and checkpoint modules, adapts
 experiment scripts for Git Bash and provides its own Pi Web research skill.
+The bundled pi-subagents runtime uses UD's resource-aware session queue
+for foreground calls and workflow children. Its MIT license is included
+in assets/ud/licenses/pi-subagents.txt.
 The capacity and compaction calculations in lib/context.mjs adapt
 pi-custom-provider-model 0.1.3 and pi-adaptive-compaction 0.1.1.
 Both MIT notices are reproduced in lib/context-licenses.txt.

@@ -1,5 +1,6 @@
 // Local, network-free OpenAI transport. Pi and every extension run normally.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 const actions=JSON.parse(process.env.UD_TEST_ACTIONS);
 let step=0, serial=0;
 const transport=async (input,init)=>{
@@ -10,7 +11,7 @@ const transport=async (input,init)=>{
   const body=JSON.parse(init?.body ?? await input.text());
   const names=(body.tools||[]).map(t=>t.function.name);
   const last=JSON.stringify(body.messages.at(-1));
-  const child=last.match(/RETURN_(RED|BLUE)/);
+  const child=last.match(/RETURN_(RED|BLUE|ITEM\d+)/);
   let action;
   if(last.includes("meticulous verification reviewer")) {
     action=JSON.stringify({issues:["fixture-defect"],suggestions:["fix fixture"],confidence:0.1});
@@ -26,9 +27,17 @@ const transport=async (input,init)=>{
   const tool=Array.isArray(action);
   const recalled=body.messages.some(m=>m.role==="system" && JSON.stringify(m.content).includes("蓝鲸版本七"));
   const resumed=body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("BATCH_ONE_DONE"));
-  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,reply:tool?action[0]:action})+"\n");
-  const delta=tool ? {role:"assistant",tool_calls:[{index:0,id:"call_"+(++serial),type:"function",
-    function:{name:action[0],arguments:JSON.stringify(action[1])}}]} : {role:"assistant",content:action};
+  const calls=tool && Array.isArray(action[0]) ? action : [action];
+  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,reply:tool?calls[0][0]:action})+"\n");
+  if (child && typeof action==="string" && action.startsWith("CHILD_") && process.env.UD_TEST_BARRIER) {
+    // Release the first reply only after its siblings have actually requested a model.
+    const deadline=Date.now()+10000;
+    while (Date.now()<deadline && (readFileSync(process.env.UD_TEST_TRACE,"utf8").match(/"reply":"CHILD_/g)||[]).length<Number(process.env.UD_TEST_BARRIER))
+      await delay(20);
+    appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({reply:"DONE_"+child[1]})+"\n");
+  }
+  const delta=tool ? {role:"assistant",tool_calls:calls.map(([name,args],index)=>({index,id:"call_"+(++serial),type:"function",
+    function:{name,arguments:JSON.stringify(args)}}))} : {role:"assistant",content:action};
   const chunk=(delta,reason)=>"data: "+JSON.stringify({id:"chatcmpl-ud-"+serial,object:"chat.completion.chunk",
     model:body.model,created:1,choices:[{index:0,delta,finish_reason:reason}]})+"\n\n";
   return new Response(chunk(delta,null)+chunk({},tool?"tool_calls":"stop")+"data: [DONE]\n\n",

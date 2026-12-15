@@ -12,7 +12,9 @@ const assets = join(root,"assets");
 const backups = join(root,"../benchmarks/local/backups","suite-"+randomUUID());
 const updates = new Map();
 const queue = (name,data)=>updates.set(name,Buffer.from(data));
-team(root,agent,queue);
+const prior = join(agent,"extensions/ultradimension/core.ts");
+const version = existsSync(prior) && readFileSync(prior,"utf8").match(/export const revision = "([^"]+)"/)?.[1];
+team(root,agent,queue,version);
 for (const folder of ["ud","extensions/ud-suite"]) {
   const source = join(assets,folder);
   for (const item of readdirSync(source,{recursive:true,withFileTypes:true})) {

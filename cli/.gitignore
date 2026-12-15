@@ -1,5 +1,6 @@
 /node_modules/
 /assets/
+/team-runtime.mjs
 /out/
 /build/
 *.tgz

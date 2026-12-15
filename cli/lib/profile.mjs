@@ -47,7 +47,7 @@ export function prepare() {
       throw Error("检测到已有同名文件，请选择独立的 UD_HOME 目录。");
     write(name, data);
   }
-  team(app,agent,write);
+  team(app,agent,write,previous.version);
   save("settings.json", { theme: "ultradimension", quietStartup: true, defaultThinkingLevel: "xhigh", ...settings });
   save(stamp, { version: pkg.version });
 }

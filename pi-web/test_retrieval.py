@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
 import extract
@@ -21,6 +22,42 @@ def lead(i=0):
 
 
 class Retrieval(unittest.TestCase):
+    def test_deep_engines_overlap_but_report_in_priority_order(self):
+        ready = Barrier(2, timeout=3)
+
+        def provider(i):
+            ready.wait()
+            return [lead(i)]
+
+        trace = []
+        with patch.object(research, "exa", side_effect=lambda *_: provider(1)), \
+                patch.object(research, "so", side_effect=lambda *_: provider(2)), \
+                patch.object(research, "bing") as fallback:
+            hits, errors = research.search("蓝鲸", deep=True, trace=trace)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(hits), 2)
+        self.assertEqual([item["engine"] for item in trace], ["exa", "so"])
+        fallback.assert_not_called()
+
+    def test_next_query_starts_while_first_is_pending_and_keeps_its_index(self):
+        last = Event()
+        overlap = []
+
+        def provider(q, count):
+            if q == "first":
+                overlap.append(last.wait(3))
+            if q == "last":
+                last.set()
+            return [lead(q)]
+
+        queries = ["first", "two", "three", "four", "last"]
+        cached = [lead(q)["url"] for q in queries]
+        with patch.object(research, "exa", side_effect=provider), patch.object(research, "report"):
+            result = research.research(queries, len(queries), engine="exa", skip=cached)
+        self.assertEqual(overlap, [True])
+        self.assertEqual([hit["url"] for hit in result["results"]], cached)
+        self.assertEqual(result["queryMatches"], {lead(q)["url"]: [i] for i, q in enumerate(queries)})
+
     def test_official_catalogue_precedes_blogs_but_is_not_evidence(self):
         url = "https://docs.python.org/3/library/asyncio-task.html"
         query = "Python asyncio TaskGroup 官方文档"

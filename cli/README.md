@@ -14,7 +14,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.12.6.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.12.6.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.13.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.13.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -58,7 +58,7 @@ ud logout --provider lab
 
 用 `ud models -h`、`ud web install --help` 等命令查看用法时，UD 不会登录、迁移配置或启动安装。要求完整读取长文件时，UD 会核对读取工具返回的行段，提示从漏读位置继续。只需抽查时，可以直接指定行号或范围。
 
-底栏首行显示所选模型的完整名称，第二行用统一的蓝灰色显示 `UD v3.12.6 Uncensored`。切换到不带该后缀的模型时，标记随之隐藏。五格动画旁每秒更新本次任务用时。结束时显示总用时，并区分完成、暂停、截断、中断和失败。
+底栏首行显示所选模型的完整名称，第二行用统一的蓝灰色显示 `UD v3.13.0 Uncensored`。切换到不带该后缀的模型时，标记随之隐藏。五格动画旁每秒更新本次任务用时。结束时显示总用时，并区分完成、暂停、截断、中断和失败。
 
 自动标题概括动作和对象，例如 `修复会话恢复`，整条最多 10 个字符，英文、数字和空格也计入。发出提问后先在本机提取目标，任务运行时即可更新标题，成功后保存到会话。恢复旧会话时，如果标题缺失或曾被截断，UD 会从最近的有效提问重新提取预览。用 `/name 自定义标题` 手动命名后，自动命名不会覆盖它。
 
@@ -75,13 +75,21 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 | 模块 | 用法和范围 |
 | --- | --- |
 | pi-hermes-memory | 让 UD 记住、查询、更正或忘记本目录的约定。记忆以明文保存到配置目录下的 `ud/memory`，后续会话会把本目录的部分记忆发给模型。勿保存密钥。`ud_history` 仅返回匹配的会话位置。`--no-session` 不加载或写入记忆。 |
-| pi-subagents | 要求 UD 并行委派 `reviewer` 做只读审查，或用 `/subagents` 查看角色。新配置默认前台执行，并发上限 3，每次运行最多派出 6 个子任务。子会话会消耗模型用量。 |
+| pi-subagents | 要求 UD 并行委派 `reviewer` 做只读审查，或用 `/subagents` 查看角色。新配置默认前台执行，子会话会消耗模型用量。 |
 | pi-tasks | 用 `/tasks` 检查任务。可要求 UD 拆步骤、记录实测证据、核对验收条件，再完成任务。计划和通过的证据需要模型作语义检查。 |
 | pi-braid | 用 `verify` 复核代码、计划和结论，并检查长文本的重复和偏题。quick 做规则检查，standard 按需请求模型，deep 尝试模型复核。`/ud-suite` 提示重复消息和压缩建议，上下文压缩仍由 Pi 负责。 |
 | pi-deep-research | 配置联网后使用 `/skill:ud-research 研究问题`。由 Pi Web 阅读原文，`research_checkpoint` 按轮次、来源和矛盾提示是否补查。统计依赖调用方提供的数据，不能证明结论属实。 |
 | pi-autoresearch | 在独立、干净且有初始提交的 Git 仓库启动 `ud --ud-lab`，再输入 `/autoresearch 目标`。先设定轮数上限。会运行脚本并自动提交或回退代码，记录在 `.auto/log.jsonl`。用 `/autoresearch pause` 暂停，`/autoresearch off` 关闭。Windows 需要 Git for Windows。仅用终端面板，关闭网页导出。 |
 
-保留已有的 `extensions/subagent/config.json` 设置。组件版本和许可见 `assets/ud/components.json` 和 `assets/ud/licenses/`。
+### 并行委派和搜索
+
+可以说「让 reviewer 并行检查启动、配置、搜索三条路径，按问题列出证据」。同一轮可发起多个前台 `subagent` 调用，也可通过 `tasks` 一次提交独立工作。批量结果按输入顺序汇总，依赖前一步的工作用 `chain`。避免同时修改同一个文件。
+
+前台单任务与工作流子任务共享会话队列。任务入队或结束时，UD 根据可用处理器数量和可用内存估算并发数。默认没有固定的子代理数量配额。资源不足时等待空位，取消后跳过还没启动的任务。服务商限流、上下文窗口和上游单次结构化输入的 16 KiB 大小限制仍有效。
+
+升级时只有 UD 3.12 原样生成的 `extensions/subagent/config.json` 会自动移除旧的 3 路并发和 6 次派发限制。手动修改的文件保持原样。要启用动态调度，可删除自行设置的 `globalConcurrencyLimit` 和 `maxSubagentSpawnsPerRun` 字段。显式配置的会话预算和环境变量仍然生效。组件版本和许可见 `assets/ud/components.json` 和 `assets/ud/licenses/`。
+
+本地可要求「同时查找配置入口、调用点和相关测试」。`search_batch` 接受多条 `grep`、`find`、`ls` 查询，重复项只执行一次，失败项单独标注。离线搜索内容和文件名分别需要可用的 `rg` 和 `fd`。联网多问题搜索见 [Pi Web](../pi-web/README.md#核对多条线索)。
 
 ## 许可证
 

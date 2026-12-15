@@ -1,6 +1,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildSuite } from "./suite.mjs";
+import { buildTeam } from "./team.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const assets = join(root, "assets");
@@ -25,5 +26,6 @@ const { pkg } = await import("../lib/profile.mjs");
 if (!core.includes('export const revision = "' + pkg.version + '"'))
   throw Error("UD metadata drift: revision");
 await buildSuite(root, tmp);
+await buildTeam(root);
 rmSync(assets, { recursive: true, force: true });
 renameSync(tmp, assets);

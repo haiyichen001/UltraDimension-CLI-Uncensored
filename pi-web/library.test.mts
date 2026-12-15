@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, readdirSync, unlinkSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { Library, worker } from "./library.ts";
 import { References, topicURL, officialGuide } from "./reference.ts";
 
@@ -198,7 +199,7 @@ test("抓取报告保留失败和来源，多页导出防公式", async () => {
     errors: [{ url: url + "/3", error: "403" }],
   }));
   assert.match(await lib.run({ action: "crawl", url }), /未读 .*403/);
-  const dir = mkdtempSync(join(import.meta.dirname, "..", "benchmarks", "local", "test-web-"));
+  const dir = mkdtempSync(join(tmpdir(), "test-web-"));
   const path = lib.save(dir).split("\n").at(-1)!;
   try {
     const records = readFileSync(join(path, "records.tsv"), "utf8");
@@ -277,6 +278,34 @@ test("同一网页并发读取只发一个请求", async () => {
   ]);
   assert.equal(calls, 1);
   assert.match(values[1], /匹配 1 行/);
+});
+test("同批相同搜索只取一次并共用来源编号，刷新、参数和取消范围独立", async () => {
+  let calls = 0;
+  const lib = new Library(async () => {
+    calls++;
+    return { results: [hit], pages: [page] };
+  });
+  const signal = new AbortController().signal;
+  const args = {action:"search", query:"node streams"};
+  const [first, second] = await Promise.all([
+    lib.run(args, signal), lib.run({...args, query:" node   streams "}, signal),
+  ]);
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  assert.match(first, /\[W1\]/);
+  assert.doesNotMatch(lib.sources(), /W2/);
+  lib.beginTurn();
+  await Promise.all([lib.run(args, signal), lib.run({...args, count:2}, signal),
+    lib.run({...args,refresh:true}, signal), lib.run(args, new AbortController().signal)]);
+  assert.equal(calls, 5);
+  const fail = new Library(async () => {
+    if (++calls === 6) throw Error("test failure");
+    return { results: [hit] };
+  });
+  const pair = await Promise.allSettled([fail.run(args), fail.run(args)]);
+  assert.ok(pair.every(r => r.status === "rejected"));
+  assert.match(await fail.run(args), /W1/);
+  assert.equal(calls, 7);
 });
 test("同轮多批检索不截断或消耗累计额度，每批单独去重", async () => {
   const counts: number[] = [];

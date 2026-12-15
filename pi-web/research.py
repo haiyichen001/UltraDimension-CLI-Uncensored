@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from hashlib import sha256
 import re
 import sys
@@ -36,7 +36,9 @@ from retrieval import (
     Throttled,
 )
 
-LOCKS = {name: Lock() for name in ("exa", "so", "bing", "ddg", "wiki", "crossref", "github", "hn")}
+# Keep pressure on any individual provider low. Waiting queries recheck its
+# cooldown after acquiring a permit, including one set by an earlier request.
+PROVIDER_SLOTS = {name: BoundedSemaphore(2) for name in ("exa", "so", "bing", "ddg", "wiki", "crossref", "github", "hn")}
 # Remove the optional search key from the environment inherited by helper processes.
 EXA_KEY = os.environ.pop("PI_WEB_EXA_KEY", "")
 
@@ -158,23 +160,17 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
     }
     if engine not in modes:
         raise WebError("engine 可选 " + "、".join(modes))
-    groups, errors = [], []
-    for name in modes[engine]:
-        if name in tried:
-            continue
+    def lookup(name):
         seen = set()
         provider = providers[name]
         event = dict(engine=name, state="error", requested=False, returned=0, filtered=0)
-        if trace is not None:
-            trace.append(event)
         try:
-            with LOCKS[name]:
+            with PROVIDER_SLOTS[name]:
                 bucket = "exa-auth" if name == "exa" and EXA_KEY else name
                 seconds = ttl(bucket)
                 if seconds:
                     event["state"] = "cooldown"
-                    errors.append(f"{name} 限流暂停，{seconds} 秒后再试")
-                    continue
+                    return event, [], f"{name} 限流暂停，{seconds} 秒后再试"
                 try:
                     event["requested"] = True
                     items = list(provider(query, min(12, max(5, count * (2 if domain else 1)))))
@@ -182,10 +178,7 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
                     pause = delay(e.retry)
                     ttl(bucket, pause)
                     event["state"] = "limited"
-                    errors.append(f"{name} {e}，暂停 {pause} 秒")
-                    if tried:
-                        break
-                    continue
+                    return event, [], f"{name} {e}，暂停 {pause} 秒"
             ranked = []
             for item in items:
                 try:
@@ -209,22 +202,40 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
                 seen.add(url)
             ranked.sort(key=lambda pair: -pair[0])
             event.update(returned=len(ranked), state="ok" if ranked else "empty")
-            if ranked:
-                groups.append([item for score, item in ranked])
-                docs_missing = (
-                    not domain
-                    and re.search(r"官方文档|开发文档|\bdocs?\b|documentation", query, re.I)
-                    and not any(primary_score(query, h) for _, h in ranked)
-                )
-                threshold = {"bing": 0.48, "crossref": 0.55, "so": 0.32}.get(name, 0.22)
-                if (engine == "auto" and ranked[0][0] >= threshold and not docs_missing
-                        and (name not in ("github", "hn") or domain or ranked[0][0] >= 0.55)
-                        and (not deep or len(groups) >= 2)):
-                    break
-            else:
-                errors.append(name + " 无匹配结果")
+            return event, ranked, None if ranked else name + " 无匹配结果"
         except Exception as e:
-            errors.append(name + " " + safe_detail(e))
+            return event, [], name + " " + safe_detail(e)
+
+    def attempts():
+        names = [name for name in modes[engine] if name not in tried]
+        # Only overlap requests the selected mode always needs. Quick searches
+        # and the one-request backup still stop before contacting another source.
+        if not tried and len(names) > 1 and (engine == "both" or (engine == "auto" and deep)):
+            with ThreadPoolExecutor(2) as pool:
+                pair = list(pool.map(lookup, names[:2]))
+            yield from pair
+            names = names[2:]
+        yield from map(lookup, names)
+
+    groups, errors = [], []
+    for event, ranked, error in attempts():
+        name = event["engine"]
+        if trace is not None:
+            trace.append(event)
+        if error:
+            errors.append(error)
+        if ranked:
+            groups.append([item for score, item in ranked])
+            docs_missing = (
+                not domain
+                and re.search(r"官方文档|开发文档|\bdocs?\b|documentation", query, re.I)
+                and not any(primary_score(query, h) for _, h in ranked)
+            )
+            threshold = {"bing": 0.48, "crossref": 0.55, "so": 0.32}.get(name, 0.22)
+            if (engine == "auto" and ranked[0][0] >= threshold and not docs_missing
+                    and (name not in ("github", "hn") or domain or ranked[0][0] >= 0.55)
+                    and (not deep or len(groups) >= 2)):
+                break
         if tried and event["requested"]:
             break
     results = fuse(query, groups) if len(groups) > 1 else interleave(groups)
@@ -269,10 +280,10 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
             return [], [safe_detail(e)]
 
     report(f"检索 {len(queries)} 个问题")
-    batches = []
-    with ThreadPoolExecutor(3) as pool:
-        for offset in range(0, len(queries), 3):
-            batches.extend(pool.map(lookup, queries[offset : offset + 3]))
+    # A free worker takes the next query immediately. map preserves Q numbers
+    # independently of completion order.
+    with ThreadPoolExecutor(4) as pool:
+        batches = list(pool.map(lookup, queries))
     for q, (_, errors) in zip(queries, batches):
         notes.extend(errors)
         if trace is not None:

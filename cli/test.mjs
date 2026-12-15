@@ -48,6 +48,21 @@ test("bootstrap, preservation and offline update checks", () => {
   run(["update",entry,"0".repeat(64)],{},1);
   assert.ok(!existsSync(env.PI_CODING_AGENT_DIR));
 });
+test("only an untouched UD 3.12 team profile migrates to dynamic scheduling", () => {
+  const config="extensions/subagent/config.json";
+  const current=read(config);
+  assert.equal(current.globalConcurrencyLimit,undefined);
+  assert.equal(current.maxSubagentSpawnsPerRun,undefined);
+  const legacy={asyncByDefault:false,globalConcurrencyLimit:3,maxSubagentSpawnsPerRun:6,...current};
+  for (const override of [{globalConcurrencyLimit:1},{maxSubagentSpawnsPerRun:12},{custom:true},{}]) {
+    const original=JSON.stringify({...legacy,...override},null,2)+"\n";
+    writeFileSync(join(agent,config),original);
+    writeFileSync(join(agent,"ud/distribution.json"),JSON.stringify({version:"3.12.5"}));
+    run(["doctor"]);
+    if (Object.keys(override).length) assert.equal(readFileSync(join(agent,config),"utf8"),original);
+    else assert.deepEqual(read(config),current);
+  }
+});
 test("Pi native compaction uses the selected model budget and honors user settings", async () => {
   const {SettingsManager, shouldCompact} = await import("@earendil-works/pi-coding-agent");
   const model = {provider:"lab",id:"test"};

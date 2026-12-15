@@ -5,7 +5,7 @@ import {createInterface} from "node:readline";
 import {once} from "node:events";
 import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
 import {join,resolve} from "node:path";
-import {tmpdir} from "node:os";
+import {tmpdir,availableParallelism} from "node:os";
 const root=mkdtempSync(join(tmpdir(),"UD test 中文 "));
 const entry=resolve(process.env.UD_TEST_ENTRY || join(import.meta.dirname,"../ud.mjs"));
 const node=process.env.UD_TEST_NODE||process.execPath;
@@ -33,8 +33,9 @@ function prompt(actions,{args=[],cwd=root,prompt="执行本次独立测试"}={})
 }
 function checkResults(events,actions) {
   const ends=events.filter(e=>e.type==="tool_execution_end");
-  if(actions.some(([name])=>name==="subagent")) assert.equal(ends.filter(e=>e.toolName==="subagent_launch").length,2);
-  const results=ends.filter(e=>e.toolName!=="subagent_launch").map(e=>({...e.result,tool:e.toolName,error:e.isError}));
+  const launches=actions.reduce((n,[name,args])=>n+(name==="subagent" ? args.tasks?.length||0 : 0),0);
+  if(launches) assert.equal(ends.filter(e=>e.toolName==="subagent_launch").length,launches);
+  const results=ends.filter(e=>!e.parentToolCallId).map(e=>({...e.result,tool:e.toolName,error:e.isError}));
   if(process.env.UD_TEST_DEBUG)console.log(results.map(r=>[r.tool,r.error,text(r).slice(0,450)]),trace().map(t=>t.reply));
   assert.ok(events.some(e=>e.type==="agent_end"),JSON.stringify(events.slice(-3)).slice(-1000));
   assert.deepEqual(results.map(r=>r.tool),actions.map(([name])=>name));
@@ -157,15 +158,71 @@ test("tasks survive process restart and reject unsupported completion",()=>{
   assert.match(text(c[1]),/Recorded evidence E1/);
   assert.match(text(c[3]),/Completed task T1/);
 });
-test("subagents run two isolated foreground reviews",()=>{
-  const r=prompt([["subagent",{async:false,tasks:["RED","BLUE"].map(color=>({agent:"reviewer",task:"RETURN_"+color}))}]],
-    {prompt:"并行委派两个子智能体核查颜色"});
-  for(const c of ["RED","BLUE"]) assert.ok(trace().some(t=>t.reply==="CHILD_"+c)&&text(r[0]).includes("CHILD_"+c),text(r[0]));
+test("one batch can exceed the legacy spawn budget and preserves review isolation",()=>{
+  const items=Array.from({length:7},(_,i)=>"ITEM"+i);
+  const r=prompt([["subagent",{tasks:items.map(item=>({agent:"reviewer",task:"RETURN_"+item}))}]],
+    {prompt:"并行委派子智能体核查各项"});
+  let last=-1;
+  for(const c of items) {
+    const index=text(r[0]).indexOf("CHILD_"+c);
+    assert.ok(trace().some(t=>t.reply==="CHILD_"+c)&&index>last,text(r[0]));
+    last=index;
+  }
   for(const child of trace().filter(t=>t.reply.startsWith("CHILD_"))) {
     assert.ok(child.names.includes("read"));
     assert.ok(!child.names.some(n=>["write","edit","bash","subagent"].includes(n)));
   }
   assert.ok(!r[0].error,text(r[0]));
+  assert.match(text(r[0]),/7 admitted \(dynamic\)/);
+});
+test("large batches retain individual launch approval beyond the upstream default",()=>{
+  const gate=join(root,"launch-approval.mjs");
+  writeFileSync(gate,`export default function(pi) {
+    pi.on("tool_call", e => {
+      if (e.toolName==="subagent_launch") return {block:true, reason:"denied by fixture"};
+    });
+  }`);
+  const tasks=Array.from({length:65},(_,i)=>({agent:"reviewer",task:"RETURN_ITEM"+i}));
+  const r=prompt([["subagent",{tasks}]],{args:["-e",gate]});
+  assert.equal(r[0].error,true);
+  assert.match(text(r[0]),/denied by fixture/);
+  assert.ok(!trace().some(t=>t.reply.startsWith("CHILD_")));
+});
+test("two independent foreground calls from one model reply both run",()=>{
+  const calls=["RED","BLUE"].map(c=>["subagent",{async:false,agent:"reviewer",task:"RETURN_"+c}]);
+  const expected=Math.min(2,availableParallelism());
+  env.UD_TEST_BARRIER=String(expected);
+  try {
+    const events=lines(run(["-p","--mode","json","--offline","--no-context-files","--no-mcp","--ud-continue","off",
+      "同轮委派独立审查"],[calls]));
+    const ends=events.filter(e=>e.type==="tool_execution_end" && e.toolName==="subagent");
+    assert.equal(ends.length,2);
+    for(const [i, color] of ["RED","BLUE"].entries()) {
+      const result=ends.find(e=>e.toolCallId==="call_"+(i+1));
+      assert.ok(result && !result.isError,text(result?.result));
+      assert.match(text(result.result),new RegExp("CHILD_"+color));
+    }
+    const replies=trace().map(t=>t.reply).filter(r=>typeof r==="string" && /^(CHILD|DONE)_/.test(r));
+    assert.equal(replies.findIndex(r=>r.startsWith("DONE_")),expected);
+  } finally { delete env.UD_TEST_BARRIER; }
+});
+test("local batch deduplicates searches and retains errors by input index",()=>{
+  const path="search-fixture";
+  mkdirSync(join(root,path));
+  writeFileSync(join(root,path,"item.txt"),"contents");
+  const query={tool:"ls",path};
+  const r=prompt([["search_batch",{queries:[query,{tool:"ls",path:"missing-folder"},{path,tool:"ls"}]}]]);
+  assert.ok(["grep","find","ls"].every(name=>trace()[0].names.includes(name)));
+  assert.equal(r[0].error,false,text(r[0]));
+  assert.deepEqual(r[0].details,{done:3,failed:1,unique:2});
+  assert.match(text(r[0]),/\[1\] ls\s+item.txt[\s\S]*\[2\] ls 失败[\s\S]*\[3\] ls\s+item.txt/);
+});
+test("the batch cannot re-enable excluded tools or execute shell commands",()=>{
+  const r=prompt([["search_batch",{queries:[{tool:"ls"}]}],
+    ["search_batch",{queries:[{tool:"bash",pattern:"unused"}]}]],{args:["--exclude-tools","ls"]});
+  assert.ok(!trace()[0].names.includes("ls"));
+  assert.ok(r.every(x=>x.error),r.map(text).join("\n"));
+  assert.match(text(r[0]),/未启用/);
 });
 test("autoresearch runs a bounded Git benchmark and checks",async()=>{
   const cwd=join(root,"lab"),auto=join(cwd,".auto");
@@ -218,7 +275,7 @@ test("UD registers one local probe and keeps comparison and inspection read-only
 });
 test("restricted invocation excludes the suite",()=>{
   prompt([],{args:["--no-tools"]});
-  assert.ok(!trace()[0].names.some(n=>["task_plan","subagent","verify","research_checkpoint","ud_memory","re_probe","re_patch"].includes(n)));
+  assert.ok(!trace()[0].names.some(n=>["task_plan","subagent","search_batch","grep","find","ls","verify","research_checkpoint","ud_memory","re_probe","re_patch"].includes(n)));
 });
 test("non-persistent sessions exclude project memories",()=>{
   const r=prompt([["ud_memory",{action:"add",category:"memory",text:"do not save"}]],{args:["--no-session"]});

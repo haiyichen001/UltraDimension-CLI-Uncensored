@@ -345,6 +345,7 @@ export class Library {
   private epoch = 0;
   private failures = new Map<string, { until: number; reason: string }>();
   private pending = new Map<string, Promise<Payload>>();
+  private pendingSearches = new Map<AbortSignal | undefined, Map<string, Promise<string>>>();
   private savedSearches = new Map<string, string[]>();
   private displayed = new Set<string>();
   private turnLeads = new Set<string>();
@@ -400,6 +401,7 @@ export class Library {
     this.turnLeads.clear();
     this.misses.clear();
     this.savedSearches.clear();
+    this.pendingSearches.clear();
   }
   citations(text: string) {
     this.unverified.clear();
@@ -676,6 +678,34 @@ export class Library {
     trace?: (t: SearchTrace[]) => void,
     preview?: (jpeg: string) => void,
   ) {
+    if (input.refresh || !["search", "research"].includes(input.action))
+      return this.runOnce(input, signal, progress, trace, preview);
+    signal?.throwIfAborted();
+    // Pi passes a single cancellation signal for the whole tool-call batch.
+    // Share the completed rendering as well as the fetch so W IDs stay unique.
+    const terms = input.action === "search" ? [input.query ?? ""] : input.queries ?? [];
+    const key = JSON.stringify([input.action, terms.map(q => q.trim().replace(/\s+/g, " ")),
+      input.domain, input.engine ?? "auto", input.count, input.verify !== false, input.deep]);
+    const batch = this.pendingSearches.get(signal) ?? new Map<string, Promise<string>>();
+    const pending = batch.get(key);
+    if (pending) return pending;
+    this.pendingSearches.set(signal, batch);
+    const task = this.runOnce(input, signal, progress, trace, preview);
+    batch.set(key, task);
+    try {
+      return await task;
+    } finally {
+      batch.delete(key);
+      if (!batch.size && this.pendingSearches.get(signal) === batch) this.pendingSearches.delete(signal);
+    }
+  }
+  private async runOnce(
+    input: Request,
+    signal?: AbortSignal,
+    progress?: Progress,
+    trace?: (t: SearchTrace[]) => void,
+    preview?: (jpeg: string) => void,
+  ) {
     const epoch = this.epoch;
     const r = { ...input };
     const one = r.action === "open" || r.action === "find";
@@ -752,7 +782,7 @@ export class Library {
       if (!qs.length) throw Error("检索词为空");
       if (qs.length !== requested.length)
         lines.push(
-          "按顺序执行 " + qs.length + " 条，跳过重复或空白 " + (requested.length - qs.length) + " 条。",
+          "并行检索 " + qs.length + " 条，跳过重复或空白 " + (requested.length - qs.length) + " 条。",
         );
       if (r.action === "research") r.queries = qs;
       else r.query = qs[0];

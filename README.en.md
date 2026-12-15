@@ -64,6 +64,17 @@ Run `npm link --ignore-scripts` in the `cli` directory, then run `ud` in your pr
 </details>
 
 <details>
+<summary>New in 3.13.0 · Parallel delegation and search in one session</summary>
+
+Try “Ask reviewers to check argument parsing, configuration migration, and test coverage in parallel. Keep the reviews read-only and summarize findings by file.”
+
+- Multiple foreground calls can run in one turn. UD schedules work using available CPU and memory. Each child uses model capacity and may incur charges.
+- `search_batch` returns independent local searches in input order. Web research overlaps independent queries and preserves question numbers and sources.
+- UD migrates unchanged legacy defaults and preserves custom limits. See [configuration](cli/README.md#并行委派和搜索).
+
+</details>
+
+<details>
 <summary>New in 3.12.6 · Reading long files and resuming work</summary>
 
 - When you ask UD to read a whole file, it checks the line ranges returned by the read tool and points to the first gap. It tracks files named in separate instructions and still lets you sample specific lines.

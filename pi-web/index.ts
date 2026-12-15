@@ -120,7 +120,7 @@ const definitions = [
     "多源研究",
     "多步研究。每个子问题一条查询，融合多源，按正文重排并补读匹配的站内链接，返回各子问题的命中页和缺口。",
     Type.Object({
-      queries: Type.Array(string("精简公开检索词，自动分组执行"), { minItems: 1 }),
+      queries: Type.Array(string("精简公开检索词，自动并查并按输入顺序编号"), { minItems: 1 }),
       count: num("希望读到的原文页数，默认 4", 8),
       ...searchOptions,
     }),
