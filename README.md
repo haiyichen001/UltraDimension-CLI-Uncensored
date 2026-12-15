@@ -64,7 +64,7 @@ re_probe 观察（只读实测）：sample.bin
 
 [下载最新稳定版及 SHA256SUMS](../../releases/latest) · [历史版本](../../releases)
 
-维护者将新版的 `cli/package.json` 和对应代码推送到 `main` 后，GitHub Actions 在 Windows、macOS 和 Linux 构建并测试安装包。全部通过后发布 `ud-vX.Y.Z`，官网按正式发布的版本和安装包摘要同步。已发布的版本不会被同版本提交覆盖。
+维护者将新版的 `cli/package.json` 和对应代码推送到 `main` 后，GitHub Actions 在 Windows、macOS 和 Linux 构建并测试安装包。四个构建任务及离线安装检查通过后发布 `ud-vX.Y.Z`，官网按正式发布的版本和安装包摘要同步。Apple 芯片版复用同一份 macOS 应用代码，使用校验过的官方 ARM64 Node.js 运行时，检查原生模块架构。独立的 Apple 芯片测试任务验证实际发布包，排队不影响其他平台发布。已发布的版本不会被同版本提交覆盖。
 
 需要 Git、npm 和 Node.js 24.13.0 或更高版本。克隆后，在仓库根目录构建并检查 CLI。
 

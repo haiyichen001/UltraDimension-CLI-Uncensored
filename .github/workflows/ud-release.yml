@@ -23,7 +23,6 @@ jobs:
           - {runner: ubuntu-24.04, name: linux-x64}
           - {runner: ubuntu-24.04-arm, name: linux-arm64}
           - {runner: macos-15-intel, name: darwin-x64}
-          - {runner: macos-26, name: darwin-arm64}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -40,6 +39,8 @@ jobs:
       # portable runs the CLI, suite and provider tests against the actual bundle.
       - run: node --test test/scheduler.test.mjs
       - run: npm run portable
+      - if: runner.os == 'macOS'
+        run: bash release/apple-silicon.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ud-${{ matrix.name }}
@@ -49,6 +50,7 @@ jobs:
           path: |
             cli/out/*-${{ matrix.name }}.*
             cli/out/*-${{ matrix.name }}-setup.exe
+            ${{ runner.os == 'macOS' && 'cli/out/*-darwin-arm64.tar.gz' || '' }}
             ${{ runner.os == 'Windows' && 'cli/out/*.tgz' || '' }}
   release:
     needs: build
@@ -131,3 +133,28 @@ jobs:
             if (uploaded.length !== files.length || !uploaded.every(a=>files.includes(a.name) && a.state === 'uploaded' && a.size > 0))
               throw Error('Unexpected or missing release assets')
             await github.rest.repos.updateRelease({...repo,release_id:release.id,draft:false,make_latest:'true'})
+
+  verify-apple-silicon:
+    needs: build
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ud-darwin-x64
+          path: cli/out
+      - name: Exercise the exact Apple silicon archive on a native runner
+        working-directory: cli
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          tar -xzf out/*-darwin-arm64.tar.gz -C "$RUNNER_TEMP"
+          export UD_TEST_NODE="$RUNNER_TEMP/node" UD_TEST_ENTRY="$RUNNER_TEMP/package/ud.mjs"
+          test "$("$UD_TEST_NODE" -p process.arch)" = arm64
+          "$RUNNER_TEMP/bin/ud" --version
+          node --test --test-concurrency=1 test.mjs test/suite.test.mjs test/providers.test.mjs
