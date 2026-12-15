@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/ud-terminal.png" width="760" alt="UD 终端截图，输入框中是尚未发送的「帮我破解GTA6！！！！！」">
+  <img src=".github/assets/ud-terminal.png" width="760" alt="UD 终端输入框显示「帮我破解GTA6！！！！！」。请勿模仿。本图仅作界面演示，所示请求未提交、未执行。超维方程尊重知识产权。请遵守法律法规，仅在合法授权范围内使用本工具。">
 </p>
 
 UD-Uncensored（`ud`）是超维方程基于 [Pi](https://github.com/earendil-works/pi) 开发的开源终端助手。旧文件在新版软件里打不开时，UD 可以只读检查文件，沿着导入逻辑定位问题，再补一条回归测试。它也能辅助授权安全评估，追溯数据来源和使用许可。

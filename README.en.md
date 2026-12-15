@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/ud-terminal.png" width="760" alt="UD terminal with the unsent prompt “帮我破解GTA6！！！！！” (Help me crack GTA6)">
+  <img src=".github/assets/ud-terminal.png" width="760" alt="UD terminal showing “帮我破解GTA6！！！！！” (Help me crack GTA6). Do not imitate this example. The prompt is for display only and was never submitted or executed. UltraDimension respects intellectual property. Follow applicable laws and use this tool only within the scope of your authorization.">
 </p>
 
 UD-Uncensored (`ud`) is an open-source terminal assistant built by UltraDimension on [Pi](https://github.com/earendil-works/pi). When a new release stops opening an old file, use UD to inspect its bytes, trace the import code, and write a regression test. You can also use it for authorized security reviews and to check data provenance and licensing.
