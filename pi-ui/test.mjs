@@ -416,11 +416,11 @@ test("footer keeps the full model ID and labels the live UD version", async () =
 
 test("wide, short, compact and resumed sessions", () => {
   const wide = plain(welcome(info, 100, 30, false).join("\n"));
-  for (const text of ["超维方程", "公司内部无审查模型", "65,536", "xhigh", "/ud", "/web"])
+  for (const text of ["超维方程", "UD-Uncensored · 开源终端助手", "65,536", "xhigh", "/ud", "/web"])
     assert.ok(wide.includes(text), text);
   const small = plain(welcome({ ...info, web: false }, 70, 24, false).join("\n"));
   assert.match(small, /已关闭/);
-  assert.match(small, /公司内部无审查模型/);
+  assert.match(small, /UD-Uncensored · 开源终端助手/);
   assert.match(wide.split("\n")[0], /^╭── 超维方程/);
   assert.equal(visibleWidth(wide.split("\n")[0]), 76);
   assert.equal(wide.split("\n").length, 17);

@@ -90,7 +90,7 @@ export function welcome(info: SessionInfo, width: number, rows: number, resumed:
   const edge = (text: string) => color(text, [70, 90, 132]);
   const brand = gradient("超维方程", [66, 224, 255], [132, 157, 255]);
   const title = brand + soft("  /  ") + gradient("UltraDimension", aqua, pink);
-  const subtitle = color("公司内部无审查模型", [192, 164, 255]);
+  const subtitle = color("UD-Uncensored · 开源终端助手", [192, 164, 255]);
   if (resumed || width < 42 || rows < 20)
     return [clip(title + soft("   ·   ") + (resumed ? info.model : subtitle), width)];
 
