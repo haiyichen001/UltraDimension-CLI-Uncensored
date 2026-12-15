@@ -19,6 +19,7 @@ import {
   isUdModel,
   evaluationBudget,
   revision,
+  repositoryUrl,
   identityPrompt,
   greetingOnly,
   failureKind,
@@ -96,6 +97,7 @@ const help = [
   "/clear   新建空白会话，旧会话保留",
   "/ud continue on|off   开关本地任务和纯文字任务自动续做",
   "/ud status   当前模型、模式和复核开关",
+  "/ud repo   显示 UD CLI 官方开源仓库地址",
   "/ud profile auto|common|extract|qa|document|report|code|re|off   更换本会话模式",
   "/ud prompt   查看当前扩展实际添加的指令",
   "/ud context   上下文用量、自动压缩阈值、保留量和输出上限",
@@ -891,6 +893,7 @@ export default async function init(pi: ExtensionAPI) {
       const [cmd, arg] = args.trim().split(/\s+/);
       const say = (s: string) => ctx.ui.notify(s, "info");
       if (!cmd || cmd === "help") return say(help);
+      if (cmd === "repo") return say(repositoryUrl);
       if (!active(ctx)) return say("请先用 /model 选择会话模型。");
       if (cmd === "status") {
         const disabled = toolsDisabled(ctx.model);

@@ -437,6 +437,14 @@ test("UD 身份位于系统提示开头，保留 Pi 生成的工具、规则和�
   assert.match(sections.model, /fixture/);
   assert.match(sections.ud_task, /直接回答问题/);
 });
+test("询问 UD 自己的开源地址时，无工具会话也有官方仓库和许可信息", () => {
+  const url = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
+  const { requests } = run("你的 GitHub 开源仓库在哪里？", [], false, false, [url]);
+  const { preamble } = requests[0].messages[0].sections;
+  assert.ok(preamble.includes("UD CLI 官方开源仓库（MIT）：" + url));
+  assert.match(preamble, /当前工作项目和上游 Pi/);
+  assert.match(preamble, /本轮没有可用工具/);
+});
 test("普通问答先讲清意思，指定格式时保留原始输出", () => {
   const response = "先备份文件，再用旧版软件打开副本。";
   const ordinary = run("软件更新后打不开旧文件了，是文件坏了吗？", [], false, false, [response]);

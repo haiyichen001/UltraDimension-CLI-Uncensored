@@ -64,6 +64,13 @@ Run `npm link --ignore-scripts` in the `cli` directory, then run `ud` in your pr
 </details>
 
 <details>
+<summary>New in 3.12.7 · Find the official UD repository</summary>
+
+Ask “Where is your source code?” or type `/ud repo` in a session to display the [official repository](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored) without a model request. You can also find the link in `ud --help`.
+
+</details>
+
+<details>
 <summary>New in 3.12.6 · Reading long files and resuming work</summary>
 
 - When you ask UD to read a whole file, it checks the line ranges returned by the read tool and points to the first gap. It tracks files named in separate instructions and still lets you sample specific lines.
@@ -131,6 +138,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | In a session | What it does |
 | --- | --- |
 | `/tasks` | See tasks and remaining steps |
+| `/ud repo` | Show UD’s own GitHub URL regardless of the current project |
 | `/ud analyze` | Inspect tool calls, errors, and why the last turn ended |
 | `/ud profile re` | Switch to file analysis. Use `/ud profile auto` for automatic selection. |
 | `/ud status` / `/ud context` | Check the active mode or context usage |
