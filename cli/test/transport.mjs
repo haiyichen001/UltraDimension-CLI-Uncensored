@@ -12,6 +12,8 @@ const transport=async (input,init)=>{
   const names=(body.tools||[]).map(t=>t.function.name);
   const last=JSON.stringify(body.messages.at(-1));
   const child=last.match(/RETURN_(RED|BLUE|ITEM\d+)/);
+  const delegated=body.messages.findLast(m=>m.role==="user")?.content;
+  const probe=JSON.stringify(delegated??"").match(/TEST_CALL_(SEARCH|WEB|WRITE|NEST)/)?.[1];
   let action;
   if(last.includes("meticulous verification reviewer")) {
     action=JSON.stringify({issues:["fixture-defect"],suggestions:["fix fixture"],confidence:0.1});
@@ -21,14 +23,27 @@ const transport=async (input,init)=>{
       actionCount:one,outputCount:one,verificationCount:one,hiddenSubtasks:{value:false,confidence:1}}]}];
   } else if(names.includes("submit_evidence_semantic_assessment")) {
     action=["submit_evidence_semantic_assessment",{decision:"supported",confidence:1,issues:[]}];
-  } else if(child && !names.includes("subagent")) action="CHILD_"+child[1];
+  } else if(child && body.messages.at(-1)?.role==="user") action="CHILD_"+child[1];
+  else if(probe) {
+    if(body.messages.at(-1).role==="tool") action="OBSERVED "+last.slice(0,500);
+    else action={
+      SEARCH:["search_batch",{queries:[{tool:"ls",path:"probe-dir"}]}],
+      WEB:["web_open",{url:"W9999"}],
+      WRITE:["write",{path:"denied.txt",content:"denied"}],
+      NEST:["subagent",{agent:"scout",task:"RETURN_RED",async:false}],
+    }[probe];
+  }
   else action=actions[step++]??"END_UD_TEST";
   if (step>actions.length+3) throw Error("Unexpected continuation");
   const tool=Array.isArray(action);
   const recalled=body.messages.some(m=>m.role==="system" && JSON.stringify(m.content).includes("蓝鲸版本七"));
   const resumed=body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("BATCH_ONE_DONE"));
   const calls=tool && Array.isArray(action[0]) ? action : [action];
-  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,reply:tool?calls[0][0]:action})+"\n");
+  const history=JSON.stringify(body.messages);
+  const markers=["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD"].filter(token=>history.includes(token));
+  appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,markers,
+    model:body.model,effort:body.reasoning_effort,limit:body.max_tokens??body.max_completion_tokens,
+    reply:tool?calls[0][0]:action})+"\n");
   if (child && typeof action==="string" && action.startsWith("CHILD_") && process.env.UD_TEST_BARRIER) {
     // Release the first reply only after its siblings have actually requested a model.
     const deadline=Date.now()+10000;

@@ -12,7 +12,9 @@ import { search } from "./search.ts";
 
 export default function suite(pi:ExtensionAPI) {
   pi.registerFlag("ud-lab",{type:"boolean",description:"在独立 Git 实验目录启用 /autoresearch"});
-  if (process.env.UD_SUITE==="0" || process.env.PI_SUBAGENT_CHILD==="1" ||
+  // Detached Pi runners load their own suite. Pi's per-child allowlist still
+  // selects the tools. In-process children use the parent dispatcher instead.
+  if (process.env.UD_SUITE==="0" ||
       process.argv.some(x=>/^--(ud-eval|no-tools|tools)(=|$)/.test(x))) return;
   const lab=process.argv.includes("--ud-lab");
   pi.on("resources_discover",()=>({skillPaths:[join(getAgentDir(),"ud/research"),

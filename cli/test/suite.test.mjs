@@ -4,6 +4,7 @@ import {spawn,spawnSync,execFileSync} from "node:child_process";
 import {createInterface} from "node:readline";
 import {once} from "node:events";
 import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
+import {rm} from "node:fs/promises";
 import {join,resolve} from "node:path";
 import {tmpdir,availableParallelism} from "node:os";
 const root=mkdtempSync(join(tmpdir(),"UD test 中文 "));
@@ -14,7 +15,7 @@ Object.assign(env,{UD_HOME:join(root,"profile"),HOME:root,USERPROFILE:root,TEMP:
   APPDATA:root,LOCALAPPDATA:root,PI_OFFLINE:"1",
   UD_TEST_TRACE:join(root,"trace.jsonl"),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:join(root,".gitconfig"),
   NODE_OPTIONS:"--import="+new URL("./transport.mjs",import.meta.url).href});
-test.after(()=>rmSync(root,{recursive:true,force:true}));
+test.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
 function run(args,actions=[],cwd=root) {
   writeFileSync(env.UD_TEST_TRACE,"");
   const r=spawnSync(node,[entry,...args],{env:{...env,UD_TEST_ACTIONS:JSON.stringify(actions)},cwd,
@@ -158,7 +159,7 @@ test("tasks survive process restart and reject unsupported completion",()=>{
   assert.match(text(c[1]),/Recorded evidence E1/);
   assert.match(text(c[3]),/Completed task T1/);
 });
-test("one batch can exceed the legacy spawn budget and preserves review isolation",()=>{
+test("one batch can exceed the legacy spawn budget and shares active tools",()=>{
   const items=Array.from({length:7},(_,i)=>"ITEM"+i);
   const r=prompt([["subagent",{tasks:items.map(item=>({agent:"reviewer",task:"RETURN_"+item}))}]],
     {prompt:"并行委派子智能体核查各项"});
@@ -170,10 +171,116 @@ test("one batch can exceed the legacy spawn budget and preserves review isolatio
   }
   for(const child of trace().filter(t=>t.reply.startsWith("CHILD_"))) {
     assert.ok(child.names.includes("read"));
-    assert.ok(!child.names.some(n=>["write","edit","bash","subagent"].includes(n)));
+    assert.deepEqual(trace()[0].names.filter(n=>!child.names.includes(n)),[]);
   }
   assert.ok(!r[0].error,text(r[0]));
   assert.match(text(r[0]),/7 admitted \(dynamic\)/);
+});
+test("all builtin Pi roles inherit the live parent model, effort, tools, instructions, skills and history",async()=>{
+  const profile=join(env.UD_HOME,"agent");
+  const file=join(profile,"models.json");
+  const saved=readFileSync(file);
+  const config=JSON.parse(saved);
+  const provider=Object.values(config.providers)[0];
+  const skill=join(profile,"skills","probe");
+  const instructions=join(profile,"AGENTS.md");
+  mkdirSync(skill,{recursive:true});
+  writeFileSync(join(skill,"SKILL.md"),"---\nname: probe\ndescription: SKILL_UD\n---\nFixture");
+  writeFileSync(instructions,"INSTRUCTIONS_UD");
+  const roles=["scout","researcher","reviewer","worker","oracle","delegate","evidence-auditor"];
+  try {
+    provider.models.push({...provider.models[0],id:"alternate",name:"alternate",reasoning:true,
+      thinkingLevelMap:{xhigh:"xhigh"},compat:{supportsReasoningEffort:true,thinkingFormat:"openai"}});
+    writeFileSync(file,JSON.stringify(config));
+    const tasks=roles.map((agent,i)=>({agent,task:"RETURN_ITEM"+i}));
+    const actions=[["subagent",{tasks}]];
+    const result=checkResults(lines(run(["-p","--mode","json","--offline","--no-mcp","--model","alternate",
+      "--thinking","xhigh","--exclude-tools","edit","--ud-continue","off","HISTORY_UD"],actions)),actions)[0];
+    assert.equal(result.error,false,text(result));
+    const [parent,...rest]=trace();
+    assert.equal(parent.model,"alternate");
+    assert.equal(parent.effort,"xhigh");
+    assert.deepEqual(parent.markers,["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD"]);
+    for(const [i,name] of roles.entries()){
+      const child=rest.find(c=>c.reply==="CHILD_ITEM"+i);
+      assert.ok(child,name);
+      for(const key of ["markers","effort","limit","model"]) assert.deepEqual(child[key],parent[key],name+" "+key);
+      assert.ok(!child.names.includes("edit"));
+      assert.deepEqual(parent.names.filter(n=>!child.names.includes(n)),[],name);
+    }
+  } finally {
+    writeFileSync(file,saved);
+    await rm(skill,{recursive:true,force:true});
+    rmSync(instructions,{force:true});
+  }
+});
+test("temporary parent history stays in memory and explicit fresh context wins",()=>{
+  const calls=[["subagent",{agent:"scout",task:"RETURN_RED"}],
+    ["subagent",{agent:"scout",task:"RETURN_BLUE",options:{context:"fresh"}}]];
+  const results=prompt(calls,{args:["--no-session"],prompt:"HISTORY_UD"});
+  for(const r of results) assert.equal(r.error,false,text(r));
+  assert.ok(trace().find(t=>t.reply==="CHILD_RED").markers.includes("HISTORY_UD"));
+  assert.deepEqual(trace().find(t=>t.reply==="CHILD_BLUE").markers,[]);
+});
+test("background scout inherits the active parent tools and session",()=>{
+  const results=prompt([["subagent",{async:true,agent:"scout",task:"RETURN_RED"}],
+    ["bg_wait",{all:true,timeoutMs:30000}]],{prompt:"HISTORY_UD",args:["--exclude-tools","edit"]});
+  for(const r of results) assert.equal(r.error,false,text(r));
+  const child=trace().find(t=>t.reply==="CHILD_RED");
+  assert.ok(child,results.map(text).join("\n"));
+  assert.deepEqual(child.markers,["HISTORY_UD"]);
+  assert.deepEqual(trace()[0].names.filter(n=>!child.names.includes(n)),[]);
+  assert.ok(!child.names.includes("edit"));
+});
+test("delegated calls execute parent search, respect parent denial and permit nested delegation",()=>{
+  const gate=join(root,"parent-check.mjs");
+  writeFileSync(gate,`export default function(pi) {
+    pi.on("tool_call", e => {
+      if(e.toolName==="write")return {block:true,reason:"parent denied write"};
+    });
+  }`);
+  mkdirSync(join(root,"probe-dir"));
+  writeFileSync(join(root,"probe-dir","from-parent.txt"),"sample");
+  const actions=["SEARCH","WRITE","NEST"].map(name=>["subagent",{agent:"worker",task:"TEST_CALL_"+name}]);
+  const results=prompt(actions,{args:["-e",gate]});
+  for(const r of results) assert.equal(r.error,false,text(r));
+  assert.match(text(results[0]),/from-parent.txt/);
+  assert.match(text(results[1]),/parent denied write/);
+  assert.match(text(results[2]),/CHILD_RED/);
+  assert.throws(()=>readFileSync(join(root,"denied.txt")),{code:"ENOENT"});
+});
+test("delegated search uses the requested directory and nested launch denials are honored",()=>{
+  const cwd=join(root,"separate");
+  mkdirSync(join(cwd,"probe-dir"),{recursive:true});
+  writeFileSync(join(cwd,"probe-dir","only-here.txt"),"sample");
+  const gate=join(root,"nested-gate.mjs");
+  writeFileSync(gate,`export default function(pi) {
+    pi.on("tool_call", e => {
+      if(e.toolName==="subagent_launch")return {block:true,reason:"nested launch denied"};
+    });
+  }`);
+  const results=prompt([["subagent",{agent:"worker",task:"TEST_CALL_SEARCH",cwd}],
+    ["subagent",{agent:"worker",task:"TEST_CALL_NEST"}]],{args:["-e",gate]});
+  for(const r of results) assert.equal(r.error,false,text(r));
+  assert.match(text(results[0]),/only-here.txt/);
+  assert.match(text(results[1]),/nested launch denied/);
+  assert.ok(!trace().some(t=>t.reply==="CHILD_RED"));
+});
+test("delegated Web uses the actual parent library and its same-turn protection",()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
+  delete env.PI_OFFLINE;
+  try {
+    const actions=[["subagent",{agent:"researcher",task:"TEST_CALL_WEB"}],["read",{path:"denied.txt"}]];
+    const raw=run(["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","核对来源。"],actions);
+    const results=checkResults(lines(raw),actions);
+    assert.equal(results[0].error,false,text(results[0]));
+    assert.match(text(results[0]),/编号已过期或不存在/);
+    assert.match(text(results[1]),/避免外部资料触发本机操作/);
+  } finally {
+    env.PI_OFFLINE="1";
+    rmSync(config,{force:true});
+  }
 });
 test("large batches retain individual launch approval beyond the upstream default",()=>{
   const gate=join(root,"launch-approval.mjs");

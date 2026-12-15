@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.13.1.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.13.1.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.14.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.14.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -88,6 +88,14 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 | pi-braid | 用 `verify` 复核代码、计划和结论，并检查长文本的重复和偏题。quick 做规则检查，standard 按需请求模型，deep 尝试模型复核。`/ud-suite` 提示重复消息和压缩建议，上下文压缩仍由 Pi 负责。 |
 | pi-deep-research | 配置联网后使用 `/skill:ud-research 研究问题`。由 Pi Web 阅读原文，`research_checkpoint` 按轮次、来源和矛盾提示是否补查。统计依赖调用方提供的数据，不能证明结论属实。 |
 | pi-autoresearch | 在独立、干净且有初始提交的 Git 仓库启动 `ud --ud-lab`，再输入 `/autoresearch 目标`。先设定轮数上限。会运行脚本并自动提交或回退代码，记录在 `.auto/log.jsonl`。用 `/autoresearch pause` 暂停，`/autoresearch off` 关闭。Windows 需要 Git for Windows。仅用终端面板，关闭网页导出。 |
+
+### 子代理能力与权限
+
+从 3.14.0 起，`scout`、`worker`、`reviewer`、`researcher`、`evidence-auditor`、`oracle` 和 `delegate` 默认跟随当前主会话。每次委派都读取当前模型和推理档位，继承会话历史、项目和全局指令、技能以及已启用的工具。角色提示负责分工。例如主会话使用 `xhigh` 时，`scout` 也使用 `xhigh`，可能增加耗时和费用。
+
+同目录前台子代理通过主会话调用搜索、文件操作、记忆、UD Web 等工具，共用网页编号和权限检查。切换工作目录时，文件操作和本地搜索在目标目录执行。后台任务在独立进程加载扩展，无法共享只存在于主进程内存中的工具状态。第三方扩展标记为仅模型可调用的工具受 Pi 调用规则约束。
+
+只读审查是角色指令。若需强制隔离，请用 `--exclude-tools` 排除相应工具或在权限配置中限制操作。已禁用工具、审批、嵌套深度、用户和项目显式配置仍然生效。需要只看本次任务时可以指定 `options.context` 为 `fresh`。自定义角色和外部 CLI 继续使用各自的定义。
 
 ### 并行委派和搜索
 

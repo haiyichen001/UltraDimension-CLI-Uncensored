@@ -19,12 +19,46 @@ export async function buildTeam(root) {
     ["src/runs/shared/run-fanout-budget.js", (_, replace) => {
       replace("function formatRunFanoutBudget(snapshot) {",
         'function formatRunFanoutBudget(snapshot) { if (snapshot.limit === Number.MAX_SAFE_INTEGER) return "Run fan-out: " + snapshot.used + " admitted (dynamic)";');
+      // On Node 24.13 for Windows recursive rmSync can silently leave the lock
+      // behind under a Unicode temp path. Only remove the verified owner's file.
+      replace(`if (readAdmissionLockOwner(lockPath)?.token === owner.token)
+            fs.rmSync(lockPath, { recursive: true, force: true });`,
+        `if (readAdmissionLockOwner(lockPath)?.token === owner.token) {
+            fs.unlinkSync(path.join(lockPath, "owner.json"));
+            fs.rmdirSync(lockPath);
+        }`);
     }],
     ["src/extension/doctor.js", (_, replace) => {
       replace("const configured = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun);",
         'const limit = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun); const configured = limit === Number.MAX_SAFE_INTEGER ? "dynamic" : limit;');
     }],
+    ["src/agents/agents.js", (_, replace) => {
+      replace("return applySubagentDefaultInheritGlobalContext(applySubagentDefaultSubagentOnlyExtensions(",
+        "agents = inheritSession(agents, defaultThinking, defaultInheritGlobalContext); return applySubagentDefaultInheritGlobalContext(applySubagentDefaultSubagentOnlyExtensions(");
+    }],
+    ["src/runs/foreground/execution.js", (_, replace) => {
+      replace("tools: agent.tools,", 'tools: agent.tools, udBuiltin: agent.source === "builtin", udContext: agent.defaultContext,');
+    }],
+    ["src/runs/shared/child-launch.js", (_, replace) => {
+      replace("hooks: capturedHooks.hooks,", "hooks: parentHooks(input, toolPlan, capturedHooks.hooks, extensionPaths),");
+    }],
     ["src/runs/foreground/subagent-executor.js", (source, replace) => {
+      replace("const executeWithSingleDispatchGuard = async (id, params, signal, onUpdate, ctx) => {",
+        `const executeWithSingleDispatchGuard = (id, params, signal, onUpdate, ctx) =>
+          withParent(deps, ctx, params, () => dispatchRequest(id, params, signal, onUpdate, ctx));
+        const dispatchRequest = async (id, params, signal, onUpdate, ctx) => {`);
+      replace("await approveWorkflowChildLaunch(ctx,", "await approveWorkflowChildLaunch(approvalContext(ctx),", 2);
+      replace("const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);",
+        `if (depth && requestParams.agent && !requestParams.workflowScript) {
+            const approval = await approveWorkflowChildLaunch(approvalContext(ctx), () => ({
+              workflowRunId:deps.childRuntime.runId ?? id, key:id, agent:requestParams.agent,
+              task:requestParams.task, model:requestParams.model, cwd:requestParams.cwd ?? ctx.cwd,
+              async:requestParams.async, worktree:requestParams.worktree
+            }), signal);
+            if (approval.refusal) return {isError:true, content:[{type:"text",text:approval.refusal}],details:{}};
+            if (approval.task !== undefined) requestParams.task = approval.task;
+        }
+        const dispatchParams = applyForceTopLevelAsyncOverride(requestParams, depth, deps.config.forceTopLevelAsync === true);`);
       const from = source.indexOf("        if (deps.state.subagentInProgress === true)");
       const to = source.indexOf("\n    };", from);
       if (from < 0 || to < 0 || !source.slice(from,to).includes("return duplicateSubagentCallResult(requestParams)"))
@@ -55,6 +89,7 @@ export async function buildTeam(root) {
     packages:"external",
     plugins:[{name:"ud-team",setup(b) {
       b.onResolve({filter:/^ud-scheduler$/}, () => ({path:join(root,"suite/scheduler.mjs")}));
+      b.onResolve({filter:/^ud-parent$/}, () => ({path:join(root,"suite/parent-session.mjs")}));
       b.onResolve({filter:/^yaml$/}, () => ({path:"yaml",namespace:"team-dependency"}));
       b.onLoad({filter:/.*/,namespace:"team-dependency"}, () => ({contents:`
         import { createRequire } from "node:module";
@@ -70,6 +105,7 @@ export async function buildTeam(root) {
             source = source.replaceAll(before, () => after);
           });
           adapters.delete(file);
+          source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\n' + source;
         }
