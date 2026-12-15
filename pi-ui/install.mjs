@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 const root = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 const dir = join("extensions", "pi-ui");
-const files = ["layout.ts", "tools.ts", "title.ts", "title-LICENSE.txt", "index.ts", "package.json"];
+const files = ["layout.ts", "tools.ts", "reply.ts", "title.ts", "title-LICENSE.txt", "index.ts", "package.json"];
 const theme = "ultradimension.json";
 const read = file => readFileSync(file, "utf8").replace(/^\uFEFF/, "");
 const settingsFile = join(root, "settings.json");
@@ -18,6 +18,7 @@ changes.push([join("themes", theme), read(join(import.meta.dirname, theme))]);
 if (process.argv.includes("--default")) {
   settings.theme = "ultradimension";
   settings.quietStartup = true;
+  settings.hideThinkingBlock ??= true;
   changes.push(["settings.json", JSON.stringify(settings, null, 2) + "\n"]);
 }
 const backup = join(import.meta.dirname, "..", "benchmarks", "local", "backups", "pi-ui-" + Date.now());

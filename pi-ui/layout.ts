@@ -91,8 +91,10 @@ export function welcome(info: SessionInfo, width: number, rows: number, resumed:
   const brand = gradient("超维方程", [66, 224, 255], [132, 157, 255]);
   const title = brand + soft("  /  ") + gradient("UltraDimension", aqua, pink);
   const subtitle = color("UD-Uncensored · 开源终端助手", [192, 164, 255]);
-  if (resumed || width < 42 || rows < 20)
-    return [clip(title + soft("   ·   ") + (resumed ? info.model : subtitle), width)];
+  if (resumed || width < 42 || rows < 20) {
+    const full = title + soft("   ·   ") + (resumed ? info.model : subtitle);
+    return [visibleWidth(full) <= width ? full : clip(title, width)];
+  }
 
   const wide = width >= 76 && rows >= 24;
   const inner = Math.min(width - 2, wide ? 74 : 50);

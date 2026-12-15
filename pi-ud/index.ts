@@ -154,13 +154,11 @@ export default async function init(pi: ExtensionAPI) {
   let records: RecordRow[] = [];
   const active = (ctx: ExtensionContext) => isUdModel(ctx.model);
   const status = (ctx: ExtensionContext) => {
-    if (ctx.mode === "tui")
-      ctx.ui.setStatus(
-        "ud",
-        active(ctx)
-          ? "UD · " + profiles[mode] + " · 复核" + (review ? "开" : "关") + " · " + phase()
-          : undefined,
-      );
+    if (ctx.mode !== "tui") return;
+    // The loader and settlement row already report the current phase. Keep
+    // exceptions in the footer and full diagnostics in /ud status and /ud analyze.
+    const details = [mode !== "auto" && profiles[mode], !review && "复核关", compacting ?? run?.compactFailure];
+    ctx.ui.setStatus("ud", active(ctx) ? details.filter(Boolean).join(" · ") || undefined : undefined);
   };
   pi.registerFlag("ud-profile", {
     type: "string",
@@ -569,7 +567,6 @@ export default async function init(pi: ExtensionAPI) {
     run.toolCount = params.tools?.length ?? 0;
     run.calls++;
     run.phase = "等待模型 · 第 " + run.calls + " 次请求";
-    status(ctx);
     if ((api === "openai-completions" || api === directApi || ctx.model?.provider === provider) &&
         pi.getFlag("ud-eval") === true && (ctx.mode === "json" || ctx.mode === "print")) {
       const { max_completion_tokens: _, ...payload } = body as typeof body & {
@@ -625,11 +622,10 @@ export default async function init(pi: ExtensionAPI) {
       }
     }
   });
-  pi.on("tool_execution_start", ({ toolCallId, toolName, args }, ctx) => {
+  pi.on("tool_execution_start", ({ toolCallId, toolName, args }) => {
     if (run) {
       run.tool = true;
       run.phase = "工具执行中";
-      status(ctx);
     }
     if (run?.work && toolName === "bash") run.work.commands.set(toolCallId, String(args?.command ?? ""));
     if (run?.work && toolName === "read" && typeof args?.offset === "number" && args.offset > 1)
@@ -641,11 +637,10 @@ export default async function init(pi: ExtensionAPI) {
     )
       run.work.paths.set(toolCallId, args.path);
   });
-  pi.on("message_end", ({ message }, ctx) => {
+  pi.on("message_end", ({ message }) => {
     if (!run) return;
     if (message.role === "toolResult") {
       run.phase = message.isError ? "工具报错，等待下一步" : "工具已返回，等待下一步";
-      status(ctx);
       run.work?.result(
         message.toolName,
         message.content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
@@ -665,7 +660,6 @@ export default async function init(pi: ExtensionAPI) {
         run.last.reason = run.lastRequestError;
       }
       run.phase = run.last.reason;
-      status(ctx);
       return;
     }
     if (message.content.some((b) => b.type === "toolCall") || message.stopReason === "toolUse") {

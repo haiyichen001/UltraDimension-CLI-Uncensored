@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, keyText, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { clean, clip, elapsedTime, hideSkillWarnings, split, welcome, workingFrames, type SessionInfo } from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
+import { answerText, renderReply } from "./reply.ts";
 
 function sessionInfo(pi: ExtensionAPI, ctx: ExtensionContext, ud: boolean): SessionInfo {
   const model = ctx.model;
@@ -24,11 +25,20 @@ function windowSize(size?: number) {
 
 export default function ui(pi: ExtensionAPI) {
   registerTools(pi);
+  pi.registerMarkdownTransformer(renderReply, { messageTypes: ["assistant", "assistant-thinking"] });
   const titles = sessionTitles(pi);
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
   let compactHeader = false;
-  let run: { start: number; tools: number; errors: number; tokens: number; outcome: string; first: string | null } | undefined;
+  let run: {
+    start: number; tools: number; pending: number; errors: number; thinking: boolean; phase: string;
+    outcome: string; first: string | null;
+  } | undefined;
   let clock: NodeJS.Timeout | undefined;
+  function showPhase(ctx: ExtensionContext, phase: string) {
+    if (!run || run.phase === phase) return;
+    run.phase = phase;
+    ctx.ui.setWorkingMessage(phase + " · " + elapsedTime(performance.now() - run.start));
+  }
   function resetRun() {
     clearInterval(clock);
     clock = undefined;
@@ -38,6 +48,8 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("session_start", (event, ctx) => {
     resetRun();
     if (ctx.mode !== "tui") return;
+    // Hidden runs occupy no transcript rows. Only the transient loader shows progress.
+    ctx.ui.setHiddenThinkingLabel("");
     titles.start(ctx);
     compactHeader = event.reason === "resume" || event.reason === "fork" ||
       ctx.sessionManager.getBranch().some(entry => entry.type === "message");
@@ -71,7 +83,7 @@ export default function ui(pi: ExtensionAPI) {
       protected renderTopBorder(width: number, hidden: number) {
         if (hidden || width < 26) return super.renderTopBorder(width, hidden);
         const theme = ctx.ui.theme;
-        const title = theme.fg("accent", " ● ") + theme.bold("UltraDimension") + theme.fg("accent", " › ");
+        const title = theme.fg("accent", " ● ") + theme.bold("UltraDimension") + " ";
         return title + this.borderColor("─".repeat(width - visibleWidth(title)));
       }
     }
@@ -135,23 +147,62 @@ export default function ui(pi: ExtensionAPI) {
     compactHeader = true;
     ctx.ui.setWidget("ud-summary", undefined);
     const start = performance.now();
-    run = { start, tools: 0, errors: 0, tokens: 0, outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null };
-    const tick = () => ctx.ui.setWorkingMessage("处理中 · " + elapsedTime(performance.now() - start));
+    run = { start, tools: 0, pending: 0, errors: 0, thinking: false, phase: "处理中",
+      outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null };
+    const tick = () => {
+      if (run) ctx.ui.setWorkingMessage(run.phase + " · " + elapsedTime(performance.now() - start));
+    };
     tick();
     clock = setInterval(tick, 1000).unref();
   });
-  pi.on("tool_execution_end", event => {
+  pi.on("message_update", ({ assistantMessageEvent }, ctx) => {
+    if (!run) return;
+    switch (assistantMessageEvent.type) {
+      case "thinking_start":
+      case "thinking_delta":
+        run.thinking = true;
+        showPhase(ctx, "思考中");
+        break;
+      case "text_start":
+        showPhase(ctx, "正在回复");
+        break;
+      case "toolcall_start":
+        showPhase(ctx, "准备调用工具");
+        break;
+    }
+  });
+  pi.on("tool_execution_start", (_, ctx) => {
+    if (!run) return;
+    run.pending++;
+    showPhase(ctx, "执行工具");
+  });
+  pi.on("tool_execution_end", (event, ctx) => {
     if (!run) return;
     run.tools++;
     if (event.isError) run.errors++;
+    if (run.pending) run.pending--;
+    if (!run.pending) showPhase(ctx, "处理中");
   });
-  pi.on("message_end", ({ message }) => {
-    if (!run) return;
-    if (message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
-    if (message.role !== "assistant") return;
-    run.tokens += message.usage.totalTokens;
-    run.outcome = message.stopReason === "error" ? "失败" :
-      message.stopReason === "length" ? "已截断" : message.stopReason === "aborted" ? "已中断" : "完成";
+  pi.on("message_end", ({ message }, ctx) => {
+    if (run && message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
+    if (message.role !== "assistant" || (ctx.mode !== "tui" && ctx.mode !== "print")) return;
+    // Print and copy read the finalized text directly, bypassing Markdown.
+    // Leave native thinking, tool calls, signatures and structured protocols intact.
+    let changed = false;
+    const content = message.content.map(part => {
+      if (part.type !== "text") return part;
+      const text = answerText(part.text);
+      if (text === part.text) return part;
+      changed = true;
+      return { ...part, text };
+    });
+    if (run) {
+      run.thinking ||= content.some(part => part.type === "thinking" && !!part.thinking.trim());
+      run.outcome = message.stopReason === "error" ? "失败" :
+        message.stopReason === "length" ? "已截断" : message.stopReason === "aborted" ? "已中断" :
+        content.some(part => part.type === "text" && part.text.trim()) ? "完成" : "未收到正文";
+    }
+    if (changed) return { message: { ...message, content } };
   });
   pi.on("agent_settled", (event, ctx) => {
     if (!run || ctx.mode !== "tui") return;
@@ -167,13 +218,20 @@ export default function ui(pi: ExtensionAPI) {
     const label = event.aborted ? "已中断" : run.outcome;
     titles.settled(ctx, label === "完成");
     const duration = performance.now() - run.start;
-    const stats = [label, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)), "工具 " + run.tools,
-      run.errors && "工具错误 " + run.errors, run.tokens.toLocaleString("en-US") + " tokens"];
+    const stats = [label, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)),
+      run.tools && "工具 " + run.tools, run.errors && "工具错误 " + run.errors].filter(Boolean).join(" · ");
+    const tools = run.tools && keyText("app.tools.expand");
+    const thinking = run.thinking && keyText("app.thinking.toggle");
+    const hints = [tools && tools + " 详情", thinking && thinking + " 思考"].filter(Boolean).join("   ");
     const color = label === "失败" ? "error" : label !== "完成" || run.errors ? "warning" : "dim";
     resetRun();
     ctx.ui.setWorkingMessage("处理中");
     ctx.ui.setWidget("ud-summary", (_, theme) => ({
-      render: width => [clip(theme.fg(color, " " + stats.filter(Boolean).join(" · ")), width)],
+      render: width => {
+        const left = theme.fg(color, " " + stats);
+        return [hints && visibleWidth(left) + visibleWidth(hints) + 4 <= width
+          ? split(left, theme.fg("dim", hints + " "), width) : clip(left, width)];
+      },
       invalidate() {},
     }));
   });

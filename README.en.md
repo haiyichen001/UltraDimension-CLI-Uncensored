@@ -103,6 +103,8 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 
 | In a session | What it does |
 | --- | --- |
+| `Ctrl+T` | Toggle separate reasoning blocks. UD hides them by default and remembers your choice. |
+| `Ctrl+O` | Toggle tool details. Common tools show one line on success and full errors on failure. |
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
 | `/tasks` | See tasks and remaining steps |
@@ -169,6 +171,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 </details>
 
 ## Release notes
+
+<details>
+<summary>New in 3.13.1 · Quieter conversations and compact tool output</summary>
+
+While the model thinks, the status line shows progress and elapsed time. Press `Ctrl+T` to show reasoning with a heading and a vertical rule. Answers keep their Markdown formatting. Upgrades preserve your visibility preference and reasoning level.
+
+The interactive transcript and `ud -p` filter explicit reasoning tags in assistant text. Session files, JSON and RPC may still contain reasoning data. Review them before sharing.
+
+</details>
 
 <details>
 <summary>New in 3.13.0 · Parallel delegation and search in one session</summary>

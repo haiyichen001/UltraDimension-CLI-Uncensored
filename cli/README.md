@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.13.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.13.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.13.1.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.13.1.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -62,7 +62,11 @@ ud logout --provider lab
 
 用 `ud models -h`、`ud web install --help` 等命令查看用法时，UD 不会登录、迁移配置或启动安装。要求完整读取长文件时，UD 会核对读取工具返回的行段，提示从漏读位置继续。只需抽查时，可以直接指定行号或范围。
 
-底栏首行显示所选模型的完整名称，第二行用统一的蓝灰色显示 `UD v3.13.0 Uncensored`。切换到不带该后缀的模型时，标记随之隐藏。五格动画旁每秒更新本次任务用时。结束时显示总用时，并区分完成、暂停、截断、中断和失败。
+会话默认收起模型单独返回的思考块。按 `Ctrl+T` 展开或收起，Pi 会把选择保存在 `settings.json` 的 `hideThinkingBlock` 中。升级会保留已有选择。显示偏好不影响推理强度。
+
+常用工具默认只显示动作和目标。按 `Ctrl+O` 查看详情、文件内容和差异。错误直接显示。输入框上方显示当前阶段和用时，结束时区分完成、暂停、截断、中断、失败和未收到正文。底栏保留模型、上下文用量、版本和目录，使用 `/ud analyze` 查看请求次数、用量和结束原因。
+
+部分服务会把思考写入回答正文。交互界面和 `ud -p` 会过滤 `<think>`、`<thinking>`、`<reasoning>`、`<analysis>` 包裹的内容，遇到未闭合的开始标签时隐藏该文本块的剩余部分。展示标签示例时请使用行内代码或围栏代码块。没有明确标记的普通文字会保留。收起思考不会清除历史记录，原始会话、JSON 和 RPC 可能仍包含推理数据。
 
 自动标题概括动作和对象，例如 `修复会话恢复`，整条最多 10 个字符，英文、数字和空格也计入。发出提问后先在本机提取目标，任务运行时即可更新标题，成功后保存到会话。恢复旧会话时，如果标题缺失或曾被截断，UD 会从最近的有效提问重新提取预览。用 `/name 自定义标题` 手动命名后，自动命名不会覆盖它。
 

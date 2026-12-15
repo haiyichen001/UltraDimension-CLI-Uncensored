@@ -48,7 +48,10 @@ export function prepare() {
     write(name, data);
   }
   team(app,agent,write,previous.version);
-  save("settings.json", { theme: "ultradimension", quietStartup: true, defaultThinkingLevel: "xhigh", ...settings });
+  save("settings.json", {
+    theme: "ultradimension", quietStartup: true, defaultThinkingLevel: "xhigh", hideThinkingBlock: true,
+    ...settings,
+  });
   save(stamp, { version: pkg.version });
 }
 async function question(prompt, hidden = false) {
