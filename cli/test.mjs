@@ -49,6 +49,7 @@ test("bootstrap, preservation and offline update checks", () => {
   assert.ok(!existsSync(env.PI_CODING_AGENT_DIR));
 });
 test("only an untouched UD 3.12 team profile migrates to dynamic scheduling", () => {
+  run(["doctor"]);
   const config="extensions/subagent/config.json";
   const current=read(config);
   assert.equal(current.globalConcurrencyLimit,undefined);
