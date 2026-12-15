@@ -134,3 +134,13 @@ UD 默认将配置和会话放在 `~/.ud/agent`。`auth.json` 以明文保存凭
 [MIT](LICENSE) · Copyright (c) 2026 Shanghai UltraDimension Technology Co., Ltd.（上海超维方程科技有限公司）
 
 Pi 和其他第三方组件保留各自的版权与许可，详见[第三方声明](cli/NOTICE.md)。
+
+---
+
+<p align="center">如果你偏好直接、明确的回答，推荐在 UD CLI 中使用超维方程的风味模型。</p>
+
+<p align="center">
+  <a href="https://ultradimension.cn/">超维方程官网</a> ·
+  <a href="https://api.ultradimension.cn/">开放作答模型 API</a> ·
+  <a href="cli/README.md#模型接入与切换">CLI 接入指南</a>
+</p>

@@ -135,3 +135,13 @@ The standalone CLI includes the core extensions. If you already use upstream Pi,
 [MIT](LICENSE) · Copyright (c) 2026 Shanghai UltraDimension Technology Co., Ltd. (上海超维方程科技有限公司)
 
 Pi and other third-party components retain their respective copyrights and licenses. See [third-party notices](cli/NOTICE.md).
+
+---
+
+<p align="center">For more direct answers in UD CLI, we recommend UltraDimension’s custom models.</p>
+
+<p align="center">
+  <a href="https://ultradimension.cn/">UltraDimension</a> ·
+  <a href="https://api.ultradimension.cn/">Model API</a> ·
+  <a href="cli/README.md#模型接入与切换">CLI setup guide (Chinese)</a>
+</p>
