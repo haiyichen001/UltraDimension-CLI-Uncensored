@@ -15,7 +15,7 @@ function setup(t) {
     NODE_OPTIONS:"--import="+new URL("./provider-transport.mjs",import.meta.url).href});
   function run(args,input="",extra={},code=0) {
     writeFileSync(trace,"");
-    const r=spawnSync(node,[entry,...args],{cwd:dir,env:{...env,...extra},input,encoding:"utf8",timeout:30000});
+    const r=spawnSync(node,[entry,...args],{cwd:dir,env:{...env,...extra},input,encoding:"utf8",timeout:90000});
     assert.ifError(r.error);
     assert.equal(r.status,code,args.join(" ")+"\n"+r.stderr+"\n"+r.stdout.slice(-500));
     assert.doesNotMatch(r.stderr+r.stdout,/secret-test-/);

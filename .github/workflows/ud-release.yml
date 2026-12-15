@@ -36,7 +36,8 @@ jobs:
           node-version: '24.13.0'
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
+      # portable runs the CLI, suite and provider tests against the actual bundle.
+      - run: node --test test/scheduler.test.mjs
       - run: npm run portable
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

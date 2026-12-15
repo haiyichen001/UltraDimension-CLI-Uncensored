@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
+import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
+
+test("capacity honors real CPU limits and re-samples constrained memory", async t => {
+  const { availableParallelism } = await import("node:os");
+  const sample = t.mock.method(process,"availableMemory",()=>1);
+  assert.equal(capacity(),1);
+  sample.mock.mockImplementation(()=>Number.MAX_SAFE_INTEGER);
+  assert.equal(capacity(),availableParallelism());
+  sample.mock.mockImplementation(()=>0);
+  assert.equal(capacity(),1);
+});
 
 test("a running queue grows and shrinks without dropping or preempting work", async () => {
   let slots=1;

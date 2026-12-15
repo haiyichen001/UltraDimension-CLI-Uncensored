@@ -268,6 +268,7 @@ test("four background researchers reach the active Web tool and release the resu
   writeFileSync(config,JSON.stringify({python}));
   delete env.PI_OFFLINE;
   try {
+    env.UD_TEST_PARALLEL_WEB="1";
     const tasks=Array.from({length:4},(_,i)=>({agent:"researcher",task:"TEST_CALL_WEB"+(withPython?"_"+i:" 手册 "+i)}));
     const actions=[["subagent",{async:true,tasks}],["bg_wait",{all:true,timeoutMs:30000}]];
     const events=lines(run(["-p","--mode","json","--no-context-files","--no-skills","--no-mcp","-e",fixture,
@@ -293,6 +294,7 @@ test("four background researchers reach the active Web tool and release the resu
     assert.ok(receipt.result.details.asyncId);
     assert.ok(receipt.result.details.runFanoutBudget);
   } finally {
+    delete env.UD_TEST_PARALLEL_WEB;
     env.PI_OFFLINE="1";
     writeFileSync(worker,original);
     rmSync(config,{force:true});
