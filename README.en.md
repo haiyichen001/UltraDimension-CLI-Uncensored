@@ -6,9 +6,9 @@
 
 <p align="center">
   <a href="#research-areas">Research</a> ·
-  <a href="#examples">Examples</a> ·
+  <a href="#examples">Demos</a> ·
   <a href="#quickstart">Setup</a> ·
-  <a href="#commands">Commands</a> ·
+  <a href="#commands">Usage</a> ·
   <a href="README.md">中文</a>
 </p>
 
