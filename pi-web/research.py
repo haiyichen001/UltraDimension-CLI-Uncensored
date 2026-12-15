@@ -14,12 +14,12 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlencode
 
 from lxml import etree
+import github_public
 from extract import read, flat
 from network import WebError, request, require_ok, clean_url, origin, CrawlPolicy, CrawlWait
 from passages import constraints, evaluate, next_link, select_pages
 from retrieval import (
     ddg,
-    github,
     hn,
     so,
     wiki,
@@ -132,7 +132,8 @@ def query_text(query):
     if not 1 <= len(text) <= 500:
         raise WebError("搜索词长度为 1 到 500 个字符")
     if re.search(
-        r"(?i)(?:bearer |(?:password|api[_-]?key|access_token|secret|token|cookie)\s*[:=]|-----BEGIN |[a-z]:\\users\\)",
+        r"(?i)(?:bearer |(?:password|api[_-]?key|access_token|secret|token|cookie)\s*[:=]|-----BEGIN |[a-z]:\\users\\|"
+        r"\b(?:gh[pousr]_|github_pat_)[a-z0-9_]{12,}|https?://[^\s/]+@)",
         text,
     ):
         raise WebError("请去掉凭据或本机路径后再搜索")
@@ -146,34 +147,45 @@ def query_text(query):
 
 def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, tried=()):
     query = query_text(query)
+    if not domain and re.search(r"(?i)(?<!\S)site:github\.com(?=\s|$)", query):
+        domain = "github.com"
     if domain:
         domain = urlsplit(clean_url(query_text(domain))).hostname
         query = re.sub(r"(?i)(?<!\S)site:\S+", "", query).strip()
         if not query:
             raise WebError("还需提供域名以外的检索词")
         query += " site:" + domain
-    providers = dict(exa=exa, so=so, bing=bing, ddg=ddg, wiki=wiki, crossref=crossref, github=github, hn=hn)
+    providers = dict(exa=exa, so=so, bing=bing, ddg=ddg, wiki=wiki, crossref=crossref, hn=hn)
     modes = {
         **{name: [name] for name in providers},
+        "github": ["github"],
         "both": ["exa", "bing"],
-        "auto": sources(query, domain),
+        "auto": sources(query, domain) if engine == "auto" else [],
     }
     if engine not in modes:
         raise WebError("engine 可选 " + "、".join(modes))
+
     def lookup(name):
         seen = set()
-        provider = providers[name]
+        plan = github_public.parse(query) if name == "github" else None
         event = dict(engine=name, state="error", requested=False, returned=0, filtered=0)
+        notices = []
+        if plan and plan.scoped:
+            event["scoped"] = True
+        focus = plan.focus if plan else query
         try:
             with PROVIDER_SLOTS[name]:
                 bucket = "exa-auth" if name == "exa" and EXA_KEY else name
-                seconds = ttl(bucket)
+                if plan:
+                    bucket = plan.bucket
+                seconds = ttl(bucket) if bucket else 0
                 if seconds:
                     event["state"] = "cooldown"
                     return event, [], f"{name} 限流暂停，{seconds} 秒后再试"
                 try:
-                    event["requested"] = True
-                    items = list(provider(query, min(12, max(5, count * (2 if domain else 1)))))
+                    event["requested"] = bool(bucket)
+                    limit = min(12, max(5, count * (2 if domain else 1)))
+                    items = list(github_public.search(plan, limit, notices) if plan else providers[name](query, limit))
                 except Throttled as e:
                     pause = delay(e.retry)
                     ttl(bucket, pause)
@@ -194,7 +206,8 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
                 if excluded(" ".join([url, item["title"], item.get("snippet", "")])):
                     event["filtered"] += 1
                     continue
-                score = quality(query, item)
+                # Keep GitHub's scoped order. Qualifiers are filters, not words in the document.
+                score = 1 if plan and plan.scoped else quality(focus, item)
                 if engine == "auto" and (score == 0 or (name == "bing" and score < 0.18)):
                     event["filtered"] += 1
                     continue
@@ -202,7 +215,9 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
                 seen.add(url)
             ranked.sort(key=lambda pair: -pair[0])
             event.update(returned=len(ranked), state="ok" if ranked else "empty")
-            return event, ranked, None if ranked else name + " 无匹配结果"
+            if not ranked:
+                notices.append(name + " 无匹配结果")
+            return event, ranked, "，".join(notices)
         except Exception as e:
             return event, [], name + " " + safe_detail(e)
 
@@ -254,6 +269,9 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
     notes = []
     attempts = {q: [] for q in queries}
 
+    def scoped(q):
+        return any(e.get("scoped") for e in attempts[q])
+
     def lookup(q):
         try:
             hits, notes = search(q, count if search_only else max(5, count), domain, engine, attempts[q],
@@ -261,7 +279,7 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
             # A known API guide is a URL candidate only. Fetch it under the
             # same robots, redirect, domain and content checks as any hit.
             guide = (guides or {}).get(q)
-            if guide and engine == "auto" and guide.startswith((
+            if guide and not scoped(q) and engine == "auto" and guide.startswith((
                 "https://docs.python.org/3/library/", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/",
                 "https://nodejs.org/api/",
             )):
@@ -341,6 +359,11 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
 
             def follow(hop):
                 nonlocal blocked
+                if hop != url and any(scoped(queries[i]) for i in matched[url]):
+                    base = urlsplit(url)
+                    dest = urlsplit(hop)
+                    if origin(hop) != site or dest.path.lower().split("/")[1:3] != base.path.lower().split("/")[1:3]:
+                        raise WebError("跳过跨仓库重定向")
                 if origin(hop) != site:
                     source, dest = urlsplit(url), urlsplit(hop)
                     if (
@@ -363,7 +386,7 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
                     permission.check(hop)
 
             page = read(url, check=follow)
-            if len("".join(page["lines"])) < 70:
+            if not page.get("sourceFile") and len("".join(page["lines"])) < 70:
                 raise WebError("正文过短")
             if excluded(" ".join([page["url"], page["title"], *page["lines"]])):
                 raise WebError("已排除评测资料")
@@ -392,7 +415,8 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
     target = requested - len(reused)
     adaptive = deep is not False
     navigate = adaptive and engine != "crossref"
-    specs = [constraints(q) for q in queries]
+    # A filename need not be present in its own contents. Keep the exact path first.
+    specs = [constraints(github_public.parse(q).focus if scoped(q) else q) for q in queries]
     scores = {}
     cached = {i for url in reused for i in eligible[url]}
     covered = set(cached)
@@ -472,7 +496,7 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
                     if hops >= 2 or page.get("via"):
                         continue
                     for i in page["gaps"]:
-                        if i in covered:
+                        if i in covered or scoped(queries[i]):
                             continue
                         link = next_link(page, specs[i], visited)
                         if not link:

@@ -13,6 +13,7 @@ const help = [
   "/web kb [领域或关键词]       查看定向目录或查询原文",
   "/web docs API名 [关注点]      在官方文档中查证用法，例如 /web docs Map insertion order",
   "/web search 关键词          搜索网页",
+  "/web github 关键词或仓库名    查公开仓库、Issue、PR 或文件，如 repo:vuejs/core path:package.json",
   "/web open URL或W编号 [行号]  读取正文，W2.3 表示 W2 第 3 条链接",
   "/web render URL             运行页面脚本后再读",
   "/web tab 网址或W编号         授权当前浏览器标签页的静态文字供模型查阅",
@@ -56,7 +57,7 @@ const extraction = {
 };
 const searchOptions = {
   domain: optional("仅匹配这个公开域名和子域，例如 docs.python.org"),
-  engine: optional("auto 自动选择。可选 exa、so、bing、ddg、both、github（公开仓库）、hn（Hacker News 讨论）、wiki、crossref（出版元数据）"),
+  engine: optional("auto 自动选择。可选 exa、so、bing、ddg、both、github（公开仓库、Issue、PR、文件路径）、hn（Hacker News 讨论）、wiki、crossref（出版元数据）"),
 };
 const definitions = [
   [
@@ -132,6 +133,9 @@ function parse(action: string, args: string): Request {
   switch (action) {
     case "search":
       return { action, query: args };
+    case "github":
+      if (!args) throw Error("用法 /web github 关键词、owner/name、repo:owner/name is:issue 关键词 或 repo:owner/name path:文件名");
+      return { action: "search", engine: "github", query: args };
     case "research":
       return { action, queries: args.split("|").map((q) => q.trim()) };
     case "find":
@@ -290,7 +294,7 @@ export default function web(pi: ExtensionAPI) {
     }
     explicit =
       event.messageType === "user" &&
-      /联网(?:查|搜|检|核)|上网(?:查|搜|看)|网络搜索|search the web|browse the web|(?:打开|读取|查看|访问)\s*https?:\/\//iu.test(
+      /联网(?:查|搜|检|核)|上网(?:查|搜|看)|网络搜索|search the web|browse the web|(?:打开|读取|查看|访问)\s*https?:\/\/|(?:搜(?:索)?|查找?|访问|search)\s*github|github\s*(?:上)?(?:搜|查)/iu.test(
         event.prompt,
       ) &&
       !/(?:不要|不用|无需|禁止|不能|不必|不许|别|勿|never|don't|not).{0,12}(?:联网|上网|搜索|访问|打开|search|browse)/iu.test(
@@ -312,6 +316,7 @@ export default function web(pi: ExtensionAPI) {
           mode === "quick" ? "快速模式。优先用 web_search，简要回答并说明证据缺口。" : "",
         "公开资料问答中，遇到不确定的知识、最新信息或明确要求联网时，主动用 web_ 工具核对原文，禁止编造访问记录。不得搜索私密材料。",
         "纯网页研究指定 URL 先 web_open。未知网址用 web_search 及 web_find。要求官方资料时，优先指定 domain 检索官网，不得用博客代称官方。多源调研用 web_research。只有明确批量请求才 web_crawl。",
+        "查公开 GitHub 用 web_search(engine=github)。已知仓库填 owner/name，查讨论填 repo:owner/name is:issue 或 is:pr 加关键词。按文件路径填 repo:owner/name path:文件名，再用 web_find 查文件内容。已知文件网址直接 web_open。",
         "多条件问题先拆成子问题，用 web_research 并查。按 Q 编号检查缺口，确认主体后用新线索追查下一步。关键事实冲突时找独立原始来源裁决，转载只算一份。百科仅作线索，Crossref 仅证明出版信息。明确列出仍缺的证据。",
         "补查时仅查未覆盖条件，保留目标年份和主体，改用原始发布方的名称、别名或站点。已读目录和讨论页不能代替链接目标。逐字引用须定位原句，同一表中的数字须核对年份和对应行。",
         "先对照关键限制（主体、地区、年份、单位），用 web_find 找到原句，遇到失败改查替代来源。只输出最有力的依据，避免罗列候选，优先完成结论。只把公开检索词发给搜索引擎，不发送对话、凭据、内网地址或本机资料。",

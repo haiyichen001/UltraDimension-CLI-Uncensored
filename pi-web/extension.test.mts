@@ -212,6 +212,21 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     start("如果不会就上网查");
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
   });
+  await t.test("GitHub 命令使用已有搜索工具，关闭联网时不执行", async (t) => {
+    const { Library } = await import("./library.ts");
+    const run = t.mock.method(Library.prototype, "run", async () => "done");
+    await commands.web.handler("github repo:example/lib is:pr update", ctx);
+    assert.deepEqual(run.mock.calls[0].arguments[0], {
+      action: "search", query: "repo:example/lib is:pr update", engine: "github", deep: undefined,
+    });
+    await commands.web.handler("off", ctx);
+    await commands.web.handler("github example/lib", ctx);
+    assert.match(notices.at(-1)!, /未启用/);
+    assert.equal(run.mock.callCount(), 1);
+    await commands.web.handler("on", ctx);
+    await start("帮我搜 GitHub 上的公开仓库");
+    assert.equal(handlers.agent_before_settle(done, ctx).continue, true);
+  });
   await t.test("明确联网却没查时最多补提醒一次", () => {
     start("请上网查发布日期");
     assert.equal(handlers.agent_before_settle(done, ctx).continue, true);

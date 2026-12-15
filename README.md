@@ -105,6 +105,7 @@ node cli/ud.mjs
 | --- | --- |
 | `/skill:ud-research 研究问题` | 启用联网工具后，围绕问题检索并阅读原文 |
 | `/web evidence` | 回查本轮引用的原文、网址与行号 |
+| `/web github vuejs/core` | 读取公开仓库。也可[查 Issue、PR 和文件路径](pi-web/README.md#查阅公开-github-仓库) |
 | `/tasks` | 查看任务和待办步骤 |
 | `/ud repo` | 显示 UD 自己的 GitHub 地址，与当前项目的远程地址无关 |
 | `/ud analyze` | 查看最近一轮的工具调用、错误和结束原因 |

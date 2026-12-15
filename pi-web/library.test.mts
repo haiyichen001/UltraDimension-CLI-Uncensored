@@ -190,6 +190,23 @@ test("搜索、打开、复用、按编号查找、刷新和点击", async () =>
   lib.clear();
   await assert.rejects(lib.run({ action: "open", url: "W1" }), /过期/);
 });
+test("GitHub 按文件路径检索时预览文件开头，复用行号查内容", async () => {
+  const url = "https://github.com/example/lib/blob/main/demo.ts";
+  const query = "repo:example/lib path:demo.ts";
+  let calls = 0;
+  const lib = new Library(async () => {
+    calls++;
+    return { results: [{ ...hit, engine: "GitHub", url }],
+      pages: [{ ...page, url, sourceFile: true, lines: ["", "  const x = 1", ""] }] };
+  });
+  const result = await lib.run({ action: "search", engine: "github", query, count: 1 });
+  assert.match(result, /GitHub 文件[\s\S]*L2   const x = 1/);
+  assert.doesNotMatch(result, /未匹配|未在正文匹配/);
+  assert.match(await lib.run({ action: "find", url: "W1", pattern: "const x" }), /L2   const x/);
+  assert.equal(calls, 1);
+  await lib.run({ action: "search", engine: "github", query, count: 5 });
+  assert.equal(calls, 2);
+});
 test("抓取报告保留失败和来源，多页导出防公式", async () => {
   const lib = new Library(async () => ({
     pages: [

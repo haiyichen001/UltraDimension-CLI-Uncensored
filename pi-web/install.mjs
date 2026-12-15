@@ -31,6 +31,7 @@ const files = new Map(
     "package.json",
     "network.py",
     "retrieval.py",
+    "github_public.py",
     "passages.py",
     "media.py",
     "frame.py",

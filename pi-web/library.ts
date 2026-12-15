@@ -25,6 +25,7 @@ type Page = {
   published?: string;
   retrieved: string;
   rendered: boolean;
+  sourceFile?: boolean;
   truncated: boolean;
   warning?: string;
   pages?: number;
@@ -175,9 +176,13 @@ function requiredText(query: string) {
 }
 
 export function rankLines(page: Page, queries: string[], cap: number) {
+  if (page.sourceFile && queries.some((q) => /(?:^|\s)path:/iu.test(q)))
+    return page.lines.slice(0, 12).map((line, i) => "L" + (i + 1) + " " + line).join("\n").slice(0, cap);
   // Keep the best matching lines before spending space on adjacent context.
   const words = new Set<string>();
-  const text = queries.join(" ").normalize("NFKC").toLowerCase().replace(/(?:^|\s)site:\S+/gu, " ");
+  let text = queries.join(" ").normalize("NFKC").toLowerCase().replace(/(?:^|\s)site:\S+/gu, " ");
+  if (page.url.startsWith("https://github.com/"))
+    text = text.replace(/(?:^|\s)(?:repo|is|type|state|in|label|sort|language|stars):\S+/gu, " ");
   const exact = new Set([...text.matchAll(/["“]([^"”\n]{2,80})["”]/gu)].slice(0, 8).map((m) => m[1]));
   for (const phrase of exact) words.add(phrase);
   for (const term of text.match(/[a-z0-9]{2,}|[\p{Script=Han}]{2,}/gu) || []) {
@@ -234,7 +239,7 @@ function heading(e: Entry) {
     e.url,
     page
       ? [
-          page.mime,
+          page.sourceFile ? "GitHub 文件" : page.mime,
           page.browserTab ? "浏览器快照" : page.userCopy ? "用户摘录，未核实原站" : page.metadataOnly ? "出版元数据" : page.rendered ? "动态渲染" : "原文",
           "读取时间 " + page.retrieved,
           page.published && "页面日期 " + page.published,
@@ -748,7 +753,7 @@ export class Library {
       const seen = new Set<string>();
       for (const s of requested) {
         const q = s.trim().replace(/\s+/g, " ");
-        const key = JSON.stringify([q.toLowerCase(), r.domain, r.engine || "auto", r.verify !== false, r.deep]);
+        const key = JSON.stringify([q.toLowerCase(), r.domain, r.engine || "auto", r.verify !== false, r.deep, r.count]);
         if (r.action === "search") {
           searchKey = key;
           const known = (r.refresh ? undefined : this.savedSearches.get(key))

@@ -7,6 +7,7 @@ from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
 import extract
+import github_public
 import network
 import research
 import retrieval
@@ -202,10 +203,12 @@ class Retrieval(unittest.TestCase):
         repos = response('{"items":[{"full_name":"test/atlas","html_url":"https://elsewhere.test"},'
                          '{"full_name":"test/private","private":true},{"full_name":"invalid?request=foo"}]}')
         stories = response('{"hits":[{"title":"Atlas","url":"https://elsewhere.test","objectID":"135"}]}')
-        with patch.object(retrieval, "request", side_effect=[repos, stories]) as fetch:
-            self.assertEqual(list(retrieval.github("GitHub atlas 开源项目", 2))[0]["url"],
+        with patch.object(github_public, "request", return_value=repos) as fetch:
+            self.assertEqual(research.search("GitHub atlas 开源项目", 2, engine="github")[0][0]["url"],
                              "https://github.com/test/atlas")
             self.assertIn("q=atlas&", fetch.call_args.args[0])
+            self.assertTrue(fetch.call_args.kwargs["single"])
+        with patch.object(retrieval, "request", return_value=stories) as fetch:
             self.assertEqual(list(retrieval.hn("Hacker News atlas", 2))[0]["url"],
                              "https://news.ycombinator.com/item?id=135")
             self.assertIn("query=atlas&", fetch.call_args.args[0])

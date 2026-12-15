@@ -160,9 +160,25 @@ domains:
 
 `web_open` 和 `web_crawl` 支持单个标签、`#id` 或 `.class`。用 `selector` 限定正文和链接范围。用 `row` 选重复记录，`fields` 以逗号分列，支持文字及 href、src、alt、title、datetime 属性。例如 `row=.item` 配合 `fields=标题=h2,网址=a@href`。省略字段时 `row=tr` 自动读取表格各列。每页最多选前 500 个匹配元素。选择器取自实际 DOM，页面改版时需重新核对。
 
+## 查阅公开 GitHub 仓库
+
+会话里输入 `/web github` 加查询词，或让模型用 `web_search` 并指定 `engine=github`。两种方式都只用公开数据，不读取 GitHub 登录态或令牌。已知仓库全名时，直接定位仓库，搜索接口限流时仍可尝试读取。
+
+| 会话命令 | 用途 |
+| --- | --- |
+| `/web github vue language:TypeScript stars:>10000` | 按关键词、语言和星标数[查仓库](https://docs.github.com/en/rest/search/search#search-repositories) |
+| `/web github vuejs/core` | 优先看 README，用 `/web links W1` 查看页面链接 |
+| `/web github repo:vuejs/core is:issue hydration` | 在这个仓库[查 Issue](https://docs.github.com/en/rest/search/search#search-issues-and-pull-requests)，换成 `is:pr` 查 PR |
+| `/web github repo:vuejs/core path:package.json` | 在默认分支按文件名或部分路径匹配，完整路径优先。用返回的编号执行 `/web find W1 packageManager` |
+| `/web open https://github.com/vuejs/core/blob/main/package.json` | 直接读取文件页提供的源码，保留空行和缩进。用 `/web open W1 30` 从第 30 行继续读 |
+
+请把示例里的 `W1` 换成实际编号。`path:` 在本机匹配 GitHub 返回的[文件树](https://docs.github.com/en/rest/git/trees#get-a-tree)，只搜索路径。匹配的链接固定到查询时的提交。文件树不完整时会提示。文件页没提供可读源码时会报告失败。文件最多缓存 8,000 行、16 万字符，单行最多保留 14,000 字符，超限会标注截断。
+
+`/web search` 也会识别 GitHub 仓库名和 `repo:` 限定词。按仓库、Issue、PR 或文件路径定向查询时不会转给其他搜索引擎。目录、摘要和根据名称推导的网址只作线索。用 `/web sources` 确认哪些原文已经读到。
+
 ## 检索证据
 
-- `engine=github` 通过 [GitHub 仓库搜索](https://docs.github.com/en/rest/search/search#search-repositories) 查公开仓库，`engine=hn` 通过 [Algolia HN Search](https://hn.algolia.com/api) 找讨论。仓库简介和讨论标题只作线索。读到讨论页不代表已读其外链。自动模式会根据项目关键词或限定域名优先使用这些渠道。
+- `engine=hn` 通过 [Algolia HN Search](https://hn.algolia.com/api) 找讨论。讨论标题只作线索。读到讨论页不代表已读其外链。自动模式会根据关键词或限定域名优先使用 GitHub 或 Hacker News。
 
 - 需要论文题名、作者、出版日期或 DOI 时可选择 `engine=crossref`。通过 [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) 检索出版信息，只展示目标作品的主要字段，排除参考文献列表。标为出版元数据的结果不能证明读过论文全文。
 - 需要核对人名、地名等时可选择 `engine=wiki`，按查询语言调用[中英文维基百科搜索接口](https://www.mediawiki.org/wiki/API:Search)。百科页面会标记为二手资料。自动模式下，指定域名、官网、实时新闻等查询不会回退到百科。
