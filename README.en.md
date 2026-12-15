@@ -173,6 +173,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details>
+<summary>New in 3.14.2 · Background progress and long-running tasks</summary>
+
+- Batch requests show the number of tasks and a submission receipt. The live view reports progress. On Windows, result notifications now release their locks under paths containing Chinese characters.
+- Built-in research roles can use UD Web tools enabled in the current session. After a failed delegation, UD blocks attempts to change user-level agent definitions through `write` or `edit` for the rest of that turn.
+- UD checks each requested test runner separately, recognizes multiline input lists and quoted filenames, and verifies that requested readbacks happen after edits.
+
+</details>
+
+<details>
 <summary>New in 3.14.1 · Shortcut hints on the input border</summary>
 
 New and resumed sessions show how to expand tool output (`Ctrl+O`) and reasoning (`Ctrl+T`). Each hint changes to “collapse” when its content is open. The hints follow your key bindings and prioritize tool output in narrow terminals.

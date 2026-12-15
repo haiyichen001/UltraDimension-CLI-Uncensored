@@ -308,6 +308,9 @@ test("长任务逐项核对不同段落里的输入，区分交付物和实际�
     ["读取一月.csv、二月.csv以及三月.csv，计算总额。", ["一月.csv", "二月.csv", "三月.csv"]],
     ["读取 a.ndjson；再读 b.ndjson。输出 report.md。", ["a.ndjson", "b.ndjson"]],
     ['阅读 "一,月.csv"。对照结果填入 report.md。', ["一,月.csv"]],
+    ['读取 "报表/读取 指南.md" 和 "报表/输出 范例.md" 并核对。', ["报表/读取 指南.md", "报表/输出 范例.md"]],
+    ["请读取以下文件：\n- a.csv\n- b.csv\n汇总金额，写入 c.csv。", ["a.csv", "b.csv"]],
+    ["请读取：\n1. old/a.csv\n2. new/a.csv\n输出 report.csv", ["old/a.csv", "new/a.csv"]],
   ] as const) {
     const w = new Work(prompt);
     for (const file of files) {
@@ -338,6 +341,33 @@ test("逐页阅读必须覆盖头尾和中间，乱序、重复和失败的页�
   assert.match(w.decide(check(), ["read"]) ?? "", /offset=3/);
   page(3, "c\nd\n\n[1 more lines in file. Use offset=5 to continue.]");
   assert.equal(check().label, "answer");
+});
+
+test("修改前读过文件不能替代修改后的回读，普通编辑不强制回读", () => {
+  for (const tail of ["保存后读回核对。", "重新读取 月报.md 核对。", "报告改动。"]) {
+    const w = new Work("先读取 月报.md，修改第一行，" + tail);
+    const check = () => w.inspect("已修改。", assess("已修改。")).label;
+    w.paths.set("r", "月报.md");
+    w.result("read", "before", false, "r");
+    w.paths.set("e", "./月报.md");
+    w.result("edit", "ok", false, "e");
+    assert.equal(check(), tail === "报告改动。" ? "answer" : "unfinished", tail);
+    w.paths.set("r", "月报.md");
+    w.result("read", "after", false, "r");
+    assert.equal(check(), "answer");
+  }
+});
+
+test("不同版本的片段不能拼成一次完整阅读", () => {
+  const w = new Work("完整读取 rules.md，修改后读回核对。");
+  w.paths.set("r", "rules.md");
+  w.result("read", "a\n\n[2 more lines in file. Use offset=2 to continue.]", false, "r");
+  w.paths.set("e", "rules.md");
+  w.result("write", "ok", false, "e");
+  w.paths.set("r", "rules.md");
+  w.readOffsets.set("r", 2);
+  w.result("read", "b\nc", false, "r");
+  assert.match(w.reminder(), /offset=1/);
 });
 
 test("附带原因说明或保护测试文件的要求，不会取消实际验收", () => {
@@ -401,6 +431,70 @@ test("要求运行测试命令时检查执行记录，保留用法咨询", () =>
   }
 });
 
+function runTestCommand(work: Work, command: string, text = "ok", failed = false) {
+  work.commands.set("cmd", command);
+  work.result("bash", text, failed, "cmd");
+}
+
+test("跨语言项目逐项保留验收结果，代码更新后所有旧结果失效", () => {
+  for (const request of ["依次运行 npm test，然后执行 python -m pytest", "运行 npm test 和 pytest", "run npm test && pytest"]) {
+    const work = new Work(request);
+    runTestCommand(work, "npm test");
+    assert.equal(work.testsPassed, false, request);
+    assert.match(work.reminder(), /pytest/);
+    runTestCommand(work, "pytest");
+    assert.equal(work.testsPassed, true);
+    runTestCommand(work, "npm test", "1 failed", true);
+    assert.equal(work.testsPassed, false);
+    runTestCommand(work, "npm test");
+    assert.equal(work.testsPassed, true);
+    work.paths.set("edit", "src/month.mjs");
+    work.result("edit", "ok", false, "edit");
+    runTestCommand(work, "pytest");
+    assert.equal(work.testsPassed, false);
+    runTestCommand(work, "npm test");
+    assert.equal(work.testsPassed, true);
+  }
+  const chained = new Work("运行 npm test 和 pytest");
+  runTestCommand(chained, "npm test && pytest");
+  assert.equal(chained.testsPassed, true);
+  const either = new Work("运行 npm test 或 pytest");
+  runTestCommand(either, "npm test");
+  assert.equal(either.testsPassed, true);
+});
+
+test("命令链只认可确实执行并返回成功的测试，排除同名前缀、短路、帮助和列举", () => {
+  for (const [request, command, valid] of [
+    ["运行 npm test", "npm test:watch", false],
+    ["运行 npm test", "node --version || npm test", false],
+    ["运行 npm test", "npm test || echo done", false],
+    ["运行 npm test", 'npm test -- "--help"', false],
+    ["运行 npm test", "npm test && echo done", true],
+    ["运行 npm test", 'echo "npm test && done"', false],
+    ["运行 npm test", "npm test | echo done", false],
+    ["运行 npm test", "npm test 2>&1", true],
+    ["运行全套测试 node --test", "node --test test/one.test.mjs", false],
+    ["运行全测 node --test", 'cd "工作 目录" && node --test', true],
+    ["运行全测 node --test", "node --test --test-name-pattern=one && echo done", false],
+    ["运行全套测试 node --test", 'node --test "one.test.mjs"', false],
+    ["运行全套测试 node --test", 'node --test --test-reporter "spec"', true],
+    ["运行全套测试", "node --test one.test.mjs", false],
+    ["运行全套测试", "node --test", true],
+  ] as const) {
+    const work = new Work(request);
+    runTestCommand(work, command);
+    assert.equal(work.testsPassed, valid, command);
+  }
+});
+
+test("测试标题、用户日志和历史失败描述不会覆盖测试运行器的汇总", () => {
+  const work = new Work("运行 node --test");
+  runTestCommand(work, "node --test", "# Subtest: fail 1\nok 1 - fail 1\n# tests 1\n# pass 1\n# fail 0");
+  assert.equal(work.testsPassed, true);
+  runTestCommand(work, "node --test", "ℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1");
+  assert.equal(work.testsPassed, false);
+});
+
 test("区分箭头函数、比较表达式和真正的重定向", () => {
   const w = new Work("请修复项目代码并运行测试");
   const shell = (cmd: string) => {
@@ -429,6 +523,17 @@ test("修改后的测试必须重新验证", () => {
   w.result("edit", "ok", false);
   assert.match(w.decide(w.inspect("已修复。", assess("已修复。")), ["edit", "bash"])!, /用户要求的测试/);
   assert.match(w.unverified("测试通过")!, /缺少/);
+});
+
+test("用户指定的测试结果文档不使刚通过的测试失效，修改输入仍需重跑", () => {
+  const w = new Work("读取 rules.md，运行 npm test，最后把结果写入 out/验收.md。");
+  runTestCommand(w, "npm test");
+  w.paths.set("w", "./out/验收.md");
+  w.result("write", "ok", false, "w");
+  assert.equal(w.testsPassed, true);
+  w.paths.set("w", "rules.md");
+  w.result("write", "ok", false, "w");
+  assert.equal(w.testsPassed, false);
 });
 
 test("显式读取的规格在压缩后保留有序目录，原结果仍在或已修改时不重放", () => {

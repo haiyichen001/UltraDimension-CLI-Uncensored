@@ -9,6 +9,7 @@ import checkpoint from "ud-checkpoint";
 import { memory } from "./memory.ts";
 import { udBash } from "./bash.ts";
 import { search } from "./search.ts";
+import { delegation } from "./delegation.ts";
 
 export default function suite(pi:ExtensionAPI) {
   pi.registerFlag("ud-lab",{type:"boolean",description:"在独立 Git 实验目录启用 /autoresearch"});
@@ -21,6 +22,7 @@ export default function suite(pi:ExtensionAPI) {
     ...(lab?[join(getAgentDir(),"ud/lab-skills")]:[])]}));
   tasks(pi);
   search(pi);
+  delegation(pi);
   memory(pi);
   const verify=createVerifyTool();
   pi.registerTool({...verify,description:"复核代码、计划或结论。quick 仅做启发式检查，不能替代测试。standard 按需请求模型，deep 尝试模型复核。",

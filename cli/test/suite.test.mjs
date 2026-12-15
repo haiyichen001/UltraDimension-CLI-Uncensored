@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {spawn,spawnSync,execFileSync} from "node:child_process";
 import {createInterface} from "node:readline";
 import {once} from "node:events";
-import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
+import {existsSync,mkdtempSync,readdirSync,readFileSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
 import {rm} from "node:fs/promises";
 import {join,resolve} from "node:path";
 import {tmpdir,availableParallelism} from "node:os";
@@ -106,6 +106,20 @@ test("reconcile a batch, recover a missed input, then resume and process a corre
   assert.equal(second.trim(),"测试通过。更正后为 224521 分。");
   assert.deepEqual(JSON.parse(read("result.json")),{net:224521});
   assert.equal(read("orders.jsonl"),rows.join("\n"));
+});
+test("a post-edit verification reads the latest version of the requested file",()=>{
+  const cwd=join(root,"文档 校订");
+  mkdirSync(cwd);
+  const path="读取 指南.md";
+  writeFileSync(join(cwd,path),"上月统计");
+  const output=run(["-p","--offline","--no-context-files","--no-mcp","--no-skills","--tools","read,write",
+    '读取 "读取 指南.md"，修改为本月统计，保存后读回核对。'],[
+    ["read",{path}],["write",{path,content:"本月统计"}],"已修改并核对。",
+    ["read",{path}],"核对完成，本月统计。",
+  ],cwd);
+  assert.equal(output.trim(),"核对完成，本月统计。");
+  assert.deepEqual(trace().map(t=>t.reply),["read","write","已修改并核对。","read","核对完成，本月统计。"]);
+  assert.equal(readFileSync(join(cwd,path),"utf8"),"本月统计");
 });
 test("Hermes persists corrections and scopes memory to the working directory",()=>{
   const call=(action,text="蓝鲸")=>["ud_memory",{action,category:"memory",text}];
@@ -231,6 +245,68 @@ test("background scout inherits the active parent tools and session",()=>{
   assert.deepEqual(child.markers,["HISTORY_UD"]);
   assert.deepEqual(trace()[0].names.filter(n=>!child.names.includes(n)),[]);
   assert.ok(!child.names.includes("edit"));
+});
+test("four background researchers reach the active Web tool and release the result lock in a Unicode profile",()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  const worker=join(env.UD_HOME,"agent/extensions/pi-web/worker.py");
+  const original=readFileSync(worker);
+  const fixture=join(root,"manuals.mjs");
+  // Install a deterministic source in this test profile after CLI bootstrap.
+  const stub=[
+    "import json,sys",
+    "r=json.load(sys.stdin)",
+    "assert r['action']=='open' and r['url'].startswith('https://example.invalid/guide/')",
+    "i=r['url'].split('/')[-1]",
+    "p=dict(title='Manual '+i,url=r['url'],mime='text/html',lines=['EDITION_'+i],links=[],retrieved='fixture')",
+    "print(json.dumps(dict(pages=[p])))",
+  ].join("\n");
+  writeFileSync(fixture,`import {writeFileSync} from "node:fs";
+    export default pi=>{pi.on("session_start",()=>{writeFileSync(${JSON.stringify(worker)},${JSON.stringify(stub)})})}`);
+  const python=process.env.PI_WEB_TEST_PYTHON||(process.platform==="win32"?"python":"python3");
+  // Node-only installs can still exercise the real lookup and error path.
+  const withPython=!!process.env.PI_WEB_TEST_PYTHON || spawnSync(python,["--version"],{env,windowsHide:true}).status===0;
+  writeFileSync(config,JSON.stringify({python}));
+  delete env.PI_OFFLINE;
+  try {
+    const tasks=Array.from({length:4},(_,i)=>({agent:"researcher",task:"TEST_CALL_WEB"+(withPython?"_"+i:" 手册 "+i)}));
+    const actions=[["subagent",{async:true,tasks}],["bg_wait",{all:true,timeoutMs:30000}]];
+    const events=lines(run(["-p","--mode","json","--no-context-files","--no-skills","--no-mcp","-e",fixture,
+      "--ud-continue","off","核对四份手册的来源。"],actions));
+    const ends=events.filter(e=>e.type==="tool_execution_end");
+    const receipt=ends.find(e=>e.toolName==="subagent");
+    assert.equal(receipt.isError,false);
+    assert.equal(ends.filter(e=>e.toolName==="subagent_launch"&&!e.isError).length,4);
+    const opened=ends.filter(e=>e.toolName==="web_open");
+    assert.equal(opened.length,4);
+    const observed=trace().filter(t=>t.reply.startsWith("OBSERVED"));
+    assert.equal(observed.length,4);
+    if (withPython) {
+      assert.ok(opened.every(e=>!e.isError));
+      assert.deepEqual(observed.map(t=>t.reply.match(/EDITION_\d+/)?.[0]).sort(),["EDITION_0","EDITION_1","EDITION_2","EDITION_3"]);
+    } else {
+      assert.ok(observed.every(t=>t.reply.includes("编号已过期或不存在")));
+    }
+    assert.match(text(ends.find(e=>e.toolName==="bg_wait").result),/1 complete/);
+    assert.equal(readdirSync(root,{recursive:true}).filter(f=>f.endsWith(".write-lock")).length,0);
+    assert.match(text(receipt.result),/^后台工作流已提交/);
+    assert.doesNotMatch(text(receipt.result),/0 admitted/);
+    assert.ok(receipt.result.details.asyncId);
+    assert.ok(receipt.result.details.runFanoutBudget);
+  } finally {
+    env.PI_OFFLINE="1";
+    writeFileSync(worker,original);
+    rmSync(config,{force:true});
+  }
+});
+test("a failed delegation does not let the model install its own user agent",()=>{
+  const target=join(env.UD_HOME,"agent/agents/automatic-retry.md");
+  const actions=[["subagent",{agent:"unknown-fixture-role",task:"核对手册"}],
+    ["write",{path:target,content:"temporary role"}]];
+  const r=prompt(actions,{prompt:"核对手册，报告遇到的错误。"});
+  assert.equal(r[0].error,true);
+  assert.equal(existsSync(target),false);
+  assert.equal(r[1].error,true);
+  assert.match(text(r[1]),/用户级代理/);
 });
 test("delegated calls execute parent search, respect parent denial and permit nested delegation",()=>{
   const gate=join(root,"parent-check.mjs");

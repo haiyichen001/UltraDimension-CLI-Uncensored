@@ -14,6 +14,7 @@ const transport=async (input,init)=>{
   const child=last.match(/RETURN_(RED|BLUE|ITEM\d+)/);
   const delegated=body.messages.findLast(m=>m.role==="user")?.content;
   const probe=JSON.stringify(delegated??"").match(/TEST_CALL_(SEARCH|WEB|WRITE|NEST)/)?.[1];
+  const guide=JSON.stringify(delegated??"").match(/TEST_CALL_WEB_(\d+)/)?.[1];
   let action;
   if(last.includes("meticulous verification reviewer")) {
     action=JSON.stringify({issues:["fixture-defect"],suggestions:["fix fixture"],confidence:0.1});
@@ -28,7 +29,7 @@ const transport=async (input,init)=>{
     if(body.messages.at(-1).role==="tool") action="OBSERVED "+last.slice(0,500);
     else action={
       SEARCH:["search_batch",{queries:[{tool:"ls",path:"probe-dir"}]}],
-      WEB:["web_open",{url:"W9999"}],
+      WEB:["web_open",{url:guide ? "https://example.invalid/guide/"+guide : "W9999"}],
       WRITE:["write",{path:"denied.txt",content:"denied"}],
       NEST:["subagent",{agent:"scout",task:"RETURN_RED",async:false}],
     }[probe];

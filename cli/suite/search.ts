@@ -26,8 +26,6 @@ export function search(pi: ExtensionAPI) {
     const rules = [];
     if (active.includes("search_batch"))
       rules.push("多个独立的本地搜索用一次 search_batch 并查。已知路径可同轮并行 read。依赖前序结果的操作、写入和验证分步执行。");
-    if (active.includes("subagent"))
-      rules.push("需要委派独立工作时，同轮并行提交，优先一次 subagent 的 tasks 数组，每项填写 agent 和 task。只读审查用 reviewer。明确分工，避免并发写同一文件。需要立即汇总时用 async=false，逐项核对失败和遗漏。遵守用户的委派和费用限制。");
     if (rules.length) event.systemPromptOptions.sections.ud_parallel = rules.join("\n");
   });
   pi.registerTool({

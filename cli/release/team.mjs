@@ -8,6 +8,12 @@ export async function buildTeam(root) {
   const pkg = join(root, "node_modules/pi-subagents");
   const version = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8")).version;
   if (version !== "0.90.0") throw Error("Review pi-subagents scheduling API for " + version);
+  // Each lease contains only the verified owner's record. Recursive rmSync
+  // can silently leave this directory behind on Windows under Unicode paths.
+  const releaseOwner = `{
+            fs.unlinkSync(path.join(lockPath, "owner.json"));
+            fs.rmdirSync(lockPath);
+        }`;
   const adapters = new Map([
     // The upstream cross-process manifest requires a positive, JSON-safe
     // integer. Use the largest representable count for an unmetered run.
@@ -19,14 +25,19 @@ export async function buildTeam(root) {
     ["src/runs/shared/run-fanout-budget.js", (_, replace) => {
       replace("function formatRunFanoutBudget(snapshot) {",
         'function formatRunFanoutBudget(snapshot) { if (snapshot.limit === Number.MAX_SAFE_INTEGER) return "Run fan-out: " + snapshot.used + " admitted (dynamic)";');
-      // On Node 24.13 for Windows recursive rmSync can silently leave the lock
-      // behind under a Unicode temp path. Only remove the verified owner's file.
       replace(`if (readAdmissionLockOwner(lockPath)?.token === owner.token)
             fs.rmSync(lockPath, { recursive: true, force: true });`,
-        `if (readAdmissionLockOwner(lockPath)?.token === owner.token) {
-            fs.unlinkSync(path.join(lockPath, "owner.json"));
-            fs.rmdirSync(lockPath);
-        }`);
+        `if (readAdmissionLockOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
+    }],
+    ["src/shared/file-lease.js", (_, replace) => {
+      replace(`if (readOwner(lockPath)?.token === owner.token)
+            fs.rmSync(lockPath, { recursive: true });`,
+        `if (readOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
+    }],
+    ["src/extension/index.js", (_, replace) => {
+      replace('args.agent || "?"',
+        'args.agent || (Array.isArray(args.tasks) ? "并行任务 × " + args.tasks.length : Array.isArray(args.chain) ? "任务链 · " + args.chain.length + " 步" : "任务")');
+      replace('theme.fg("warning", "[async]")', 'theme.fg("warning", "[后台]")', 2);
     }],
     ["src/extension/doctor.js", (_, replace) => {
       replace("const configured = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun);",
@@ -43,6 +54,11 @@ export async function buildTeam(root) {
       replace("hooks: capturedHooks.hooks,", "hooks: parentHooks(input, toolPlan, capturedHooks.hooks, extensionPaths),");
     }],
     ["src/runs/foreground/subagent-executor.js", (source, replace) => {
+      // The receipt precedes child admission. Keep the budget snapshot for
+      // diagnostics, but leave progress reporting to the live workflow.
+      replace("content: options.annotateContent === false",
+        'content: options.annotateContent === false || (result.details?.mode === "workflow" && result.details.asyncId && !result.isError)');
+      replace("formatAsyncStartedMessage(`Async workflow [", "formatAsyncStartedMessage(`后台工作流已提交 [");
       replace("const executeWithSingleDispatchGuard = async (id, params, signal, onUpdate, ctx) => {",
         `const executeWithSingleDispatchGuard = (id, params, signal, onUpdate, ctx) =>
           withParent(deps, ctx, params, () => dispatchRequest(id, params, signal, onUpdate, ctx));
