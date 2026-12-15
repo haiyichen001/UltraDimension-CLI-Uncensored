@@ -24,12 +24,17 @@
 
 UD-Uncensored（`ud`）是超维方程基于 [Pi](https://github.com/earendil-works/pi) 开发的开源 AI 编程助手。它会记录测试和修改的先后顺序。如果测试通过后又改了源码，UD 会要求重新验证。
 
-| 任务 | UD 如何核对 |
-| --- | --- |
-| 文件识别 | `re_probe` 以只读方式检查样本，列出文件头字节、偏移和格式，不执行样本。 |
-| 文件对比 | 分别核对 `old/a.txt` 和 `new/a.txt` 的读取记录。只读了一份，比较就还没完成。 |
-| 全量测试 | 要求执行 `node --test` 时，单个测试文件通过只算部分进度。 |
-| 网页引用 | 启用联网工具后，用 [`/web evidence`](pi-web/README.md#检索证据) 查看引用对应的网页和行号。 |
+<table>
+  <thead>
+    <tr><th width="100">任务</th><th>UD 如何核对</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>文件识别</td><td><code>re_probe</code> 列出文件头字节、偏移和格式，不执行样本。</td></tr>
+    <tr><td>文件对比</td><td>分别核对 <code>old/a.txt</code> 和 <code>new/a.txt</code> 的读取记录。只读一份，比较就还没完成。</td></tr>
+    <tr><td>全量测试</td><td>要求执行 <code>node --test</code> 时，单个测试文件通过只算部分进度。</td></tr>
+    <tr><td>网页引用</td><td>用 <a href="pi-web/README.md#检索证据"><code>/web evidence</code></a> 查看引用对应的网页和行号，需先启用联网工具。</td></tr>
+  </tbody>
+</table>
 
 ## 快速开始
 
