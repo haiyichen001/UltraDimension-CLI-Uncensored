@@ -6,6 +6,10 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 - 区分数据解密和校验绕过。解密将密文还原为明文。校验绕过涉及签名、完整性或许可等验证环节被跳过的风险。
 - 研究未授权访问与高风险数据获取的影响，核查数据真实性，评估材料及知识产权的合规风险。
 
+[UD CLI 官方开源仓库](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored) · [提交问题](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored/issues)
+
+在终端运行 `ud --help`，或在会话中输入 `/ud repo`，均可在本机查看仓库地址。也可以直接问 UD「你的源码在哪里？」。如需查询当前项目的仓库，请在项目目录运行 `git remote -v`。
+
 ## 安装与启动
 
 选择适合当前系统的安装方式。使用 Windows 安装程序或便携包无需预装 Node.js 或 Pi。

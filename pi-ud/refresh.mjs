@@ -20,7 +20,9 @@ ud --offline           跳过联网检查
 ud doctor              检查本地配置
 ud --version           显示版本
 ${profile.modelHelp}
-会话中输入 /ud help 查看更多命令。`);
+
+UD CLI 开源仓库  ${profile.pkg.repository.url}
+会话中输入 /ud repo 查看仓库地址，/ud help 查看更多命令。`);
 } else if (usage) {
   console.log(usage);
 } else {

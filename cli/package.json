@@ -3,6 +3,11 @@
   "version": "3.13.0",
   "description": "UltraDimension 终端助手",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored",
+    "directory": "cli"
+  },
   "author": "Shanghai UltraDimension Technology Co., Ltd.",
   "type": "module",
   "engines": {

@@ -17,7 +17,10 @@ ud --ud-lab             在独立 Git 目录启用自动实验
 ud web install          用 uv 安装可选的联网、PDF 和视频工具
 ud web use <python>     使用已有的 Python 环境
 ud update               查看更新方式
-ud --help               显示此帮助`;
+ud --help               显示此帮助
+
+UD CLI 开源仓库  ${pkg.repository.url}
+会话中输入 /ud repo 查看仓库地址。`;
 
 async function main([command, ...rest]) {
   if (["--version","-v"].includes(command)) return console.log(title);

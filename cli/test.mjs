@@ -26,7 +26,10 @@ function run(args, opts = {}, expected = 0) {
   return r.stdout;
 }
 test("help and version do not write user files", () => {
-  assert.match(run(["--help"]),/ud --resume/);
+  const help = run(["--help"]);
+  assert.match(help,/ud --resume/);
+  assert.ok(help.includes(pkg.repository.url));
+  assert.ok(help.includes("/ud repo"));
   assert.equal(run(["--version"]).trim(),"UltraDimension " + pkg.version);
   for (const cmd of ["login","models","use","logout","doctor","web","web install","web use","update"]) {
     for (const flag of ["--help","-h"]) {
@@ -36,6 +39,17 @@ test("help and version do not write user files", () => {
     }
   }
   assert.ok(!existsSync(agent));
+});
+test("the repository command works offline without a configured model", () => {
+  const input = ["help", "repo"].map(cmd => JSON.stringify({type:"prompt", message:"/ud " + cmd})).join("\n") + "\n";
+  const output = run(["--offline","--no-session","--no-tools","--mode","rpc"], {
+    input, env: {...env, UD_HOME: join(scratch, "repo-profile")},
+  });
+  const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const notices = events.filter(e => e.method === "notify").map(e => e.message);
+  assert.ok(notices.some(text => text.includes("/ud repo")));
+  assert.ok(notices.includes(pkg.repository.url));
+  assert.ok(!events.some(e => e.type === "agent_start"));
 });
 test("bootstrap, preservation and offline update checks", () => {
   assert.match(run(["doctor"]), /Thinking xhigh/);

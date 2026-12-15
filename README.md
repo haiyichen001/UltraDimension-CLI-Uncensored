@@ -80,6 +80,13 @@ node cli/ud.mjs
 </details>
 
 <details>
+<summary>3.12.7 更新 · 随时查看 UD 的官方仓库</summary>
+
+可以直接问「你的开源仓库在哪里？」。会话内输入 `/ud repo` 可在本机显示[官方仓库](https://github.com/haiyichen001/UltraDimension-CLI-Uncensored)地址，无需发送模型请求。终端里运行 `ud --help` 也能查看。
+
+</details>
+
+<details>
 <summary>3.12.6 更新 · 长文件漏读检查和跨会话测试</summary>
 
 - 明确要求完整读取文件时，UD 会核对读取工具返回的行段，提示从第一处遗漏继续。分多句话指定输入文件时，UD 会逐个核对。只要求抽样时仍可仅读取指定行。
@@ -147,6 +154,7 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 | 在会话中输入 | 用途 |
 | --- | --- |
 | `/tasks` | 查看任务和待办步骤 |
+| `/ud repo` | 显示 UD 自己的 GitHub 地址，与当前项目的远程地址无关 |
 | `/ud analyze` | 查看最近一轮的工具调用、错误和结束原因 |
 | `/ud profile re` | 切换到文件分析模式，用 `/ud profile auto` 恢复自动选择 |
 | `/ud status` / `/ud context` | 查看当前模式或上下文用量 |
