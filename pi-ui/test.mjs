@@ -452,6 +452,56 @@ test("终端区分截断、暂停、中断、失败和重试后完成", async ()
   }
 });
 
+test("editor hints follow Pi's live expansion state, configured keys and restored sessions", async () => {
+  const {KeybindingsManager} = await import(pathToFileURL(join(pkg,"dist/core/keybindings.js")).href);
+  const keys = new KeybindingsManager();
+  let editor, expanded = false, hidden = true;
+  const handlers = loadUI({getCommands:()=>[], getSettings:()=>({hideThinkingBlock:hidden})});
+  const ctx = {
+    mode:"tui",
+    sessionManager:{getBranch:()=>[], getSessionName:()=>undefined},
+    ui:{
+      theme:{fg:(_,s)=>"\x1b[36m"+s+"\x1b[39m", bold:s=>s},
+      getToolsExpanded:()=>expanded,
+      setEditorComponent(factory) {
+        editor = factory({terminal:{rows:24}}, {borderColor:s=>s}, keys);
+      },
+      setHeader(){}, setFooter(){}, setHiddenThinkingLabel(){}, setWorkingMessage(){}, setWorkingIndicator(){},
+    },
+  };
+  const border = width => {
+    const line = editor.render(width)[0];
+    assert.equal(visibleWidth(line), width);
+    return plain(line);
+  };
+  handlers.session_start({reason:"startup"},ctx);
+  assert.match(border(80), /UltraDimension .*Ctrl\+O 展开工具输出  Ctrl\+T 展开思考/);
+  assert.match(border(42), /UD .*Ctrl\+O 展开工具  Ctrl\+T 展开思考/);
+  assert.match(border(26), /Ctrl\+O 展开工具 $/);
+  assert.doesNotMatch(border(16), /Ctrl/);
+  expanded = true;
+  assert.match(border(80), /Ctrl\+O 收起工具输出  Ctrl\+T 展开思考/);
+  hidden = false;
+  assert.match(border(80), /Ctrl\+O 收起工具输出  Ctrl\+T 收起思考/);
+  handlers.session_start({reason:"resume"},ctx);
+  assert.match(border(42), /Ctrl\+O 收起工具  Ctrl\+T 收起思考/);
+  keys.setUserBindings({"app.tools.expand":["shift+ctrl+e","f4"], "app.thinking.toggle":[]});
+  assert.match(border(80), /Shift\+Ctrl\+E 收起工具输出/);
+  assert.doesNotMatch(border(80), /Ctrl\+[OT]|思考/);
+  for (let w = 1; w <= 120; w++) {
+    const line = border(w);
+    if (line.includes("Shift")) assert.match(line,/Shift\+Ctrl\+E 收起工具/);
+  }
+  keys.setUserBindings({"app.tools.expand":[], "app.thinking.toggle":"f6"});
+  assert.match(border(80), /F6 收起思考/);
+  assert.doesNotMatch(border(80), /工具/);
+  keys.setUserBindings({});
+  editor.setText("滚动输入\n".repeat(12));
+  assert.match(border(80), /more/);
+  assert.doesNotMatch(border(80), /Ctrl/);
+  handlers.session_shutdown();
+});
+
 test("footer keeps the full model ID and labels the live UD version", async () => {
   let footer, hiddenLabel;
   const statuses = new Map([["ud", "UD · 自动 · 复核开 · 空闲"], ["ud-version", "UD v9.8.7"]]);

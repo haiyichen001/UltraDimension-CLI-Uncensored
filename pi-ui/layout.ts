@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 // UltraDimension logo sampled on a 48 × 52 dot grid, four rows of dots per cell.
@@ -48,6 +49,41 @@ export function split(left: string, right: string, width: number): string {
   if (room <= 2) return clip(right, width);
   const first = clip(left, room - 2);
   return first + " ".repeat(Math.max(0, room - visibleWidth(first))) + right;
+}
+
+interface EditorHints {
+  tools?: string;
+  thinking?: string;
+  toolsExpanded: boolean;
+  thinkingHidden: boolean;
+}
+
+function keyLabel(key: string) {
+  return key.split("+").map(part => {
+    if (part === "alt" && process.platform === "darwin") return "Option";
+    return part.charAt(0).toUpperCase() + part.slice(1);
+  }).join("+");
+}
+
+export function editorBorder(width: number, theme: Theme, border: (s: string) => string, state: EditorHints) {
+  const hint = (key: string | undefined, action: string) =>
+    key ? theme.fg("accent", keyLabel(key)) + theme.fg("muted", " " + action) : "";
+  const tools = hint(state.tools, state.toolsExpanded ? "收起工具" : "展开工具");
+  const thinking = hint(state.thinking, state.thinkingHidden ? "展开思考" : "收起思考");
+  // Keep key and action together. Give up the long brand before dropping a shortcut.
+  const brand = (name: string) => theme.fg("accent", " ● ") + theme.bold(name) + " ";
+  const title = brand("UltraDimension");
+  const pair = [tools, thinking].filter(Boolean).join("  ");
+  const minRule = 2;
+  const fits = (left: string, right: string) => visibleWidth(left) + minRule + visibleWidth(right) <= width;
+  const chosen = [pair, tools, thinking].find(text => text && fits("", " " + text + " "));
+  let right = chosen ? " " + chosen + " " : "";
+  if (tools && chosen === pair) {
+    const full = " " + tools + theme.fg("muted", "输出") + (thinking ? "  " + thinking : "") + " ";
+    if (fits(title, full)) right = full;
+  }
+  const left = [title, brand("UD")].find(name => fits(name, right)) ?? "";
+  return left + border("─".repeat(width - visibleWidth(left) - visibleWidth(right))) + right;
 }
 
 type RGB = [number, number, number];

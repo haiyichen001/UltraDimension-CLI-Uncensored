@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
-import { CustomEditor, keyText, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { clean, clip, elapsedTime, hideSkillWarnings, split, welcome, workingFrames, type SessionInfo } from "./layout.ts";
+import { clean, clip, editorBorder, elapsedTime, hideSkillWarnings, split, welcome, workingFrames, type SessionInfo } from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
 import { answerText, renderReply } from "./reply.ts";
@@ -30,7 +30,7 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
   let compactHeader = false;
   let run: {
-    start: number; tools: number; pending: number; errors: number; thinking: boolean; phase: string;
+    start: number; tools: number; pending: number; errors: number; phase: string;
     outcome: string; first: string | null;
   } | undefined;
   let clock: NodeJS.Timeout | undefined;
@@ -79,15 +79,21 @@ export default function ui(pi: ExtensionAPI) {
       };
     });
 
-    class BrandEditor extends CustomEditor {
-      protected renderTopBorder(width: number, hidden: number) {
-        if (hidden || width < 26) return super.renderTopBorder(width, hidden);
-        const theme = ctx.ui.theme;
-        const title = theme.fg("accent", " ● ") + theme.bold("UltraDimension") + " ";
-        return title + this.borderColor("─".repeat(width - visibleWidth(title)));
+    ctx.ui.setEditorComponent((tui, theme, keys) => {
+      class BrandEditor extends CustomEditor {
+        protected renderTopBorder(width: number, hidden: number) {
+          if (hidden) return super.renderTopBorder(width, hidden);
+          // Read host state at render time so shortcuts, /settings and resume agree.
+          return editorBorder(width, ctx.ui.theme, this.borderColor, {
+            tools: keys.getKeys("app.tools.expand")[0],
+            thinking: keys.getKeys("app.thinking.toggle")[0],
+            toolsExpanded: ctx.ui.getToolsExpanded(),
+            thinkingHidden: pi.getSettings().hideThinkingBlock ?? false,
+          });
+        }
       }
-    }
-    ctx.ui.setEditorComponent((tui, theme, keys) => new BrandEditor(tui, theme, keys));
+      return new BrandEditor(tui, theme, keys);
+    });
     ctx.ui.setWorkingIndicator({
       frames: workingFrames(),
       intervalMs: 150,
@@ -147,7 +153,7 @@ export default function ui(pi: ExtensionAPI) {
     compactHeader = true;
     ctx.ui.setWidget("ud-summary", undefined);
     const start = performance.now();
-    run = { start, tools: 0, pending: 0, errors: 0, thinking: false, phase: "处理中",
+    run = { start, tools: 0, pending: 0, errors: 0, phase: "处理中",
       outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null };
     const tick = () => {
       if (run) ctx.ui.setWorkingMessage(run.phase + " · " + elapsedTime(performance.now() - start));
@@ -160,7 +166,6 @@ export default function ui(pi: ExtensionAPI) {
     switch (assistantMessageEvent.type) {
       case "thinking_start":
       case "thinking_delta":
-        run.thinking = true;
         showPhase(ctx, "思考中");
         break;
       case "text_start":
@@ -197,7 +202,6 @@ export default function ui(pi: ExtensionAPI) {
       return { ...part, text };
     });
     if (run) {
-      run.thinking ||= content.some(part => part.type === "thinking" && !!part.thinking.trim());
       run.outcome = message.stopReason === "error" ? "失败" :
         message.stopReason === "length" ? "已截断" : message.stopReason === "aborted" ? "已中断" :
         content.some(part => part.type === "text" && part.text.trim()) ? "完成" : "未收到正文";
@@ -220,18 +224,11 @@ export default function ui(pi: ExtensionAPI) {
     const duration = performance.now() - run.start;
     const stats = [label, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)),
       run.tools && "工具 " + run.tools, run.errors && "工具错误 " + run.errors].filter(Boolean).join(" · ");
-    const tools = run.tools && keyText("app.tools.expand");
-    const thinking = run.thinking && keyText("app.thinking.toggle");
-    const hints = [tools && tools + " 详情", thinking && thinking + " 思考"].filter(Boolean).join("   ");
     const color = label === "失败" ? "error" : label !== "完成" || run.errors ? "warning" : "dim";
     resetRun();
     ctx.ui.setWorkingMessage("处理中");
     ctx.ui.setWidget("ud-summary", (_, theme) => ({
-      render: width => {
-        const left = theme.fg(color, " " + stats);
-        return [hints && visibleWidth(left) + visibleWidth(hints) + 4 <= width
-          ? split(left, theme.fg("dim", hints + " "), width) : clip(left, width)];
-      },
+      render: width => [clip(theme.fg(color, " " + stats), width)],
       invalidate() {},
     }));
   });

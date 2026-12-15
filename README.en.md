@@ -173,6 +173,13 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details>
+<summary>New in 3.14.1 · Shortcut hints on the input border</summary>
+
+New and resumed sessions show how to expand tool output (`Ctrl+O`) and reasoning (`Ctrl+T`). Each hint changes to “collapse” when its content is open. The hints follow your key bindings and prioritize tool output in narrow terminals.
+
+</details>
+
+<details>
 <summary>New in 3.14.0 · Subagents follow the current session</summary>
 
 The seven built-in Pi roles inherit the current model, reasoning effort, conversation history and enabled tools by default. New tasks pick up changes to the session. Research and evidence review use UD Web.
