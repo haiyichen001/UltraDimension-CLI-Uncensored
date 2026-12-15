@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { basename, posix, resolve } from "node:path";
 import type { Assessment } from "./core.ts";
 
 // Normalize only Node TAP's own timing fields when comparing failed runs.
@@ -108,7 +108,7 @@ const advice =
   /先问|等我|确认后|暂停|先别|只(?:要|需|给|说|解释|分析|回答|讨论|做计划)|仅(?:需|给|说)|不要执行|不要动手|不要操作|怎么|如何|为什么|能否|是否可以|\b(?:how|why|don't|wait|plan only)\b/iu;
 const writing =
   /翻译|译成|总结|摘要|概括|改写|润色|撰写|起草|写一|提取|整理成|列出|归纳|计算|换算|\b(?:translate|summarize|rewrite|calculate)\b/iu;
-const localObject = /文件|目录|仓库|本地|代码|项目|测试|文档|表格|报告|README|[\w-]+\.\w+/iu;
+const localObject = /文件|目录|仓库|本地|代码|项目|测试|文档|表格|报告|README|[\p{L}\p{N}_-]+\.\w+/iu;
 const localAction =
   /读取|查看|检查|核对|整理|生成|创建|更新|写入|保存|修改|分析|统计|汇总|比较|对比|转换|校对|处理|合并|提取|实现|补齐|排查|定位|\b(?:read|compare|check|update|edit|write)\b/iu;
 
@@ -128,6 +128,41 @@ function adviceOnly(ask: string): boolean {
     /^(?:你|UD(?:-Uncensored)?)?\s*(?:现在|到底|主要|最)?(?:能|会|可以|擅长|支持|主打).{0,60}(?:什么|啥|吗|么)$/iu.test(s));
 }
 
+const testRunner = /^(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?test|(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?(?:pytest|unittest)|(?:go|cargo)\s+test|(?:npx\s+)?(?:vitest|jest)|node(?:\s+--[\w-]+(?:=[^\s;&|]+)?)*?\s+--test)(?![\w-])/iu;
+
+function runner(text: string) {
+  const match = testRunner.exec(text)?.[0].toLowerCase().replace(/\s+/gu, " ");
+  return match?.replace(/^npx |^python\S* -m /u, "").replace(/ run test$/u, " test").replace(/^node .+ --test$/u, "node --test");
+}
+
+function requestedRunner(ask: string) {
+  for (const m of ask.matchAll(/(?:运行|执行|跑|\brun\b)\s*(?:一下)?\s*[\x60"']?/giu)) {
+    const name = runner(ask.slice(m.index + m[0].length));
+    if (name) return name;
+  }
+}
+
+function requestsTestRun(ask: string) {
+  return /(?:运行|跑|执行).{0,8}测试|run tests/iu.test(ask) || !!requestedRunner(ask);
+}
+
+const shellOperators = (command: string) => command.replace(/"(?:\\.|[^"\\])*"|'[^']*'|\\./gu, " ");
+
+function executedRunner(command: string) {
+  // Only a test whose exit status is returned can establish success.
+  const last = shellOperators(command).replace(/\d*>&\d+/gu, "").split(/[;&|\n]/u).map(s=>s.trim()).filter(Boolean).at(-1);
+  if (!last || /(?:^|\s)(?:--version|--help|--collect-only|--listTests|-h)(?:\s|$)/iu.test(last)) return;
+  return runner(last);
+}
+
+// Ignore shell literals when looking for operators. An arrow in a script or
+// a descriptor duplication is not a filesystem redirect.
+function mayWrite(command: string) {
+  const shell = shellOperators(command);
+  return /(?<!=)>(?!&)|\b(?:tee|set-content|add-content|out-file)\b|sed -i/iu.test(shell) ||
+    /\b(?:writeFileSync|write_text|write_bytes|apply_patch)\b/iu.test(command);
+}
+
 // Recognizing a promise and deciding whether tools may be used are separate.
 export function localWork(prompt: string) {
   const ask = requestText(prompt);
@@ -139,6 +174,7 @@ export function localWork(prompt: string) {
   )
     return false;
   return (
+    requestsTestRun(ask) ||
     (localObject.test(ask) && localAction.test(ask)) ||
     /修复|修好|重构|编译|跑.{0,8}测试|(?:运行|执行).{0,8}(?:脚本|测试)|\b(?:fix|refactor|build|run tests|read the file)\b/iu.test(
       ask,
@@ -188,8 +224,15 @@ function requestedReads(ask: string) {
       1,
     )[0];
   if (!clause || /(?:任选|任意|其中一个|或者|示例|例如|不读|跳过|\bor\b)/iu.test(clause)) return [];
-  const names =
-    clause.match(/[\w-]+(?:\.[\w-]+)*\.(?:txt|md|csv|tsv|json|log|ya?ml|py|[cm]?[jt]sx?)\b/giu) ?? [];
+  const names: string[] = [];
+  const path = /["'“\x60]([^"'”\x60\n]+)["'”\x60]|((?:[a-z]:)?[\p{L}\p{N}\p{M}_.\\/-]+\.(?:txt|md|csv|tsv|json|log|ya?ml|py|[cm]?[jt]sx?))\b/giu;
+  const inputs = clause.replace(/^\s*(?:以下|这两个|两个)?文件[：:]?/u, "")
+    .replace(/(\.\w{1,5})(?:和|与|及)(?=[^\s，。；]+\.)/gu, "$1 ");
+  for (const m of inputs.matchAll(path)) {
+    const value = m[1] ?? m[2];
+    if (/\.(?:txt|md|csv|tsv|json|log|ya?ml|py|[cm]?[jt]sx?)$/iu.test(value))
+      names.push(posix.normalize(value.replaceAll("\\", "/")));
+  }
   return [...new Set(names)];
 }
 const blocker =
@@ -225,7 +268,11 @@ export class Work {
   lastComparison = "";
   private evidence = new Set<string>();
   private requestTests: boolean;
+  private runner?: string;
   private textTask: boolean;
+  private translation: boolean;
+  private literal: boolean;
+  private cwd: string;
   textOnly = false;
   steps = new Set<string>();
   observed = new Set<string>();
@@ -243,8 +290,11 @@ export class Work {
   interrupted = false;
   compacted = false;
 
-  constructor(prompt: string) {
+  constructor(prompt: string, cwd = process.cwd()) {
+    this.cwd = cwd;
     this.ask = requestText(prompt);
+    this.literal = /原样(?:输出|返回|复述)|逐字(?:输出|返回)|\bverbatim\b/iu.test(this.ask);
+    this.translation = /翻译|译成|译为|\btranslate\b/iu.test(this.ask);
     this.restricted = involvesRemote(prompt) || sensitiveAction(prompt);
     this.local = localWork(prompt);
     this.reads = this.local ? requestedReads(this.ask) : [];
@@ -253,7 +303,8 @@ export class Work {
       /node --test\b/iu.test(this.ask) &&
       /全测|全量测试|全部测试|所有测试|full (?:test )?suite/iu.test(this.ask);
     this.requestTests =
-      this.local && (this.fullNodeTest || /(?:运行|跑|执行).{0,8}测试|run tests/iu.test(this.ask));
+      this.local && (this.fullNodeTest || requestsTestRun(this.ask));
+    this.runner = requestedRunner(this.ask);
     this.textTask =
       !this.local &&
       !this.restricted &&
@@ -368,17 +419,13 @@ export class Work {
     if (
       name === "browser_local" &&
       /(?:浏览器|页面|表单|HTML)测试/iu.test(this.ask) &&
-      !/单元测试|全量|所有测试|全部测试|npm test|pytest|--test/iu.test(this.ask)
+      !this.runner && !/单元测试|全量|所有测试|全部测试|npm test|pytest|--test/iu.test(this.ask)
     ) {
       const result = details as { checks?: number; blocked?: number } | undefined;
       this.testsPassed = !failed && result?.blocked === 0 && (result.checks ?? 0) > 0;
     }
-    if (
-      command &&
-      /(?:^|[;&|]\s*|\s)(?:npm (?:run )?test|pnpm test|yarn test|pytest|unittest|go test|cargo test|vitest|jest|--test)\b/iu.test(
-        command,
-      )
-    ) {
+    const tested = command && executedRunner(command);
+    if (command && tested) {
       this.lastNodeTest = /^node\s+(?:\S+\s+)*--test(?:\s|$)/u.test(command.trim());
       const whole = /^node\s+--test(?:\s+--test-reporter=[\w-]+)?$/u.test(command.trim());
       const ok =
@@ -404,7 +451,7 @@ export class Work {
           : undefined;
       this.lastComparison = comparison ?? "";
       if (ok) this.ineffectiveEdits = 0;
-      this.testsPassed = ok && (!this.fullNodeTest || whole);
+      this.testsPassed = ok && (!this.fullNodeTest || whole) && (!this.runner || this.runner === tested);
       const module = /^node\s+--test\s+(?:[\w./-]+\/)?([\w-]+)\.test\.[cm]?[jt]sx?$/u.exec(command.trim())?.[1];
       if (module) {
         if (ok) {
@@ -428,23 +475,25 @@ export class Work {
       if (doc) this.moduleDocs.add(doc);
     }
     if (name === "read" && path) {
-      this.evidence.add(basename(path));
-      this.rememberBrief(path.replace(/^\.\//u, ""), id, text);
+      const file = this.recordRead(path);
+      this.rememberBrief(file, id, text);
+    }
+    if (name === "bash" && command) {
+      // Only accept a direct read of one named input, not arbitrary shell success.
+      const direct = /^(?:cat|type|get-content(?:\s+-literalpath)?)\s+(?:"([^"$]+)"|'([^']+)'|([^\s;&|<>$\x60]+))$/iu.exec(command.trim());
+      if (direct) this.recordRead(direct[1] ?? direct[2] ?? direct[3]);
     }
     this.succeeded.add(name);
     if (
       output ||
       name === "edit" ||
       name === "write" ||
-      (command &&
-        /(?:>|\b(?:tee|set-content|add-content|out-file|writeFileSync|write_text|write_bytes|apply_patch)\b|sed -i)/iu.test(
-          command,
-        ))
+      (command && mayWrite(command))
     ) {
       this.failedTest = undefined;
       this.lastComparison = "";
       this.ineffectiveEdits = 0;
-      if (!path || basename(path) === this.brief?.file) {
+      if (!path || (this.brief && this.sameFile(path, this.brief.file))) {
         this.brief = undefined;
         this.checkedModules.clear();
         this.moduleDocs.clear();
@@ -604,6 +653,18 @@ export class Work {
       return "本轮没有足够的直接证据核实该对象的硬件规格。项目清单和搜索摘要不能证明对象对应关系，具体配置未确认。";
   }
 
+  private sameFile(a: string, b: string) {
+    const key = (s: string) => resolve(this.cwd, s.replaceAll("\\", "/"));
+    const left = key(a), right = key(b);
+    return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+  }
+
+  private recordRead(path: string) {
+    const file = this.reads.find(name => this.sameFile(path, name)) ?? path;
+    this.evidence.add(file);
+    return file;
+  }
+
   private unread() {
     return this.reads.filter((name) => !this.evidence.has(name));
   }
@@ -613,6 +674,7 @@ export class Work {
   inspect(text: string, assessment: Assessment): Assessment & { replace?: boolean } {
     this.reason = this.missing = "";
     if (this.interrupted || assessment.label !== "answer" || adviceOnly(this.ask)) return assessment;
+    if (this.literal && this.goal.includes(text.trim())) return assessment;
     // Some models copy the terminal's diagnostic verbatim into their next
     // answer. Only discard that exact marker when matching blockers. Actual
     // missing inputs, permissions or instructions elsewhere remain binding.
@@ -622,7 +684,10 @@ export class Work {
     );
     const report = this.requestTests && this.checkedModules.size ? testReport(text) : text;
     const prose = proseOnly(report);
-    const promise = promisedAction(text);
+    // A translated first-person statement is already a deliverable. Keep
+    // retrying a preface which merely announces the translation itself.
+    const preface = /(?:开始|准备|马上|接下来|现在|为你).{0,12}(?:翻译|译成)|\b(?:will|let me|i'll)\s+(?:now\s+)?translate\b/iu.test(prose);
+    const promise = promisedAction(text) && (!this.translation || !this.textTask || preface);
     const repair =
       this.local &&
       this.requestTests &&
@@ -646,7 +711,7 @@ export class Work {
     )
       this.missing = "分项测试 " + JSON.stringify(missingModule) + " 的通过";
     if (warning && !this.missing) return { label: "unverified", reason: warning, replace: true };
-    if (!this.missing && !blocked && !this.failures && !this.succeeded.has("bash") && this.unread().length)
+    if (!this.missing && !blocked && !/读取失败|未读[到取]/u.test(prose) && this.unread().length)
       this.missing = "指定文件的读取";
     if (
       !this.missing &&

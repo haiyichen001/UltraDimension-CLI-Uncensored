@@ -109,6 +109,7 @@ test("单独问候与包含任务的输入分开处理", () => {
 
 test("诊断只保留固定分类，不写入完整错误或请求数据", () => {
   assert.equal(failureKind("read ECONNRESET private-text"), "连接错误 ECONNRESET");
+  assert.equal(failureKind("Connection error. certificate has expired (CERT_HAS_EXPIRED)"), "服务证书已过期，请联系服务商更新证书");
   assert.equal(failureKind("connect ECONNREFUSED hidden-host"), "连接错误 ECONNREFUSED");
   assert.equal(failureKind("context_length_exceeded secret"), "上下文超限");
   assert.equal(failureKind("SSH 模型请求失败（退出码 1）"), "模型连接失败");
@@ -280,6 +281,62 @@ test("浏览器测试只接受实际通过的页面断言，快照文字不能�
   full.result("browser_local", "快照", false, "", ok);
   assert.equal(full.testsPassed, false);
 });
+test("指定读取的输入按路径核对，其他命令和同名文件不能替代", () => {
+  for (const [ask, first, second] of [
+    ["读取 old/a.txt 和 new/a.txt 并对比", "old/a.txt", "new/a.txt"],
+    ["读取文件 说明.md 和 规格.md 并对比", "说明.md", "规格.md"],
+    ["读取 old\\说明.md 和 new\\说明.md 并对比", "old/说明.md", "new/说明.md"],
+    ['读取 "one file.txt" 和 "two files.txt" 并对比', "one file.txt", "two files.txt"],
+  ]) {
+    const w = new Work(ask);
+    const check = () => w.inspect("二者一致。", assess("二者一致。")).label;
+    w.commands.set("v", "node --version");
+    w.result("bash", "v24", false, "v");
+    w.paths.set("r", "./" + first);
+    w.result("read", "a", false, "r");
+    assert.equal(check(), "unfinished", ask);
+    w.paths.set("r", second);
+    w.result("read", "b", false, "r");
+    assert.equal(check(), "answer");
+  }
+});
+
+test("要求运行测试命令时检查执行记录，保留用法咨询", () => {
+  for (const command of ["npm test", "npm run test", "node --test", "pnpm test", "pytest", "go test ./..."]) {
+    const w = new Work("请运行 " + command);
+    assert.notEqual(w.inspect("测试通过。", assess("测试通过。")).label, "answer", command);
+    w.commands.set("t", command);
+    w.result("bash", "10 passed", false, "t");
+    assert.equal(w.inspect("测试通过。", assess("测试通过。")).label, "answer", command);
+  }
+  assert.equal(localWork("怎么运行 npm test？"), false);
+  assert.equal(localWork("解释 npm test 的作用"), false);
+  for (const cmd of ["pytest", "npm test -- --version", "echo 'ok; npm test'", "npm test || echo failed"]) {
+    const w = new Work("请运行 npm test");
+    w.commands.set("cmd", cmd);
+    w.result("bash", "ok", false, "cmd");
+    assert.equal(w.testsPassed, false, cmd);
+  }
+});
+
+test("区分箭头函数、比较表达式和真正的重定向", () => {
+  const w = new Work("请修复项目代码并运行测试");
+  const shell = (cmd: string) => {
+    w.commands.set("b", cmd);
+    w.result("bash", "ok", false, "b");
+  };
+  shell("npm test");
+  for (const cmd of ['node -e "console.log([1].map(x=>x*2))"', "node -e 'console.log(3>2)'", "echo a 2>&1"]) {
+    shell(cmd);
+    assert.equal(w.possibleWrite, false);
+    assert.equal(w.testsPassed, true);
+    assert.match(w.unverified("已经修复。")!, /文件变更/);
+  }
+  shell('echo done > "test result.txt"');
+  assert.equal(w.possibleWrite, true);
+  assert.equal(w.testsPassed, false);
+});
+
 test("修改后的测试必须重新验证", () => {
   const w = new Work("修复项目并运行测试");
   w.result("read", "README", false);

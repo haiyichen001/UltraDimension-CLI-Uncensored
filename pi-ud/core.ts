@@ -10,7 +10,7 @@ export function isLoopback(url: URL): boolean {
 }
 
 export const provider = "ud-a100";
-export const revision = "3.12.4";
+export const revision = "3.12.5";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -42,6 +42,7 @@ export function greetingOnly(text: string): boolean {
 
 // Only return fixed labels. Provider errors may contain prompt text or credentials.
 export function failureKind(detail = ""): string {
+  if (/CERT_HAS_EXPIRED|certificate has expired/iu.test(detail)) return "服务证书已过期，请联系服务商更新证书";
   const code = /\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE)\b/iu.exec(detail);
   if (code) return "连接错误 " + code[1].toUpperCase();
   if (/context (?:length|window)|context_length_exceeded|上下文超限/iu.test(detail)) return "上下文超限";

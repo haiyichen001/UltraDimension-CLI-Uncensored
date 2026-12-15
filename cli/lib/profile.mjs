@@ -1,4 +1,4 @@
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -60,6 +60,48 @@ async function question(prompt, hidden = false) {
   finally { rl.close(); if (hidden) process.stderr.write("\n"); }
 }
 const stateFile = id => "ud/providers/" + id + ".json";
+
+// Older installations kept one provider's settings in a shared file. Resolve
+// it locally before any network request, including launches with --model.
+export function migrateProviderState() {
+  const source = "ud/cloud.json";
+  const legacy = read(source);
+  if (!legacy.baseUrl) return;
+  const providers = read("models.json").providers ?? {};
+  const contexts = {...legacy.contexts};
+  if (legacy.context) {
+    const c = legacy.context;
+    const model = c.key?.slice(c.key.indexOf("/") + 1);
+    if (!model || (contexts[model] && !isDeepStrictEqual(contexts[model],c)))
+      throw Error("旧版模型配置冲突，未迁移");
+    // The previous distribution supplied deployment-specific defaults. Retain
+    // these until explicit server limits or a user override are available.
+    contexts[model] = {...c,customWindow:c.customWindow ?? (c.serverWindow ? undefined : c.window),
+      customOutput:c.customOutput ?? (c.serverOutput ? undefined : c.output)};
+  }
+  const candidates = Object.entries(providers).filter(([id, config]) =>
+    /^[a-z][a-z0-9_-]{0,63}$/.test(id) && config.baseUrl === legacy.baseUrl &&
+    (config.api ?? "openai-completions") === (legacy.api ?? "openai-completions") &&
+    Object.entries(contexts).every(([model,c])=>!c.key || c.key === id + "/" + model));
+  if (candidates.length !== 1)
+    throw Error("无法唯一匹配旧版服务配置，请核对服务名称、地址和协议。原配置已保留。");
+  const [id,config] = candidates[0];
+  const target = stateFile(id);
+  const state = {...legacy,api:config.api,contexts};
+  delete state.context;
+  const serialized = JSON.stringify(state,null,2) + "\n";
+  if (existsSync(join(agent,target))) {
+    if (!isDeepStrictEqual(read(target),JSON.parse(serialized)))
+      throw Error("新旧服务配置冲突，未覆盖 " + id);
+  } else {
+    write(target,serialized);
+  }
+  // The new file is durable first. A retry after an interrupted migration
+  // can finish archiving an identical source without restoring logged-out users.
+  const original = join(agent,source);
+  renameSync(original,original + ".bak-" + randomUUID());
+}
+
 function profile(id) {
   const state = read(stateFile(id)), settings = read("settings.json"), models = read("models.json");
   const auth = read("auth.json");
@@ -117,9 +159,7 @@ async function mergeCatalog(p, rows, requested) {
     if (config.api === "openai-completions" && target.reasoning)
       target.compat = {supportsReasoningEffort:true,...target.compat};
     const holder = {context:contexts[row.id]};
-    if (overrides.contextWindow) target.contextWindow = overrides.contextWindow;
-    if (overrides.maxTokens) target.maxTokens = overrides.maxTokens;
-    applyModelContext(id,target,settings,holder,row.discovered === false ? undefined : row,info.defaults);
+    applyModelContext(id,target,settings,holder,row.discovered === false ? undefined : row,info.defaults,overrides);
     contexts[row.id] = holder.context;
     existing.set(row.id,target);
   }
@@ -253,6 +293,21 @@ export function signedIn() {
     if (id === current) active = Boolean(auth[id]?.key);
   }
   return active;
+}
+
+export async function diagnostics() {
+  const auth = signedIn();
+  const limits = await syncContext(false);
+  const config = read(runtime);
+  const settings = read("settings.json");
+  return [
+    "Thinking " + (settings.defaultThinkingLevel ?? "自动"),
+    ...(settings.defaultModel ? ["默认模型 " + settings.defaultProvider + "/" + settings.defaultModel] : []),
+    ...(limits ? ["上下文 " + limits.contextWindow + " tokens · 单次输出上限 " + limits.maxTokens] : []),
+    ...Object.entries(read("ud/components.json")).map(([name,version])=>name.replace(/^pi-/, "")+" "+version),
+    "默认服务 " + (auth ? "已配置" : "未配置，运行 ud login"),
+    "UD Web " + (config.python ? existsSync(config.python) ? "已配置" : "缺少解释器" : "可选，运行 ud web install")
+  ];
 }
 
 export async function modelsCommand(args) {

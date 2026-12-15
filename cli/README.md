@@ -14,7 +14,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.12.4.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.12.4.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.12.5.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.12.5.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -22,6 +22,8 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 
 配置和会话保存在 `~/.ud/agent`，可用绝对路径环境变量 `UD_HOME` 更改根目录。内置扩展和主题随发行版同步，其他配置保留。
 非交互登录请用 `--base-url` 指定地址，并用 `--key-stdin` 从标准输入读取密钥。更换目标地址前请先退出登录。
+
+从旧版升级到 3.12.5 时，UD 会在本机核对旧服务的名称、地址和协议。匹配成功后，模型设置会按服务商分别保存，旧文件保留为同目录的 `.bak-…` 备份。凭据位置不变。出现配置冲突时，先核对两个配置的归属，再重试。请勿公开配置或备份。运行 `ud doctor` 只检查本地配置，服务的连通性需通过实际请求确认。
 
 核对新版文件来源后运行 `ud update <setup.exe或tgz文件> <SHA256>`，或将新版便携包解压到独立目录，测试后切换 PATH。回退时安装旧版。
 卸载使用 Windows 已安装应用或 `npm uninstall -g @ultradimension/cli`。便携版移除解压目录及相关 PATH 项。卸载保留个人数据。
@@ -54,7 +56,7 @@ ud logout --provider lab
 
 ## 扩展用法
 
-底栏首行显示所选模型的完整名称，第二行用统一的蓝灰色显示 `UD v3.12.4 Uncensored`。切换到不带该后缀的模型时，标记随之隐藏。五格动画旁每秒更新本次任务用时，完成或中断后保留总用时。
+底栏首行显示所选模型的完整名称，第二行用统一的蓝灰色显示 `UD v3.12.5 Uncensored`。切换到不带该后缀的模型时，标记随之隐藏。五格动画旁每秒更新本次任务用时。结束时显示总用时，并区分完成、暂停、截断、中断和失败。
 
 自动标题概括动作和对象，例如 `修复会话恢复`，整条最多 10 个字符，英文、数字和空格也计入。发出提问后先在本机提取目标，任务运行时即可更新标题，成功后保存到会话。恢复旧会话时，如果标题缺失或曾被截断，UD 会从最近的有效提问重新提取预览。用 `/name 自定义标题` 手动命名后，自动命名不会覆盖它。
 

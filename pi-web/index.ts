@@ -470,7 +470,11 @@ export default function web(pi: ExtensionAPI) {
     if (shorten) condensed = true;
     else if (retry) reminded = true;
     else if (ctx.mode === "rpc") ctx.ui.notify("UD Web · 来源核对\n" + content, "info");
-    else if (ctx.mode === "print") process.stderr.write("\n" + content + "\n");
+    else if (ctx.mode === "print") {
+      // A trailing custom message hides the assistant's answer in Pi print mode.
+      process.stderr.write("\n" + content + "\n");
+      return;
+    }
     return {
       entries: [
         ...event.entries,

@@ -6,8 +6,7 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters as plain } from "node:util";
 
 // Exercise the same terminal width rules and modules as the installed Pi.
-const pkg = process.env.UD_PI_HOME;
-if (!pkg) throw Error("Set UD_PI_HOME to the installed Pi package directory");
+const pkg = process.env.UD_PI_HOME || join(import.meta.dirname, "../cli/node_modules/@earendil-works/pi-coding-agent");
 const fromPi = createRequire(join(pkg, "package.json"));
 registerHooks({
   resolve(name, ctx, next) {
@@ -335,6 +334,34 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   assert.equal(tick, undefined);
   handlers.agent_start({}, {mode:"rpc"});
   assert.equal(tick, undefined);
+});
+
+test("终端区分截断、暂停、中断、失败和重试后完成", async () => {
+  const {default: ui} = await import("./index.ts");
+  const handlers = {};
+  ui({on:(name, fn)=>{handlers[name]=fn;}, registerToolRenderer() {}});
+  let summary;
+  let leaf;
+  const ctx = {mode:"tui", ui:{setWorkingMessage(){}, setWidget(_, widget) {
+    summary = widget?.(null, {fg:(_, s)=>s}).render(80)[0].trim();
+  }}};
+  ctx.sessionManager = {getLeafId:()=>leaf?.id, getLeafEntry:()=>leaf};
+  for (const [reasons, label] of [
+    [["length"],"已截断"], [["stop","pause"],"已暂停"], [["error"],"失败"],
+    [["length","stop"],"完成"], [["error","stop"],"完成"], [["aborted"],"已中断"],
+    [["stop","appended"],"已暂停"],
+  ]) {
+    leaf = undefined;
+    handlers.agent_start({},ctx);
+    if (reasons.at(-1) === "appended") {
+      leaf = {id:"notice",type:"custom_message",customType:"ud-paused"};
+      reasons.pop();
+    }
+    for (const stopReason of reasons) handlers.message_end({message:stopReason==="pause"
+      ? {role:"custom",customType:"ud-paused"} : {role:"assistant",stopReason,usage:{totalTokens:3}}},ctx);
+    handlers.agent_settled({aborted:reasons.includes("aborted")},ctx);
+    assert.equal(summary.split(" · ")[0],label);
+  }
 });
 
 test("footer keeps the full model ID and labels the live UD version", async () => {

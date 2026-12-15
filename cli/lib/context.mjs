@@ -33,7 +33,7 @@ export function compactionBudget(contextWindow) {
 
 // Only update the signed-in model and values previously managed by UD.
 // Keep the last explicit server limits across incomplete responses and outages.
-export function applyModelContext(provider, model, settings, state, entry, defaults) {
+export function applyModelContext(provider, model, settings, state, entry, defaults, limits = {}) {
   const key = provider + "/" + model.id;
   const prev = state.context?.key === key ? state.context : {};
   const metadata = entry?.id === model.id ? endpointLimits(entry) : {};
@@ -41,8 +41,9 @@ export function applyModelContext(provider, model, settings, state, entry, defau
   const serverOutput = metadata.maxTokens ?? prev.serverOutput;
   const customWindow = valid(model.contextWindow) && model.contextWindow !== prev.window;
   const customOutput = valid(model.maxTokens) && model.maxTokens !== prev.output;
-  const configured = customWindow ? model.contextWindow : prev.customWindow;
-  const requested = customOutput ? model.maxTokens : prev.customOutput;
+  // An explicit CLI cap is still a cap when it equals the last observed server limit.
+  const configured = limits.contextWindow ?? (customWindow ? model.contextWindow : prev.customWindow);
+  const requested = limits.maxTokens ?? (customOutput ? model.maxTokens : prev.customOutput);
   model.contextWindow = smallest([serverWindow, configured]) ?? defaults.contextWindow;
   const output = smallest([serverOutput, requested]) ?? defaults.maxTokens;
   model.maxTokens = Math.min(output, Math.max(1, Math.floor(model.contextWindow / 4)));

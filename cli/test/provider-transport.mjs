@@ -29,7 +29,7 @@ const transport = async (input,init={}) => {
   const event=(type,fields={})=>chunks.push("event: "+type+"\ndata: "+JSON.stringify({type,...fields})+"\n\n");
   const data=obj=>chunks.push("data: "+JSON.stringify(obj)+"\n\n");
   if (url.pathname.endsWith("/chat/completions")) {
-    data({id:"msg",object:"chat.completion.chunk",choices:[{index:0,delta:{role:"assistant",content:"SAMPLE_OK"},finish_reason:"stop"}]});
+    data({id:"msg",object:"chat.completion.chunk",choices:[{index:0,delta:{role:"assistant",content:process.env.UD_TEST_REPLY??"SAMPLE_OK"},finish_reason:"stop"}]});
     chunks.push("data: [DONE]\n\n");
   } else if (url.pathname.endsWith("/messages")) {
     const usage={input_tokens:5,output_tokens:1};

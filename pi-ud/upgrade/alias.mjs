@@ -55,13 +55,22 @@ scripts[".ps1"] = scripts[".ps1"].replace("#!/usr/bin/env pwsh\n",
   "  if ($MyInvocation.ExpectingInput) { $input | " + refresh + " @args } else { " + refresh + " @args }\n" +
   "  exit $LASTEXITCODE\n}\n");
 scripts[""] = scripts[""].replace('case "$1" in ', 'case "$1" in login|logout|models|use) exec '+refresh+' "$@" ;; ');
+// Recognize the previous managed launchers exactly. A failed profile check
+// must stop the launcher before Pi can open a session with stale settings.
+const modelScripts = {...scripts};
+scripts[".cmd"] = scripts[".cmd"].replace("@echo off\r\n", '@echo off\r\nif "%~1"=="doctor" goto models\r\n')
+  .replace('@"%~dp0pi.cmd" %*', 'if errorlevel 1 exit /b %errorlevel%\r\n@"%~dp0pi.cmd" %*');
+scripts[".ps1"] = scripts[".ps1"].replace("'models','use'", "'models','use','doctor'")
+  .replace("if ($args[0] -cin @('--help'", "if ($LASTEXITCODE -ne 0 -or $args[0] -cin @('--help'");
+scripts[""] = scripts[""].replace("models|use)", "models|use|doctor)")
+  .replace(' "$@"\nexec ', ' "$@" || exit $?\nexec ');
 for (const [suffix, after] of Object.entries(scripts)) {
   const name = "ud" + suffix;
   const path = join(prefix, name);
   if (!existsSync(join(prefix, "pi" + suffix))) throw Error("找不到对应的 Pi 入口 " + suffix);
   const before = readFileSync(path, "utf8");
   if (before === after) continue;
-  if (before !== oldScripts[suffix] && before !== legacy[suffix] && before !== previous[suffix] &&
+  if (before !== modelScripts[suffix] && before !== oldScripts[suffix] && before !== legacy[suffix] && before !== previous[suffix] &&
       !before.replaceAll("\\", "/").includes("/node_modules/ultradimension-cli/dist/src/cli.js"))
     throw Error("已有其他 ud 命令，未覆盖 " + path);
   changes.push({ name, path, before, after });

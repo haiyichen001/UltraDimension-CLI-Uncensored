@@ -234,7 +234,7 @@ export default async function init(pi: ExtensionAPI) {
     const evaluation = pi.getFlag("ud-eval");
     if (!evaluation && event.prompt !== reviewNote) {
       run.greeting = !event.images?.length && greetingOnly(event.prompt);
-      if (!run.greeting) run.work = new Work(event.prompt);
+      if (!run.greeting) run.work = new Work(event.prompt, ctx.cwd);
     }
     if (!evaluation) {
       const tools = run.work && !run.toolsDisabled ? event.systemPromptOptions.selectedTools : [];
@@ -293,7 +293,7 @@ export default async function init(pi: ExtensionAPI) {
       const citation = event.messages[latest + 1];
       if (citation?.role === "custom" && citation.customType === "pi-knowledge") {
         const prompt = localReference(run.question, (citation.details as { sources?: unknown })?.sources);
-        if (prompt) run.work = new Work(prompt);
+        if (prompt) run.work = new Work(prompt, ctx.cwd);
       }
     }
     const work = run.work;
@@ -712,7 +712,7 @@ export default async function init(pi: ExtensionAPI) {
       // changes to the actual conversation as another authorization.
       if (event.entries.some((e) => e.type !== "custom") && !run.work.reason)
         run.work.reason = "其他扩展已修改本轮上下文，未追加工具操作";
-      const content = run.work.decide(run.last, pi.getActiveTools(), autoContinue);
+      const content = run.work.decide(run.last, run.toolsDisabled ? [] : pi.getActiveTools(), autoContinue);
       if (content)
         return {
           entries: [

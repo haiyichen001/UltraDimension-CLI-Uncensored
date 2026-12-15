@@ -1,21 +1,20 @@
 /** Real CLI and hooks. Script an incorrect claim so the correction is reproducible. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
-const home = process.env.UD_PI_HOME;
-test("Pi CLI 原文数值写错后定位原句并更正，只补查一次", { skip: !home }, (t) => {
+const home = process.env.UD_PI_HOME || join(import.meta.dirname, "../cli/node_modules/@earendil-works/pi-coding-agent");
+function run(t: TestContext, script: string[], mode: "json" | "text") {
   const root = mkdtempSync(join(tmpdir(), "pi-cite-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const agent = join(root, "agent");
   const dir = join(agent, "extensions", "pi-web");
-  const config = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   const trace = join(root, "calls.jsonl");
   mkdirSync(dir, { recursive: true });
-  copyFileSync(join(config, "extensions/pi-web/runtime.json"), join(dir, "runtime.json"));
+  writeFileSync(join(dir, "runtime.json"), JSON.stringify({python:process.env.PI_WEB_TEST_PYTHON || "python"}));
   writeFileSync(join(dir, "worker.py"), [
     "import sys, json",
     "r = json.load(sys.stdin)",
@@ -23,11 +22,9 @@ test("Pi CLI 原文数值写错后定位原句并更正，只补查一次", { sk
     "p = dict(title='调查', url=r['url'], mime='text/html', lines=['样品数为 10 个'], links=[], retrieved='fixture')",
     "print(json.dumps(dict(pages=[p])))",
   ].join("\n"));
-  const claim = (n: number) => "样品数为 " + n + " 个 [W1](https://example.org/survey) L1";
-  const script = ["@webopen", claim(99), "@webfind", claim(10)];
   const proc = spawnSync(process.execPath, [
-    join(home!, "dist/bundle/cli.js"), "--no-context-files", "--no-extensions", "--no-session",
-    "--no-mcp", "--no-skills", "--mode", "json", "-e", join(import.meta.dirname, "../pi-ud/test/fixture.ts"),
+    join(home, "dist/bundle/cli.js"), "--no-context-files", "--no-extensions", "--no-session",
+    "--no-mcp", "--no-skills", "--mode", mode, "-e", join(import.meta.dirname, "../pi-ud/test/fixture.ts"),
     "-e", join(import.meta.dirname, "index.ts"), "--model", "ud-a100/fixture", "--tools", "web_open,web_find",
     "-p", "请核实公开调查中样品数量并标明原文。",
   ], {
@@ -36,6 +33,19 @@ test("Pi CLI 原文数值写错后定位原句并更正，只补查一次", { sk
       UD_FIXTURE_SCRIPT: JSON.stringify(script), UD_FIXTURE_TRACE: trace, UD_FIXTURE_TOOL: "1" },
   });
   assert.equal(proc.status, 0, proc.error?.message || proc.stderr);
+  return { proc, trace };
+}
+
+test("打印模式下引用提醒写入标准错误，正文保留在标准输出", (t) => {
+  const answer = "样品数为 10 个。";
+  const {proc} = run(t, ["@webopen", answer], "text");
+  assert.equal(proc.stdout.trim(), answer);
+  assert.match(proc.stderr, /答复未标注引用/);
+});
+
+test("Pi CLI 原文数值写错后定位原句并更正，只补查一次", (t) => {
+  const claim = (n: number) => "样品数为 " + n + " 个 [W1](https://example.org/survey) L1";
+  const {proc, trace} = run(t, ["@webopen", claim(99), "@webfind", claim(10)], "json");
   const events = proc.stdout.trim().split(/\r?\n/).map((s) => JSON.parse(s));
   const messages = events.filter((e) => e.type === "message_end").map((e) => e.message);
   const checks = events.filter((e) => e.type === "entry_appended" && e.entry.customType === "web-check");

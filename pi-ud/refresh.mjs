@@ -15,17 +15,24 @@ ud --continue          继续最近的会话
 ud --model <id>        选择模型
 ud --thinking <level>  选择推理档位
 ud --offline           跳过联网检查
+ud doctor              检查本地配置
 ud --version           显示版本
 ${profile.modelHelp}
 会话中输入 /ud help 查看更多命令。`);
-} else if (["login","logout","use","models"].includes(args[0])) {
+} else {
   try {
-    if (custom && basename(custom) !== "agent") throw Error("开发入口的自定义配置目录需以 agent 结尾");
-    await profile.modelCommand(args);
+    const command = ["login","logout","use","models","doctor"].includes(args[0]);
+    if (custom && basename(custom) !== "agent") {
+      if (command) throw Error("开发入口的自定义配置目录需以 agent 结尾");
+    } else {
+      profile.migrateProviderState();
+      if (args[0] === "doctor")
+        console.log(["UltraDimension " + profile.pkg.version, "Node " + process.version, ...await profile.diagnostics()].join("\n"));
+      else if (command) await profile.modelCommand(args);
+      else if (!custom && profile.mayRefresh(args)) await profile.syncContext(true);
+    }
   } catch(error) {
     console.error("ud: " + error.message);
     process.exitCode = 1;
   }
-} else if (!custom && profile.mayRefresh(args)) {
-  await profile.syncContext(true);
 }

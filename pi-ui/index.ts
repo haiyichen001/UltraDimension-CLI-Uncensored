@@ -27,7 +27,7 @@ export default function ui(pi: ExtensionAPI) {
   const titles = sessionTitles(pi);
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
   let compactHeader = false;
-  let run: { start: number; tools: number; errors: number; tokens: number; failed: boolean } | undefined;
+  let run: { start: number; tools: number; errors: number; tokens: number; outcome: string; first: string | null } | undefined;
   let clock: NodeJS.Timeout | undefined;
   function resetRun() {
     clearInterval(clock);
@@ -135,7 +135,7 @@ export default function ui(pi: ExtensionAPI) {
     compactHeader = true;
     ctx.ui.setWidget("ud-summary", undefined);
     const start = performance.now();
-    run = { start, tools: 0, errors: 0, tokens: 0, failed: false };
+    run = { start, tools: 0, errors: 0, tokens: 0, outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null };
     const tick = () => ctx.ui.setWorkingMessage("处理中 · " + elapsedTime(performance.now() - start));
     tick();
     clock = setInterval(tick, 1000).unref();
@@ -146,18 +146,30 @@ export default function ui(pi: ExtensionAPI) {
     if (event.isError) run.errors++;
   });
   pi.on("message_end", ({ message }) => {
-    if (!run || message.role !== "assistant") return;
+    if (!run) return;
+    if (message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
+    if (message.role !== "assistant") return;
     run.tokens += message.usage.totalTokens;
-    run.failed = message.stopReason === "error";
+    run.outcome = message.stopReason === "error" ? "失败" :
+      message.stopReason === "length" ? "已截断" : message.stopReason === "aborted" ? "已中断" : "完成";
   });
   pi.on("agent_settled", (event, ctx) => {
     if (!run || ctx.mode !== "tui") return;
-    titles.settled(ctx, !event.aborted && !run.failed);
-    const label = event.aborted ? "已中断" : run.failed ? "失败" : "完成";
+    // Settlement entries are appended after message_end, including UD's pause notice.
+    let entry = ctx.sessionManager?.getLeafEntry?.();
+    while (entry && entry.id !== run.first && entry.type !== "message") {
+      if (entry.type === "custom_message" && entry.customType === "ud-paused") {
+        run.outcome = "已暂停";
+        break;
+      }
+      entry = entry.parentId ? ctx.sessionManager.getEntry(entry.parentId) : undefined;
+    }
+    const label = event.aborted ? "已中断" : run.outcome;
+    titles.settled(ctx, label === "完成");
     const duration = performance.now() - run.start;
     const stats = [label, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)), "工具 " + run.tools,
       run.errors && "工具错误 " + run.errors, run.tokens.toLocaleString("en-US") + " tokens"];
-    const color = run.failed ? "error" : event.aborted || run.errors ? "warning" : "dim";
+    const color = label === "失败" ? "error" : label !== "完成" || run.errors ? "warning" : "dim";
     resetRun();
     ctx.ui.setWorkingMessage("处理中");
     ctx.ui.setWidget("ud-summary", (_, theme) => ({

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {mkdtempSync,readFileSync,writeFileSync,rmSync} from "node:fs";
+import {mkdtempSync,readFileSync,writeFileSync,rmSync,renameSync,readdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 const entry=resolve(process.env.UD_TEST_ENTRY||join(import.meta.dirname,"../ud.mjs"));
@@ -30,9 +30,62 @@ function setup(t) {
     assert.ok(events.some(e=>e.method==="notify" && e.message.includes("当前模式")),result.slice(-400));
     return events.find(e=>e.command==="get_state").data;
   };
-  return {run,read,logs,rpc};
+  return {run,read,logs,rpc,agent:join(dir,"agent")};
 }
 const flags=["--offline","--no-session","--no-context-files","--no-skills","--no-mcp","--ud-continue","off","--ud-review","off","-p","说明示例数据"];
+const manual=["login","--provider","lab","--base-url","https://lab.invalid/v1","--model","sample","--manual","--tools","off","--key-stdin"];
+test("legacy state migrates once, preserving disabled tools, budgets and logout",t=>{
+  const {run,read,logs,agent}=setup(t);
+  run(manual,"fixture");
+  const state=read("ud/providers/lab.json");
+  state.context=state.contexts.sample;
+  delete state.contexts;
+  writeFileSync(join(agent,"ud/providers/lab.json"),JSON.stringify(state));
+  renameSync(join(agent,"ud/providers/lab.json"),join(agent,"ud/cloud.json"));
+  assert.match(run(["doctor"]),/默认服务 已配置/);
+  assert.match(run(["models"]),/工具 关/);
+  assert.equal(read("ud/providers/lab.json").contexts.sample.key,"lab/sample");
+  assert.equal(readdirSync(join(agent,"ud")).filter(x=>x.startsWith("cloud.json.")).length,1);
+  run(flags);
+  assert.equal(logs()[0].tools,undefined);
+  run(["models","--refresh"],"",{UD_ROWS:JSON.stringify([{id:"sample"}])});
+  run(manual,"fixture");
+  run(["logout","--provider","lab"]);
+  assert.equal(read("auth.json").lab,undefined);
+  assert.doesNotMatch(run(["models"]),/lab\/sample/);
+});
+test("legacy profile conflicts do not overwrite either account or send requests",t=>{
+  const {run,read,logs,agent}=setup(t);
+  run(manual,"fixture");
+  const previous=read("ud/providers/lab.json");
+  const old={...previous,baseUrl:"https://other.invalid/v1"};
+  writeFileSync(join(agent,"ud/cloud.json"),JSON.stringify(old));
+  run(["models","--refresh"],"",{},1);
+  assert.deepEqual(logs(),[]);
+  assert.deepEqual(read("ud/providers/lab.json"),previous);
+  assert.deepEqual(read("ud/cloud.json"),old);
+});
+test("explicit limits equal to current server values remain pinned after refresh",t=>{
+  const {run,read}=setup(t);
+  const limits=n=>({UD_ROWS:JSON.stringify([{id:"sample",context_window:n,max_output_tokens:n/8}])});
+  const login=manual.filter(a=>a!=="--manual");
+  run(login,"fixture",limits(32768));
+  run([...login,"--context-window","32768","--max-output","4096"],"fixture",limits(32768));
+  for(const n of [65536,65536,16384,65536]){
+    run(["models","--refresh"],"",limits(n));
+    const m=read("models.json").providers.lab.models[0];
+    assert.equal(m.contextWindow,Math.min(n,32768));
+    assert.equal(m.maxTokens,Math.min(n/8,4096));
+  }
+});
+test("disabled tools never trigger a request to execute a local step",t=>{
+  const {run,logs}=setup(t);
+  run(manual,"fixture");
+  run(["--offline","--no-session","--no-context-files","--no-skills","--no-mcp","-p","请读取 sample.txt"],
+    "",{UD_TEST_REPLY:"我会读取 sample.txt。"});
+  assert.equal(logs().length,1);
+  assert.equal(logs()[0].tools,undefined);
+});
 const rows=[{id:"vendor/alpha",context_length:131072,max_output_tokens:4096,input_modalities:["text","image"],
   supports_tools:false,reasoning:true,reasoning_efforts:["low","medium","high"]},{id:"plain",supports_tools:true}];
 test("discover multiple models, preserve accounts, switch, refresh, logout",t=>{

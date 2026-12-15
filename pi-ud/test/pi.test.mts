@@ -6,8 +6,7 @@ import { join } from "node:path";
 const here = import.meta.dirname;
 const local = join(here, "..", "..", "benchmarks", "local");
 mkdirSync(local, { recursive: true });
-const piHome = process.env.UD_PI_HOME;
-if (!piHome) throw Error("Set UD_PI_HOME to the installed Pi package directory");
+const piHome = process.env.UD_PI_HOME || join(here, "../../cli/node_modules/@earendil-works/pi-coding-agent");
 const cli = join(piHome, "dist/bundle/cli.js");
 const question = "请提取通报编号。材料：通报编号是 QX-902，已归档。";
 function run(prompt: string, flags: string[] = [], always = false, withTool = false, script: string[] = [], mode = "json") {
@@ -104,6 +103,22 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
+test("打印模式保留译文和原样输出，不将正文当作新指令", () => {
+  for (const [prompt, reply] of [
+    ["翻译成中文，只输出译文。原文：I will run the tests.", "我会运行测试。"],
+    ["原样输出下面这句话，不加引号。原文：我会检查文件。", "我会检查文件。"],
+  ]) {
+    const result = run(prompt, [], false, false, [reply, reply], "text");
+    assert.equal(result.requests.length, 1);
+    assert.equal(result.stdout.trim(), reply);
+    assert.equal(result.stderr, "");
+  }
+});
+test("无关测试成功不等于读完用户指定的文件", () => {
+  const result = run("读取文件 sample.txt 和 other.txt 并对比", [], false, true,
+    ["@pass", "二者一致。", "@read", "@other", "二者不同。"], "text");
+  assert.equal(result.stdout.trim(), "二者不同。");
+});
 test("连续三次成功不应成为循环示范，显式要求反复验证时保留记录", () => {
   const { requests, events } = run("本地项目运行测试后读取 sample.txt", [], false, true, [
     "@pass",
