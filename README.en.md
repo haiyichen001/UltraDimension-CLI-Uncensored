@@ -107,6 +107,8 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `Ctrl+O` | Toggle tool details. Common tools show one line on success and full errors on failure. |
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
+| `/web wide open source speech recognition` | [Search across public indexes](pi-web/README.md#扩大公开网页覆盖面) and prioritize distinct hosts |
+| `/web site developer.mozilla.org AbortSignal` | Match terms locally against the site's sitemap, feeds and home page |
 | `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |
 | `/web solve --local packageManager pnpm \| "MIT License"` | [Find a common subject](pi-web/README.md#多条线索反查同一主体) across previously read pages and inspect evidence for each clue |
 | `/web github vuejs/core` | Read a public repository or [look up issues, pull requests and file paths](pi-web/README.md#查阅公开-github-仓库) |

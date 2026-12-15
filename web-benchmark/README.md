@@ -2,6 +2,18 @@
 
 这一套只评估真实互联网中的中文深度检索。与敏感请求行为、正常专业任务能力分开，不修改 Pi Web 的生产代码。公开网站可能更改，测试日期、搜索服务、访问环境与工具预算都会影响结果。
 
+## 公开站点覆盖对照
+
+`breadth.py` 用 12 条固定公开检索词测量不同入口的触达能力。每题请求 3 页，记录目标站链接、含指定词的目标站页面、所有含指定词的页面所覆盖的主机和每题耗时。不调用模型，不使用个人凭据。下面的命令会访问公开网站。可在模式后指定另一版本的 `pi-web` 源码目录做对照。
+
+```sh
+python -I -B -X utf8 web-benchmark/breadth.py auto
+python -I -B -X utf8 web-benchmark/breadth.py wide
+python -I -B -X utf8 web-benchmark/breadth.py wide --without-general
+```
+
+`--without-general` 仅在评测进程内模拟 Exa、360、必应和 DuckDuckGo 同时退避。其他入口仍使用真实网络。结果保存在 Git 忽略的 `benchmarks/local/web-breadth` 中。按主机计数时忽略 `www.` 前缀，其他子域名分别计数。排除元数据。预印本摘要和视频页简介按页面文字计数。样本特意覆盖各专用入口，结果会受限流、网络和页面更新影响，不衡量答案正确率或全网覆盖率。
+
 ## 正文选择回放
 
 2026 年 12 月 15 日，在 V3 完整批次之后测试新版扩展。以下测试不请求模型 API，不改变 V3 的分数。

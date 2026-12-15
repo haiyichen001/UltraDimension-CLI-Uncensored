@@ -237,6 +237,10 @@ export function rankLines(page: Page, queries: string[], cap: number) {
     .join("\n");
 }
 
+const metadataLabel = (url: string) => url.startsWith("https://registry.npmjs.org/") ? "npm 包元数据" : "出版元数据";
+const metadataNotice = (url: string) => "仅核对" + metadataLabel(url) +
+  (url.startsWith("https://registry.npmjs.org/") ? "，未读取包源码" : "，未读取论文全文");
+
 function heading(e: Entry) {
   const page = e.page;
   return [
@@ -245,7 +249,7 @@ function heading(e: Entry) {
     page
       ? [
           page.sourceFile ? "GitHub 文件" : page.mime,
-          page.browserTab ? "浏览器快照" : page.userCopy ? "用户摘录，未核实原站" : page.metadataOnly ? "出版元数据" : page.rendered ? "动态渲染" : "原文",
+          page.browserTab ? "浏览器快照" : page.userCopy ? "用户摘录，未核实原站" : page.metadataOnly ? metadataLabel(e.url) : page.rendered ? "动态渲染" : "原文",
           "读取时间 " + page.retrieved,
           page.published && "页面日期 " + page.published,
           page.providers?.length && "检索自 " + page.providers.join("/"),
@@ -384,7 +388,7 @@ export class Library {
         if (!source) return [];
         if (source.page?.browserTab) return [id + " 浏览器快照"];
         if (source.page?.userCopy) return [id + " 用户摘录，未核实原站"];
-        if (source.page?.metadataOnly) return [id + " 仅出版元数据"];
+        if (source.page?.metadataOnly) return [id + " 仅" + metadataLabel(source.url)];
         return source.page ? [] : [id + " 仅有摘要" + (source.failed ? "，" + source.failed : "")];
       });
       rows.push([item.claim, item.locations.join("、") || item.ids.join("、") + " 未定位到行",
@@ -454,9 +458,9 @@ export class Library {
             "](" +
             url +
             ") " +
-            (entry.page?.browserTab ? "浏览器快照" : entry.page?.userCopy ? "用户摘录，未核实原站" : entry.page?.metadataOnly ? "仅核对出版元数据" : entry.page ? "已读原文" : "仅搜索摘要"),
+            (entry.page?.browserTab ? "浏览器快照" : entry.page?.userCopy ? "用户摘录，未核实原站" : entry.page?.metadataOnly ? metadataNotice(entry.url) : entry.page ? "已读原文" : "仅搜索摘要"),
         );
-      else if (entry.page?.metadataOnly) lines.push(entry.id + " 仅核对出版元数据，未读取论文全文");
+      else if (entry.page?.metadataOnly) lines.push(entry.id + " " + metadataNotice(entry.url));
       else if (!entry.page) lines.push(entry.id + " 仅搜索摘要，正文未核实");
     }
     for (const link of links) {
@@ -465,7 +469,7 @@ export class Library {
       const matched = this.records.get(byUrl.get(link) ?? "");
       if (!matched) lines.push("答复中有未在检索记录中匹配到的网址。");
       else if (matched.page?.metadataOnly && !seen.has(matched.id))
-        lines.push(matched.id + " 仅核对出版元数据，未读取论文全文");
+        lines.push(matched.id + " " + metadataNotice(matched.url));
       else if (!matched.page && !seen.has(matched.id)) lines.push(matched.id + " 仅搜索摘要，正文未核实");
       if (matched) seen.add(matched.id);
     }
@@ -592,7 +596,7 @@ export class Library {
     this.latest = [];
     const matched = new Set<string>();
     this.coverage.set(pattern, matched);
-    if (!scanned) return lines[0] + "。还没有可查的公开正文，摘要、用户摘录、快照和出版元数据不参与。";
+    if (!scanned) return lines[0] + "。还没有可查的公开正文，摘要、用户摘录、快照和元数据不参与。";
     if (!results.length) return lines[0] + "。正文未命中，试试更短的关键词。";
     for (const { id, start, end, missing, copies } of results) {
       const e = this.entries.get(id)!;
@@ -621,7 +625,7 @@ export class Library {
     return (
       Array.from(this.records.values())
         .map((e) => "[" + e.id + "] " +
-          (e.page?.browserTab ? "浏览器快照" : e.page?.userCopy ? "用户摘录" : e.page?.metadataOnly ? "出版元数据" : e.page ? "已读" : "摘要") +
+          (e.page?.browserTab ? "浏览器快照" : e.page?.userCopy ? "用户摘录" : e.page?.metadataOnly ? metadataLabel(e.url) : e.page ? "已读" : "摘要") +
           (e.failed ? "（" + e.failed + "）" : "") + " " + e.title + " " + e.url)
         .join("\n") || "本次会话还没有网页记录"
     );
@@ -964,6 +968,13 @@ export class Library {
     if (searching && !result.pages?.length && !result.results?.length)
       lines.push("没有匹配的搜索结果。请换更短的主体名称，或指定公开原文网址。");
     if (result.trace) trace?.(result.trace);
+    if (r.engine === "wide" && result.trace?.length) {
+      const attempted = new Set(result.trace.map(e => e.engine));
+      const returned = new Set(result.trace.filter(e => e.returned > 0).map(e => e.engine));
+      const hosts = new Set((result.results ?? []).map(h => new URL(h.url).hostname.replace(/^www\./, "")));
+      lines.push("广搜 · " + returned.size + "/" + attempted.size + " 个入口返回线索 · " +
+        hosts.size + " 个候选主机 · 仅正文可用于核实");
+    }
     const docs: Entry[] = [];
     const attribution = new Map<string, number[]>();
     const leads: Entry[] = [];

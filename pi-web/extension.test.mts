@@ -3,10 +3,15 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { registerHooks, createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { homedir } from "node:os";
-const home = process.env.UD_PI_HOME;
-const root = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-test("Pi Web 事件及权限", { skip: !home }, async (t) => {
+import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+const home = process.env.UD_PI_HOME || join(import.meta.dirname, "../cli/node_modules/@earendil-works/pi-coding-agent");
+test("Pi Web 事件及权限", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-web-events-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "extensions/pi-web");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "runtime.json"), JSON.stringify({ python: process.env.PI_WEB_TEST_PYTHON || "python" }));
   const requirePi = createRequire(join(home!, "package.json"));
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -211,6 +216,32 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     await assert.rejects(tools.docs_lookup.execute("x", { topic: "Object.keys" }), /未开放/);
     start("如果不会就上网查");
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
+  });
+  await t.test("广搜、站点直查和指定索引使用同一套工具权限，显式来源优先", async (t) => {
+    const { Library } = await import("./library.ts");
+    const run = t.mock.method(Library.prototype, "run", async () => "done");
+    handlers.session_start();
+    await commands.web.handler("wide 离散数学", ctx);
+    assert.deepEqual(run.mock.calls[0].arguments[0], {
+      action: "research", queries: ["离散数学"], engine: "wide", deep: undefined,
+    });
+    await commands.web.handler("mode wide", ctx);
+    await commands.web.handler("search 海洋", ctx);
+    assert.equal(run.mock.calls[1].arguments[0].engine, "wide");
+    await commands.web.handler("site example.org,news.example.org 海洋", ctx);
+    assert.deepEqual(run.mock.calls[2].arguments[0], {
+      action: "research", queries: ["海洋 site:example.org", "海洋 site:news.example.org"], engine: "site", deep: true,
+    });
+    await commands.web.handler("search --engine hf atlas", ctx);
+    assert.equal(run.mock.calls[3].arguments[0].engine, "hf");
+    await commands.web.handler("site example.org/path demo", ctx);
+    assert.match(notices.at(-1)!, /用法/);
+    await commands.web.handler("off", ctx);
+    await commands.web.handler("wide demo", ctx);
+    assert.match(notices.at(-1)!, /未启用/);
+    await commands.web.handler("on", ctx);
+    await commands.web.handler("mode auto", ctx);
+    assert.equal(run.mock.callCount(), 4);
   });
   await t.test("GitHub 命令使用已有搜索工具，关闭联网时不执行", async (t) => {
     const { Library } = await import("./library.ts");

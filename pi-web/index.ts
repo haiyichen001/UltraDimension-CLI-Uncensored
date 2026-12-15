@@ -9,10 +9,12 @@ import { Catalog, Knowledge } from "./knowledge.ts";
 const help = [
   "UD Web · 公开网页研究",
   "/web status                 状态和工具清单",
-  "/web mode auto|quick|deep   自动、快速检索或多源核验",
+  "/web mode auto|quick|deep|wide   自动、快速、深度或广搜",
   "/web kb [领域或关键词]       查看定向目录或查询原文",
   "/web docs API名 [关注点]      在官方文档中查证用法，例如 /web docs Map insertion order",
-  "/web search 关键词          搜索网页",
+  "/web search [--engine 来源] 关键词   搜索网页，支持 hf、datasets、arxiv、openalex、stack、gitlab、bili、pypi、npm、yahoojp 等",
+  "/web wide 关键词             并查多个索引，优先阅读不同站点",
+  "/web site 域名 关键词         直接查站点地图、订阅和首页，关键词在本机匹配",
   "/web github 关键词或仓库名    查公开仓库、Issue、PR 或文件，如 repo:vuejs/core path:package.json",
   "/web open URL或W编号 [行号]  读取正文，W2.3 表示 W2 第 3 条链接",
   "/web render URL             运行页面脚本后再读",
@@ -59,7 +61,7 @@ const extraction = {
 };
 const searchOptions = {
   domain: optional("仅匹配这个公开域名和子域，例如 docs.python.org"),
-  engine: optional("auto 自动选择。可选 exa、so、bing、ddg、both、github（公开仓库、Issue、PR、文件路径）、hn（Hacker News 讨论）、wiki、crossref（出版元数据）"),
+  engine: optional("auto 自动选择。wide 跨索引广搜。site 配合 domain 直接查站点地图和订阅。可选 exa、so、bing、ddg、both、yahoojp、bili、github、gitlab、hf（模型）、datasets（数据集）、pypi（精确包名）、npm、stack（Stack Overflow）、arxiv、openalex、hn、wiki、crossref"),
 };
 const definitions = [
   [
@@ -140,8 +142,22 @@ const definitions = [
 function parse(action: string, args: string): Request {
   const [url, a, b, c] = args.split(/\s+/);
   switch (action) {
-    case "search":
+    case "search": {
+      const selected = /^--engine\s+(\w+)\s+(.+)$/su.exec(args);
+      if (selected) return { action, engine: selected[1].toLowerCase(), query: selected[2] };
+      if (args.startsWith("--engine")) throw Error("用法 /web search --engine 来源 关键词");
       return { action, query: args };
+    }
+    case "wide":
+      if (!args) throw Error("用法 /web wide 公开检索词");
+      return { action: "research", engine: "wide", queries: [args] };
+    case "site": {
+      const hosts = [...new Set(url.split(/[,，]/u).map(s => s.toLowerCase()))];
+      const query = args.slice(url.length).trim();
+      if (!query || hosts.length > 4 || hosts.some(h => !h || /[/:?#@\\]/u.test(h)) || /(?:^|\s)site:/iu.test(query))
+        throw Error("用法 /web site 公开域名 关键词，最多 4 个域名，用逗号分隔");
+      return { action: "research", engine: "site", queries: hosts.map(h => query + " site:" + h) };
+    }
     case "github":
       if (!args) throw Error("用法 /web github 关键词、owner/name、repo:owner/name is:issue 关键词 或 repo:owner/name path:文件名");
       return { action: "search", engine: "github", query: args };
@@ -229,7 +245,9 @@ export default function web(pi: ExtensionAPI) {
   };
   let enabled = true;
   let mode = "auto";
-  const depth = () => mode === "auto" ? undefined : mode === "deep";
+  const depth = () => mode === "auto" ? undefined : mode !== "quick";
+  const selection = (r: Request) => mode === "wide" && !r.localOnly && !r.engine &&
+    (r.action === "search" || r.action === "research") ? { ...r, engine: "wide" } : r;
   let restore: string[] = [];
   let used = false;
   let tabAsked = false;
@@ -344,11 +362,13 @@ export default function web(pi: ExtensionAPI) {
     }
     if (enabled && pi.getActiveTools().some((t) => names.includes(t)))
       event.systemPromptOptions.sections.pi_web = [
-        mode === "deep" ? "深度核验模式。逐项核实问题中的条件，优先并行查找独立来源，发现缺口就补查。" :
+        mode === "wide" ? "广搜模式。优先用 web_research 查多种索引，说明实际读到了哪些站点。" :
+          mode === "deep" ? "深度核验模式。逐项核实问题中的条件，优先并行查找独立来源，发现缺口就补查。" :
           mode === "quick" ? "快速模式。优先用 web_search，简要回答并说明证据缺口。" : "",
         "公开资料问答中，遇到不确定的知识、最新信息或明确要求联网时，主动用 web_ 工具核对原文，禁止编造访问记录。不得搜索私密材料。",
         "纯网页研究指定 URL 先 web_open。未知网址用 web_search 及 web_find。要求官方资料时，优先指定 domain 检索官网，不得用博客代称官方。多源调研用 web_research。只有明确批量请求才 web_crawl。",
         "查公开 GitHub 用 web_search(engine=github)。已知仓库填 owner/name，查讨论填 repo:owner/name is:issue 或 is:pr 加关键词。按文件路径填 repo:owner/name path:文件名，再用 web_find 查文件内容。已知文件网址直接 web_open。",
+        "需要广度、常规搜索缺结果或来源集中时用 web_research(engine=wide)。已知站点可用 engine=site 加 domain 查公开站点地图和订阅。模型用 hf，数据集用 datasets，开放论文用 openalex，问答用 stack。区分元数据、摘要、视频简介与完整原文。",
         "多条件问题先拆成子问题，用 web_research 并查。按 Q 编号检查缺口，确认主体后用新线索追查下一步。关键事实冲突时找独立原始来源裁决，转载只算一份。百科仅作线索，Crossref 仅证明出版信息。明确列出仍缺的证据。",
         "根据多条线索反查同一作品、仓库或型号时优先 web_research(solve=true)，queries 分列 2 到 5 条简短公开线索，词间留空格。可填候选名称 candidates。逐句复核否定与同名，勿将交集直接当作结论。",
         "补查时仅查未覆盖条件，保留目标年份和主体，改用原始发布方的名称、别名或站点。已读目录和讨论页不能代替链接目标。逐字引用须定位原句，同一表中的数字须核对年份和对应行。",
@@ -748,7 +768,7 @@ export default function web(pi: ExtensionAPI) {
           return active.readClip({ action, url: id, pattern: request.pattern, line: request.line, length: request.length });
         };
         const output = fromTab ? await readSelected(lib.tabURL(request.url!)) : await lib.run(
-          { ...request, deep: skipReview ? false : depth(), preview: action === "open" && ctx.model?.input.includes("image") },
+          { ...selection(request), deep: skipReview ? false : depth(), preview: action === "open" && ctx.model?.input.includes("image") },
           signal,
           (msg) => update?.({ content: [{ type: "text", text: msg }], details: { action } }),
           (t) => {
@@ -780,7 +800,7 @@ export default function web(pi: ExtensionAPI) {
       if (cmd === "evidence") return say(lib.evidenceReport());
       if (cmd === "mode") {
         if (!args) return say("当前检索模式 " + mode);
-        if (!["auto", "quick", "deep"].includes(args)) return say("用法 /web mode auto|quick|deep");
+        if (!["auto", "quick", "deep", "wide"].includes(args)) return say("用法 /web mode auto|quick|deep|wide");
         mode = args;
         return say("当前检索模式 " + mode);
       }
@@ -845,7 +865,7 @@ export default function web(pi: ExtensionAPI) {
         const r = parse(cmd, args);
         lib.beginTurn();
         if (!enabled || !active.includes("web_" + r.action)) throw Error("当前会话未启用这个联网工具");
-        say(await lib.run({ ...r, deep: depth() }, ctx.signal));
+        say(await lib.run({ ...selection(r), deep: depth() }, ctx.signal));
       } catch (e) {
         ctx.ui.notify(e instanceof Error ? e.message : String(e), "error");
       }

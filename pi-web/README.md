@@ -2,6 +2,24 @@
 
 Pi Web 给本机 Pi 增加八个工具。打开新会话即可使用。已有会话输入 `/reload`，然后用 `/web status` 确认。扩展独立于 Pi UD，不改模型、端口和评测逻辑。联网由运行 Pi 的电脑执行，当前模型负责理解问题、决定下一次调用和组织答案。选择云端模型时，工具返回内容会随会话发送到网关。
 
+## 扩大公开网页覆盖面
+
+用 `/web wide 开源 语音识别` 进行一次广搜。`/web mode wide` 在本次会话持续启用广搜，`/web mode auto` 恢复自动选择。普通检索会识别明确的来源名称，如 `/web search Hugging Face Qwen3-8B`。也可以用 `/web search --engine hf Qwen3-8B` 单独查询一个索引。
+
+| 检索入口 | 适用范围 |
+| --- | --- |
+| `wide` | 每个检索词最多选择六个入口，同时查询最多四个。按相关性合并，优先从不同主机读取。保留 GitHub 仓库范围和指定域名 |
+| `site` | 按指定域名直接找公开链接，搜索词留在本机，实际请求仍会暴露所访问的页面路径 |
+| `hf`、`datasets` | Hugging Face 的模型卡、数据集卡，跳过标记为私有、停用或受限的结果 |
+| `arxiv`、`openalex` | 预印本摘要页、开放获取论文链接。读到摘要不代表已核验全文 |
+| `stack`、`gitlab` | 经公开接口读取 Stack Overflow 问题和最多两条高票回答，或读取 GitLab 公开项目 README |
+| `pypi`、`npm` | 按准确包名直达 PyPI 项目，查询 npm 注册表。npm 包元数据不计为已核实源码 |
+| `bili`、`yahoojp` | 哔哩哔哩公开视频页文字、日本地区搜索结果。视频页文字不代表已观看视频 |
+
+`/web site developer.mozilla.org,docs.python.org AbortSignal` 可同时查看最多四个域名。每站从 robots.txt 声明的站点地图、默认 sitemap.xml 或首页公开的 RSS/Atom 发现页面。每站每次最多尝试四个索引或首页地址，支持一层子地图和受大小限制的 gzip 文件。索引查找只跟随同主机、无查询串的 HTTPS 链接，遵循访问限制。未命中可能是索引不完整、网址缺少关键词或页面需要登录。
+
+模型可用 `web_research(queries=["开源 语音识别"], engine="wide")` 读取多篇，或 `web_search(query="AbortSignal", engine="site", domain="developer.mozilla.org")` 定向查找。广搜会将公开关键词交给更多服务，可能比自动模式慢。来源受限时保留提示，入口数量和候选主机数不代表已读原文数量。参见[公开站点覆盖对照](../web-benchmark/README.md#公开站点覆盖对照)。
+
 ## 核对多条线索
 
 默认 `/web mode auto` 下，`web_search` 先找一篇相关原文，`web_research` 对每条查询尽量取得两个可用引擎的结果。可以在会话内切换模式。
@@ -151,11 +169,11 @@ domains:
 
 | 工具 | 行为 |
 | --- | --- |
-| `web_search` | 默认用 [Exa](https://exa.ai/mcp)、360、必应和 [DuckDuckGo HTML](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，可按主题选择专用检索。支持 `domain`、`engine=auto/exa/so/bing/ddg/github/hn/wiki/crossref/both` 和 1 到 12 条结果，both 指 Exa 和必应 |
+| `web_search` | 默认用 [Exa](https://exa.ai/mcp)、360、必应和 [DuckDuckGo HTML](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，也可按主题选择专用检索。支持 `domain`、`engine=auto/exa/so/bing/ddg/github/hn/wiki/crossref/both` 和上表中的入口，返回 1 到 12 条结果，both 指 Exa 和必应 |
 | `web_open` | HTML、纯文本、JSON、XML、带文字层的 PDF。每次最多取 20 页 PDF，传 `page` 翻页。支持 `line`、`links`、`refresh` 和 `render`。正文缓存上限约 16 万字符或 8,000 行，普通响应上限 12 MiB，直接读取的 PDF 上限见下文，最多记录 240 条链接 |
 | `web_find` | 单页忽略大小写按字面匹配，返回上下文和链接。没有命中时，尝试用复合词查找相关站内链接。传 `url="all"` 可在本机搜索已读的公开正文。 |
 | `web_crawl` | 按同源链接逐层读取，遵循 robots.txt 和抓取间隔。静态每批最多 30 页，动态最多 5 页，深度最多 5 层。相同目录、入口和提取条件的未完成队列在 6 小时内可续抓，只返回本批新页。传 `refresh=true` 从头开始，队列耗尽自动清除断点 |
-| `web_research` | 本次检索词去重，每组并行 3 条，依次处理所有组。优先读取不同主机的页面，每次最多返回 8 页正文。可继续查阅其他结果 |
+| `web_research` | 检索词去重，最多并行 4 个问题。优先读取不同主机的页面，每次最多返回 8 页正文。可继续查阅其他结果 |
 | `knowledge_lookup` | 先查本机检索索引，未命中再按已配置领域查文档、社区和仓库。用 `/web kb` 核对生效目录和索引规模 |
 | `web_save` | 导出缓存中的正文。缓存保留最近 80 条完整记录，网址直接读取的缓存期为 3 分钟。移出缓存的来源仍可核对引用，按 W 编号可重新读取网页 |
 

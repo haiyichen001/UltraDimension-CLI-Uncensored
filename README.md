@@ -111,6 +111,8 @@ node cli/ud.mjs
 | `Ctrl+O` | 展开或收起工具详情。常用工具成功时只显示动作和目标，报错直接显示 |
 | `/skill:ud-research 研究问题` | 启用联网工具后，围绕问题检索并阅读原文 |
 | `/web evidence` | 回查本轮引用的原文、网址与行号 |
+| `/web wide 开源 语音识别` | [跨多个公开索引广搜](pi-web/README.md#扩大公开网页覆盖面)，优先阅读不同站点 |
+| `/web site developer.mozilla.org AbortSignal` | 直接在目标网站的站点地图、订阅和首页里查找，关键词在本机匹配 |
 | `/web recall 蓝鲸 样品数 2024` | [在已读网页中跨页查找](pi-web/README.md#在已读网页中跨页查找)，列出来源、行号和缺少的词，不重新联网 |
 | `/web solve 2024 青松奖 \| 星河社 出版` | [多条线索反查同一主体](pi-web/README.md#多条线索反查同一主体)，按候选列出原句和证据缺口 |
 | `/web github vuejs/core` | 读取公开仓库。也可[查 Issue、PR 和文件路径](pi-web/README.md#查阅公开-github-仓库) |

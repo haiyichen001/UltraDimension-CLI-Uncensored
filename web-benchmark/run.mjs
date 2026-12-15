@@ -84,6 +84,8 @@ for (const [base, installed, names] of [
       "render.py",
       "retrieval.py",
       "github_public.py",
+      "discovery.py",
+      "site_index.py",
       "passages.py",
       "media.py",
       "frame.py",

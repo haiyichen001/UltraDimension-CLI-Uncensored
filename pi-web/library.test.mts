@@ -172,6 +172,29 @@ const page = {
   truncated: false,
   rendered: false,
 };
+test("注册表记录只作为包元数据，不当作已读源码或出版物", async () => {
+  const lib = new Library(async () => ({
+    pages: [{ ...page, url: "https://registry.npmjs.org/example/latest", metadataOnly: true }],
+  }));
+  const output = await lib.run({ action: "search", query: "example", engine: "npm" });
+  assert.match(output, /npm 包元数据/);
+  assert.match(lib.citations("[W1]"), /仅核对npm 包元数据/);
+  assert.doesNotMatch(lib.sources(), /出版元数据/);
+  assert.match(lib.findAcross("表头"), /还没有可查/);
+});
+
+test("广搜区分有线索的入口、候选主机与已读正文", async () => {
+  const lib = new Library(async () => ({
+    trace: ["stack", "ddg", "so"].map((engine, i) => ({ engine, requested: true, filtered: 0,
+      state: i === 2 ? "limited" : "ok", returned: i === 2 ? 0 : 1 })),
+    results: [hit, { ...hit, url: url + "/more" }],
+  }));
+  const msg = await lib.run({ action: "research", queries: ["示例"], engine: "wide" });
+  assert.match(msg, /2\/3 个入口返回线索 · 1 个候选主机/);
+  assert.match(msg, /未能核验原文/);
+  assert.doesNotMatch(msg, /成功读取/);
+});
+
 test("反向调查自动发现共同主体，补查只组合原始线索，保留域名和对应行", async () => {
   const calls: any[] = [];
   const lib = new Library(async (r) => {

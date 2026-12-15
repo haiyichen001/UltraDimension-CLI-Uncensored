@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlencode
 
 from lxml import etree
+import discovery
 import github_public
+import site_index
 from extract import read, flat
 from network import WebError, request, require_ok, clean_url, origin, CrawlPolicy, CrawlWait
 from passages import constraints, evaluate, next_link, select_pages
@@ -38,7 +40,9 @@ from retrieval import (
 
 # Keep pressure on any individual provider low. Waiting queries recheck its
 # cooldown after acquiring a permit, including one set by an earlier request.
-PROVIDER_SLOTS = {name: BoundedSemaphore(2) for name in ("exa", "so", "bing", "ddg", "wiki", "crossref", "github", "hn")}
+PROVIDER_SLOTS = {name: BoundedSemaphore(2) for name in
+                  ("exa", "so", "bing", "ddg", "wiki", "crossref", "github", "hn", "site", *discovery.PROVIDERS)}
+PROVIDER_SLOTS["datasets"] = PROVIDER_SLOTS["hf"]
 # Remove the optional search key from the environment inherited by helper processes.
 EXA_KEY = os.environ.pop("PI_WEB_EXA_KEY", "")
 
@@ -145,25 +149,60 @@ def query_text(query):
     return text
 
 
-def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, tried=()):
+def channels(query, domain, wide):
+    base = sources(query, domain)
+    if base == ["github"]:
+        return base
+    native = discovery.route(query, domain)
+    choices = [native] if native else []
+    if domain and not native and wide:
+        choices.append("site")
+    choices.extend(base)
+    if domain and not native and not wide:
+        choices.append("site")
+    if wide:
+        if not domain and ("crossref" in base or native == "arxiv"):
+            choices.insert(1, "openalex")
+        if not domain and not native and re.search(r"(?i)开源|项目|\b(?:code|repository|library)\b", query):
+            choices.insert(1, "github")
+            choices.insert(2, "gitlab")
+        if not domain and not native and re.search(r"(?i)视频|教程|课程", query):
+            choices.insert(1, "bili")
+    if wide or not domain:
+        choices.append("yahoojp")
+    return list(dict.fromkeys(choices))
+
+
+def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, tried=(), policy=None):
     query = query_text(query)
-    if not domain and re.search(r"(?i)(?<!\S)site:github\.com(?=\s|$)", query):
-        domain = "github.com"
+    scope = re.search(r"(?i)(?<!\S)site:([^\s/]+)(?=\s|$)", query)
+    if not domain and scope:
+        domain = scope[1]
     if domain:
         domain = urlsplit(clean_url(query_text(domain))).hostname
         query = re.sub(r"(?i)(?<!\S)site:\S+", "", query).strip()
         if not query:
             raise WebError("还需提供域名以外的检索词")
         query += " site:" + domain
-    providers = dict(exa=exa, so=so, bing=bing, ddg=ddg, wiki=wiki, crossref=crossref, hn=hn)
+    providers = dict(exa=exa, so=so, bing=bing, ddg=ddg, wiki=wiki, crossref=crossref, hn=hn,
+                     **discovery.PROVIDERS)
     modes = {
         **{name: [name] for name in providers},
         "github": ["github"],
         "both": ["exa", "bing"],
-        "auto": sources(query, domain) if engine == "auto" else [],
+        "site": ["site"],
+        "auto": channels(query, domain, False) if engine == "auto" else [],
+        "wide": channels(query, domain, True) if engine == "wide" else [],
     }
     if engine not in modes:
         raise WebError("engine 可选 " + "、".join(modes))
+    if engine == "site" and not domain:
+        raise WebError("站内发现需要公开域名 domain 或 site:域名")
+    if engine == "wide":
+        # Reserve room for the regional index even when general search is healthy.
+        names = modes[engine]
+        if len(names) > 6:
+            modes[engine] = names[:5] + [names[-1]]
 
     def lookup(name):
         seen = set()
@@ -172,12 +211,19 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
         notices = []
         if plan and plan.scoped:
             event["scoped"] = True
-        focus = plan.focus if plan else query
+        native = name in discovery.PROVIDERS or name == "site"
+        focus = plan.focus if plan else discovery.topic(query, name) if native else query
         try:
             with PROVIDER_SLOTS[name]:
                 bucket = "exa-auth" if name == "exa" and EXA_KEY else name
                 if plan:
                     bucket = plan.bucket
+                elif name == "datasets":
+                    bucket = "hf"
+                elif name == "site":
+                    bucket = failure_key("https://" + domain + "/robots.txt")
+                elif name == "pypi":
+                    bucket = None
                 seconds = ttl(bucket) if bucket else 0
                 if seconds:
                     event["state"] = "cooldown"
@@ -185,7 +231,22 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
                 try:
                     event["requested"] = bool(bucket)
                     limit = min(12, max(5, count * (2 if domain else 1)))
-                    items = list(github_public.search(plan, limit, notices) if plan else providers[name](query, limit))
+                    if not focus and native:
+                        raise WebError("请提供来源名称以外的关键词")
+                    if name == "arxiv" and ttl("arxiv-interval", 3, reserve=True):
+                        event.update(state="cooldown", requested=False)
+                        return event, [], "arXiv 短时退避，稍后再试"
+                    if name == "site":
+                        if policy:
+                            rules, gate = policy("https://" + domain)
+                            with gate:
+                                items = site_index.search(focus, limit, domain, rules)
+                        else:
+                            items = site_index.search(focus, limit, domain)
+                    elif plan:
+                        items = list(github_public.search(plan, limit, notices))
+                    else:
+                        items = list(providers[name](focus, limit))
                 except Throttled as e:
                     pause = delay(e.retry)
                     ttl(bucket, pause)
@@ -208,7 +269,10 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
                     continue
                 # Keep GitHub's scoped order. Qualifiers are filters, not words in the document.
                 score = 1 if plan and plan.scoped else quality(focus, item)
-                if engine == "auto" and (score == 0 or (name == "bing" and score < 0.18)):
+                if native and focus.strip('"').casefold() in (
+                        item["title"].casefold(), item["title"].rsplit("/", 1)[-1].casefold()):
+                    score += 0.5
+                if engine in ("auto", "wide") and (score == 0 or (name == "bing" and score < 0.18)):
                     event["filtered"] += 1
                     continue
                 ranked.append((score + primary_score(query, item), item))
@@ -223,6 +287,10 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
 
     def attempts():
         names = [name for name in modes[engine] if name not in tried]
+        if engine == "wide":
+            with ThreadPoolExecutor(4) as pool:
+                yield from pool.map(lookup, names)
+            return
         # Only overlap requests the selected mode always needs. Quick searches
         # and the one-request backup still stop before contacting another source.
         if not tried and len(names) > 1 and (engine == "both" or (engine == "auto" and deep)):
@@ -254,6 +322,15 @@ def search(query, count=6, domain="", engine="auto", trace=None, *, deep=False, 
         if tried and event["requested"]:
             break
     results = fuse(query, groups) if len(groups) > 1 else interleave(groups)
+    if engine == "wide" and len(groups) > 1:
+        # A large index can otherwise crowd every smaller one out of the read budget.
+        first, rest, hosts = [], [], set()
+        top = result_key(groups[0][0]["url"])
+        for item in sorted(results, key=lambda h: result_key(h["url"]) != top):
+            host = urlsplit(item["url"]).hostname.removeprefix("www.")
+            (rest if host in hosts else first).append(item)
+            hosts.add(host)
+        results = first + rest
     return results[:count], errors
 
 
@@ -269,17 +346,38 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
     notes = []
     attempts = {q: [] for q in queries}
 
+    rules = {}
+    lock = Lock()
+    site_locks = {}
+
+    def policy(url):
+        site = origin(url)
+        with lock:
+            gate = site_locks.setdefault(site, Lock())
+        with gate:
+            if site not in rules:
+                blocked = failure_key(site + "/robots.txt")
+                if ttl(blocked):
+                    raise WebError("已缓存访问限制，未重复请求")
+                try:
+                    rules[site] = CrawlPolicy(url)
+                except WebError as e:
+                    if "robots.txt HTTP" in str(e):
+                        ttl(blocked, 300)
+                    raise
+        return rules[site], gate
+
     def scoped(q):
         return any(e.get("scoped") for e in attempts[q])
 
     def lookup(q):
         try:
             hits, notes = search(q, count if search_only else max(5, count), domain, engine, attempts[q],
-                                 deep=not search_only if deep is None else deep)
+                                 deep=not search_only if deep is None else deep, policy=policy)
             # A known API guide is a URL candidate only. Fetch it under the
             # same robots, redirect, domain and content checks as any hit.
             guide = (guides or {}).get(q)
-            if guide and not scoped(q) and engine == "auto" and guide.startswith((
+            if guide and not scoped(q) and engine in ("auto", "wide") and not re.search(r"(?i)(?<!\S)site:", q) and guide.startswith((
                 "https://docs.python.org/3/library/", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/",
                 "https://nodejs.org/api/",
             )):
@@ -327,35 +425,22 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
             continue
         (extra if host in hosts else primary).append(url)
         hosts.add(host)
-    rules = {}
-    lock = Lock()
-    site_locks = {}
-
-    def policy(url):
-        site = origin(url)
-        with lock:
-            gate = site_locks.setdefault(site, Lock())
-        with gate:
-            if site not in rules:
-                blocked = failure_key(site + "/robots.txt")
-                if ttl(blocked):
-                    raise WebError("已缓存访问限制，未重复请求")
-                try:
-                    rules[site] = CrawlPolicy(url)
-                except WebError as e:
-                    if "robots.txt HTTP" in str(e):
-                        ttl(blocked, 300)
-                    raise
-        return rules[site], gate
-
     def fetch(url):
-        key = failure_key(url)
         site = origin(url)
-        blocked = failure_key(site + "/robots.txt")
+        # Public API records have independent quotas from website HTML. Only
+        # typed leads from these providers can enter the fixed API readers.
+        api = None
+        if unique[url]["engine"] == "Stack Overflow":
+            api = "stack", discovery.question
+        elif unique[url]["engine"] == "GitLab" and "/-/blob/" in url:
+            api = "gitlab", discovery.gitlab_readme
+        key = failure_key((api[0] + ":" if api else "") + url)
+        blocked = api[0] if api else failure_key(site + "/robots.txt")
         try:
             if ttl(key) or ttl(blocked):
                 return None, dict(url=url, error="已缓存访问限制，未重复请求", cached=True)
-            policy(url)
+            if not api:
+                policy(url)
 
             def follow(hop):
                 nonlocal blocked
@@ -385,7 +470,13 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
                 with gate:
                     permission.check(hop)
 
-            page = read(url, check=follow)
+            if api:
+                with PROVIDER_SLOTS[api[0]]:
+                    if ttl(blocked):
+                        raise WebError("公开接口限流暂停，未重复请求")
+                    page = api[1](url)
+            else:
+                page = read(url, check=follow)
             if not page.get("sourceFile") and len("".join(page["lines"])) < 70:
                 raise WebError("正文过短")
             if excluded(" ".join([page["url"], page["title"], *page["lines"]])):
@@ -445,9 +536,9 @@ def research(queries, count, domain="", engine="auto", *, search_only=False, tra
                     if not previous or not any(e["returned"] for e in attempts[q]):
                         continue
                     scope = urlsplit(clean_url(domain)).hostname if domain else ""
-                    if not set(sources(q, scope)) - previous:
+                    if not set(channels(q, scope, False)) - previous:
                         continue
-                    backup, errors = search(q, 4, domain, engine, trace, tried=previous)
+                    backup, errors = search(q, 4, domain, engine, trace, tried=previous, policy=policy)
                     notes.extend(errors)
                     for hit in backup:
                         url, key = hit["url"], result_key(hit["url"])

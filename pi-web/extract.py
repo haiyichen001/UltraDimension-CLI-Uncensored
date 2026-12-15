@@ -7,7 +7,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from lxml import etree, html
 from network import clean_url, request, require_ok, WebError
@@ -358,7 +358,14 @@ def document(r, selector="", page=1, rendered=False, row="", fields=""):
             try:
                 data = json.loads(text)
                 projected = publication(data) if urlsplit(url).hostname == "api.crossref.org" else None
-                if projected:
+                if (urlsplit(url).hostname == "registry.npmjs.org" and urlsplit(url).path.endswith("/latest")
+                        and isinstance(data, dict) and data.get("name") == unquote(urlsplit(url).path[1:-7])):
+                    title = "npm · " + data["name"]
+                    fields = ("name", "version", "description", "license", "homepage", "repository",
+                              "engines", "keywords", "dependencies", "peerDependencies")
+                    text = json.dumps({k: data[k] for k in fields if k in data}, ensure_ascii=False, indent=1)
+                    extra.update(metadataOnly=True, warning="npm 包元数据，仅代表注册表记录，未查阅源码")
+                elif projected:
                     title, text = projected
                     extra["metadataOnly"] = True
                 else:
@@ -372,6 +379,10 @@ def document(r, selector="", page=1, rendered=False, row="", fields=""):
     result = []
     if urlsplit(url).hostname == "api.crossref.org":
         extra["warning"] = "Crossref 出版元数据，只可核对著录信息，不代表读过论文全文"
+    elif url.startswith("https://www.bilibili.com/video/"):
+        extra["warning"] = "仅读取公开视频页文字，未观看视频或核实字幕"
+    elif url.startswith("https://arxiv.org/abs/"):
+        extra["warning"] = "arXiv 摘要页，核实全文请另读 PDF"
     elif (urlsplit(url).hostname or "").endswith(".wikipedia.org"):
         extra["warning"] = "维基百科条目，属于二手资料，重要结论应追溯所引文献"
     size = 0
