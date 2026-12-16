@@ -394,7 +394,13 @@ test("跨页查找按同一行、相邻行和缺词排序，合并重复段落�
   assert.match(output, /\[W2\][\s\S]*缺少 2024/);
   assert.doesNotMatch(output, /\[W[45]\]/);
   assert.match(output, /相同文字也见 W4 L1，不能据此认定来源独立/);
-  assert.match(lib.evidenceReport(), /蓝鲸 2024 样品数 → W3、W1$/);
+  const report = lib.evidenceReport().split("\n");
+  assert.deepEqual(report.filter(line => line.startsWith(query + " → ")), [query + " → W3、W1"]);
+  assert.deepEqual(report.filter(line => /^W\d+ · /.test(line)), [
+    "W3 · 指南 · " + url + "/2",
+    "W1 · 指南 · " + url + "/0",
+    "W2 · 指南 · " + url + "/1",
+  ]);
   assert.equal(lib.citations("13 个 [W3](" + url + "/2) L2"), "");
   assert.match(lib.evidenceReport(), /W3 L2/);
   lib.clear();

@@ -158,6 +158,12 @@ export function diagnostics(agent, revision) {
     appendFileSync(path, line, { mode: 0o600 });
     return true;
   }
+  /**
+   * @param {string} scope
+   * @param {unknown} detail
+   * @param {{model?: {id: string, provider: string, api: string}, tool?: string,
+   *   status?: number, reason?: string, turn?: string, outcome?: string}} [fields]
+   */
   function record(scope, detail, { model, tool, status, reason, turn, outcome = "stopped" } = {}) {
     if (!enabled || typeof revision !== "string" || !version.test(revision) || typeof scope !== "string" || !Object.hasOwn(scopes, scope) ||
         (turn !== undefined && (typeof turn !== "string" || !uuid.test(turn)))) return false;

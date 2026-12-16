@@ -228,7 +228,7 @@ test("Pi Web 事件及权限", async (t) => {
   });
   await t.test("广搜、站点直查和指定索引使用同一套工具权限，显式来源优先", async (t) => {
     const { Library } = await import("./library.ts");
-    const run = t.mock.method(Library.prototype, "run", async () => "done");
+    const run = t.mock.method(Library.prototype, "run", async (_request: import("./library.ts").Request) => "done");
     handlers.session_start();
     await commands.web.handler("wide 离散数学", ctx);
     assert.deepEqual(run.mock.calls[0].arguments[0], {
@@ -254,7 +254,7 @@ test("Pi Web 事件及权限", async (t) => {
   });
   await t.test("GitHub 命令使用已有搜索工具，关闭联网时不执行", async (t) => {
     const { Library } = await import("./library.ts");
-    const run = t.mock.method(Library.prototype, "run", async () => "done");
+    const run = t.mock.method(Library.prototype, "run", async (_request: import("./library.ts").Request) => "done");
     await commands.web.handler("github repo:example/lib is:pr update", ctx);
     assert.deepEqual(run.mock.calls[0].arguments[0], {
       action: "search", query: "repo:example/lib is:pr update", engine: "github", deep: undefined,

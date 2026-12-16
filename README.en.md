@@ -184,6 +184,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.18.0 · Search, background tasks and session recovery</summary>
+
+- Use `/web wide` to search public indexes or `/web github` to inspect public repositories. For offline work, `/web recall` and `/web solve --local` use pages already read in the current session.
+- Keep chatting while subagents work. Press `F4` to show or hide their task list. Closing `/btw` clears the exchange. Session titles describe the task. The welcome screen and footer no longer show a permanent web indicator.
+- Reopen eligible public sources by reference in resumed sessions. Run `ud errors` for local error counts and `ud doctor` to check the context window.
+
+</details>
+
+<details>
 <summary>3.17.2 · Keep chatting while subagents work</summary>
 
 The terminal and RPC can finish a turn as soon as a background batch is accepted. A completion notice brings the results back to the parent. Neither the receipt nor the notice allows another round of delegation or polling. Chains still respect their dependencies.
