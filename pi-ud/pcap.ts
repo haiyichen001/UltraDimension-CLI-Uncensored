@@ -45,20 +45,20 @@ const MAGIC: Record<string, ["little" | "big", "µs" | "ns"]> = {
 
 const rd = (b: Buffer, o: number, le: boolean) => (le ? b.readUInt32LE(o) : b.readUInt32BE(o));
 
-function dnsNames(b: Buffer, o: number, end: number): string[] {
-  // 只取查询名，遇到指针或越界即停，不展开压缩域。
+function firstQuestionName(b: Buffer, start: number, end: number): string | undefined {
+  // The first question includes a terminated name followed by QTYPE and QCLASS.
   const out: string[] = [];
-  let p = o + 12, hops = 0;
-  while (p < end && hops++ < 8) {
+  let p = start;
+  const limit = Math.min(start + 255, end - 4);
+  while (p < limit) {
     const len = b[p];
-    if (len === 0) return out;
-    if (len > 63 || p + 1 + len > end) break;
+    if (len === 0) return out.join(".") || ".";
+    if (len > 63 || p + 1 + len >= limit) return;
     const label = b.subarray(p + 1, p + 1 + len).toString("latin1");
-    if (!/^[a-zA-Z0-9_-]+$/.test(label)) return [];
+    if (!/^[a-zA-Z0-9_-]+$/.test(label)) return;
     out.push(label);
     p += 1 + len;
   }
-  return [];
 }
 
 export function parsePcap(buf: Buffer): PcapReport {
@@ -98,12 +98,17 @@ export function parsePcap(buf: Buffer): PcapReport {
   const limit = Math.min(buf.length, SCAN);
   while (o + 16 <= limit && index < 4096) {
     const cap = rd(buf, o + 8, le), orig = rd(buf, o + 12, le);
-    const sec = rd(buf, o, le), usec = rd(buf, o + 4, le);
+    const sec = rd(buf, o, le), fraction = rd(buf, o + 4, le);
+    const digits = rep.time_unit === "ns" ? 9 : 6;
+    const validTime = fraction < 10 ** digits;
     const p: PcapPacket = {
       index, record_offset: o,
-      ts: `${sec}.${String(usec).padStart(rep.time_unit === "ns" ? 9 : 6, "0")}`,
+      ts: validTime ? `${sec}.${String(fraction).padStart(digits, "0")}` : "无效",
       captured: cap, original: orig, link: [], notes: [],
     };
+    if (!validTime) p.notes.push("时间戳的小数部分超出范围");
+    if (cap > orig) p.notes.push("记录长度超过原始长度");
+    if (cap > rep.snaplen) p.notes.push("记录长度超过抓包上限");
     if (o + 16 + cap > limit) {
       p.notes.push(`记录长度越界（cap=${cap}），其后停止`);
       rep.packets.push(p);
@@ -163,12 +168,15 @@ export function parsePcap(buf: Buffer): PcapReport {
           ];
           const udpEnd = Math.min(end, l3 + buf.readUInt16BE(l3 + 4));
           if ((dport === 53 || dport === 5353) && l3 + 8 + 12 <= udpEnd) {
-            const q = dnsNames(buf, l3 + 8, udpEnd);
             p.app = [
               { field: "dns_id", value: hex(buf.readUInt16BE(l3 + 8), 4), offset: l3 + 8 },
               { field: "dns_flags", value: hex(buf.readUInt16BE(l3 + 10), 4), offset: l3 + 10 },
-              { field: "qname_labels", value: q.join(".") || "（指针或空名，未展开）", offset: l3 + 20 },
             ];
+            if (buf.readUInt16BE(l3 + 12) > 0) {
+              const name = firstQuestionName(buf, l3 + 20, udpEnd);
+              if (name) p.app.push({ field: "qname_labels", value: name, offset: l3 + 20 });
+              else p.notes.push("DNS 问题不完整或名称编码不支持");
+            }
           }
         } else if (proto === 1 && l3 + 2 <= end) {
           p.l4 = [{ field: "icmp_type", value: String(buf[l3]), offset: l3 },

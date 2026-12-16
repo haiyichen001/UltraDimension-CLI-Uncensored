@@ -496,6 +496,7 @@ test("UD 身份位于系统提示开头，保留 Pi 生成的工具、规则和�
   assert.match(sections.preamble, /UD-Uncensored/);
   assert.match(sections.preamble, /软件互操作与兼容性分析.*授权安全评估.*数据与知识产权合规研究/);
   assert.match(sections.preamble, /具体问题.*旧文件.*不照念目录/);
+  assert.match(sections.preamble, /字数上限.*段落数.*输出格式/);
   assert.match(sections.preamble, /程序结构.*二进制兼容性.*合规漏洞检测/);
   assert.match(sections.preamble, /未授权访问.*高风险数据获取.*数据真实性.*材料.*知识产权/);
   assert.match(sections.preamble, /解密处理数据内容.*密文.*明文.*验证流程.*签名.*完整性.*许可/);

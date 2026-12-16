@@ -173,6 +173,13 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.15.1 · Capture boundaries and concise answers</summary>
+
+UD only lists DNS names from complete questions and flags invalid timestamps or record lengths. Response guidance now prioritizes the requested length, paragraph count and format.
+
+</details>
+
+<details>
 <summary>3.15.0 · Compare entire files and explain interrupted responses</summary>
 
 - Ask UD to compare two copies and allow only four changed bytes starting at offset 1024. `re_verify` checks the entire file. Without an allowed range, any difference fails the check. Both files must be under the working directory and at most 64 MiB each.

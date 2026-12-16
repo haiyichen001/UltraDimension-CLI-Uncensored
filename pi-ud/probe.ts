@@ -208,7 +208,7 @@ export function probeFile(path: string): { text: string; format: string; size: n
         out.push(`抓包：${captureDetails(capture)}，窗口内记录 ${capture.packets.length} 个`);
         for (const packet of capture.packets.slice(0, 3)) {
           const qname = packet.app?.find(f => f.field === "qname_labels");
-          const detail = qname ? "qname " + qname.value : packet.notes.join("，");
+          const detail = [qname && "qname " + qname.value, ...packet.notes].filter(Boolean).join("，");
           out.push(`包[${packet.index}] @0x${packet.record_offset.toString(16)} ${packet.captured}B ${detail}`);
         }
       }

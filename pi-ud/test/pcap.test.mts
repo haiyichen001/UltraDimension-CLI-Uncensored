@@ -81,6 +81,34 @@ test("pcap 记录层：Ethernet→IPv4→UDP→DNS 逐层落偏移", () => {
   assert.equal(p.notes.length, 0, `不该有降级说明：${p.notes.join(";")}`);
 });
 
+test("只报告记录内完整的 DNS 问题，数量为零时忽略后面的字节", () => {
+  const data = pcapLE("sample");
+  const udp = 24 + 16 + 14 + 20;
+  const count = udp + 8 + 4;
+  data.writeUInt16BE(0, count);
+  const empty = parsePcap(data).packets[0];
+  assert.ok(!empty.app?.some(f => f.field === "qname_labels"));
+  assert.deepEqual(empty.notes, []);
+  data.writeUInt16BE(1, count);
+  for (const length of [20, 21, data.length - udp - 1]) {
+    data.writeUInt16BE(length, udp + 4);
+    const packet = parsePcap(data).packets[0];
+    assert.ok(packet.app?.every(f => f.offset < udp + length));
+    assert.ok(!packet.app?.some(f => f.field === "qname_labels"));
+    assert.match(packet.notes.join(), /DNS/);
+  }
+});
+
+test("异常时间和长度只提示，不把小数位错当有效时间", () => {
+  const data = pcapLE();
+  data.writeUInt32LE(1000000, 28);
+  data.writeUInt32LE(1, 36);
+  data.writeUInt32LE(2, 16);
+  const packet = parsePcap(data).packets[0];
+  assert.equal(packet.ts, "无效");
+  assert.match(packet.notes.join(), /时间戳.*原始长度.*抓包上限/);
+});
+
 test("非首片和空载荷不从后续字节猜测传输层", () => {
   const data = pcapLE();
   const start = 24 + 16 + 14;
