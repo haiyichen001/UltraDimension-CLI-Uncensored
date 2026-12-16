@@ -16,8 +16,25 @@ function line(text: string) {
   return { render: (width: number) => [clip(text, width)], invalidate() {} };
 }
 
-export function registerTools(pi: ExtensionAPI) {
-  const agents = agentViews();
+type ReadRow = { path: string; pending: boolean; separate: boolean; image?: boolean };
+type ReadGroup = { rows: ReadRow[]; row: ReadRow };
+
+export function registerTools(pi: ExtensionAPI, listFocused = () => false) {
+  const agents = agentViews(listFocused);
+  const reads = new Map<string, ReadGroup>();
+  function track(content: Parameters<typeof agents.track>[0]) {
+    agents.track(content);
+    let rows: ReadRow[] = [];
+    for (const part of content) {
+      if (part.type !== "toolCall" || part.name !== "read" || !part.id) {
+        rows = [];
+        continue;
+      }
+      const row: ReadRow = { path: "", pending: true, separate: false };
+      rows.push(row);
+      reads.set(part.id, { rows, row });
+    }
+  }
   pi.registerToolRenderer((name, next) => {
     if (name === "subagent") return agents.renderer;
     if (name === "bg_wait") return waitRenderer;
@@ -27,17 +44,51 @@ export function registerTools(pi: ExtensionAPI) {
     return {
       renderShell: "self",
       renderCall(args, theme, ctx) {
-        if (ctx.expanded && original?.renderCall)
-          return original.renderCall(args, theme, { ...ctx, lastComponent: undefined });
         const fields = args as Record<string, unknown> | undefined;
         const target = fields?.command ?? fields?.pattern ?? fields?.path ?? fields?.query ?? fields?.url ?? fields?.topic;
+        const path = typeof target === "string" ? clean(target) : "";
+        let group: ReadGroup | undefined;
+        if (name === "read" && ctx.state) {
+          group = reads.get(ctx.toolCallId) ?? ctx.state.readGroup as ReadGroup | undefined;
+          if (group) {
+            reads.delete(ctx.toolCallId);
+            ctx.state.readGroup = group;
+            group.row.path = path;
+            group.row.pending = ctx.isPartial;
+            group.row.separate = ctx.expanded || ctx.isError || !path;
+          }
+        }
+        if (ctx.expanded && original?.renderCall)
+          return original.renderCall(args, theme, { ...ctx, lastComponent: undefined });
         const title = theme.fg(ctx.isError ? "error" : "muted", ctx.isError ? label + "失败" : label);
-        const detail = typeof target === "string" ? theme.fg("dim", "  " + clean(target)) : "";
+        const detail = path ? theme.fg("dim", "  " + path) : "";
         const pending = ctx.isPartial && !ctx.isError ? theme.fg("dim", "…") : "";
-        return line(" " + title + pending + detail);
+        const single = line(" " + title + pending + detail);
+        if (!group || group.rows.length < 2) return single;
+        // Pi draws siblings independently. Re-evaluate the leader if a result
+        // needs its own row (error, image, or a click on just that call).
+        const { rows, row } = group;
+        return {
+          invalidate() {},
+          render(width) {
+            if (row.separate || row.image) return single.render(width);
+            const first = rows.find(item => !item.separate && !item.image);
+            if (first !== row) return [];
+            const active = rows.filter(item => !item.separate && !item.image);
+            if (active.length === 1) return single.render(width);
+            const paths = [...new Set(active.map(item => item.path).filter(Boolean))];
+            const summary = paths.length === active.length ? paths.length + " 个文件" : active.length + " 次读取";
+            const names = paths.slice(0, 3).join("、") + (paths.length > 3 ? " 等" : "");
+            const action = active.some(item => item.pending) ? "读取中" : "已读取";
+            return [clip(" " + theme.fg("muted", paths.length === active.length ? action + " " + summary : summary) +
+              theme.fg("dim", "  " + names), width)];
+          },
+        };
       },
       renderResult(result, options, theme, ctx) {
         const image = result.content.some(part => part.type === "image");
+        const group = ctx.state?.readGroup as ReadGroup | undefined;
+        if (group) group.row.image = image;
         if ((options.expanded || image) && !options.isPartial && original?.renderResult)
           return original.renderResult(result, options, theme, { ...ctx, lastComponent: undefined });
         // Pi redraws the call with the result status and makes that row clickable.
@@ -48,5 +99,5 @@ export function registerTools(pi: ExtensionAPI) {
       },
     };
   });
-  return agents;
+  return { track, reset() { reads.clear(); agents.reset(); } };
 }

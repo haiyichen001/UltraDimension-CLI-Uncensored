@@ -1,7 +1,10 @@
 import { homedir } from "node:os";
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { clean, clip, editorBorder, elapsedTime, hideSkillWarnings, split, welcome, workingFrames, type SessionInfo } from "./layout.ts";
+import { visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
+import {
+  actionBorder, clean, clip, commandMenu, editorBorder, elapsedTime, hideSkillWarnings,
+  nativeSelectorOpen, removeToggleStatus, split, welcome, workingFrames, type SessionInfo,
+} from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
 import { answerText, renderReply } from "./reply.ts";
@@ -24,7 +27,9 @@ function windowSize(size?: number) {
 }
 
 export default function ui(pi: ExtensionAPI) {
-  const agents = registerTools(pi);
+  let listFocused = false;
+  pi.events?.on("ud:agent-list", active => { listFocused = active === true; });
+  const tools = registerTools(pi, () => listFocused);
   pi.registerMarkdownTransformer(renderReply, { messageTypes: ["assistant", "assistant-thinking"] });
   const titles = sessionTitles(pi);
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
@@ -44,14 +49,15 @@ export default function ui(pi: ExtensionAPI) {
     clock = undefined;
     run = undefined;
   }
-  pi.on("session_shutdown", () => { titles.reset(); resetRun(); agents.reset(); });
+  pi.on("session_shutdown", () => { titles.reset(); resetRun(); tools.reset(); });
   pi.on("session_start", (event, ctx) => {
     resetRun();
+    listFocused = false;
     if (ctx.mode !== "tui") return;
-    agents.reset();
+    tools.reset();
     const branch = ctx.sessionManager.getBranch();
     for (const entry of branch) {
-      if (entry.type === "message" && entry.message.role === "assistant") agents.track(entry.message.content);
+      if (entry.type === "message" && entry.message.role === "assistant") tools.track(entry.message.content);
     }
     // Hidden runs occupy no transcript rows. Only the transient loader shows progress.
     ctx.ui.setHiddenThinkingLabel("");
@@ -60,11 +66,12 @@ export default function ui(pi: ExtensionAPI) {
       branch.some(entry => entry.type === "message");
     const ud = pi.getCommands().some(command => command.name === "ud");
     const read = () => sessionInfo(pi, ctx, ud);
+    let header: Component | undefined, editor: CustomEditor | undefined;
     // The transcript starts at the top left. Editor widgets live in the bottom dock.
     ctx.ui.setHeader(tui => {
       let last = "", lines: string[] = [];
       let firstFrame = true;
-      return {
+      return header = {
         invalidate() { last = ""; },
         render(width) {
           if (!process.argv.includes("--verbose")) hideSkillWarnings(tui.children, this);
@@ -72,7 +79,8 @@ export default function ui(pi: ExtensionAPI) {
             firstFrame = false;
             titles.show(ctx);
           }
-          const rows = tui.terminal.rows;
+          const menu = editor?.isShowingAutocomplete() ? editor.getAutocompleteMaxVisible() + 1 : 0;
+          const rows = nativeSelectorOpen(tui.children) ? 0 : tui.terminal.rows - menu;
           const info = read();
           const key = JSON.stringify([width, rows, info, compactHeader]);
           if (key !== last) {
@@ -86,6 +94,62 @@ export default function ui(pi: ExtensionAPI) {
 
     ctx.ui.setEditorComponent((tui, theme, keys) => {
       class BrandEditor extends CustomEditor {
+        setAutocompleteProvider(provider: AutocompleteProvider) {
+          super.setAutocompleteProvider(commandMenu(provider));
+        }
+        handleInput(data: string) {
+          // A busy Windows console can deliver Escape and the next IME commit
+          // together. Pi parses the first ideograph as an unbound Meta key.
+          if (/^\x1b[\p{Script=Han}，。！？]$/u.test(data)) {
+            this.handleInput("\x1b");
+            super.handleInput(data.slice(1));
+            return;
+          }
+          if (this.isShowingAutocomplete() && this.getText() === "/" && keys.matches(data, "tui.select.cancel")) {
+            super.handleInput(data);
+            if (!this.isShowingAutocomplete() && this.getText() === "/") this.setText("");
+            return;
+          }
+          const toolsKey = keys.matches(data, "app.tools.expand");
+          if (!header || (!toolsKey && !keys.matches(data, "app.thinking.toggle"))) return super.handleInput(data);
+          const state = () => toolsKey ? ctx.ui.getToolsExpanded() : pi.getSettings().hideThinkingBlock;
+          const previous = state();
+          super.handleInput(data);
+          const current = state();
+          if (previous !== current) removeToggleStatus(tui.children, header, toolsKey
+            ? "Tool output: " + (current ? "expanded" : "collapsed")
+            : "Thinking blocks: " + (current ? "hidden" : "visible"));
+        }
+        render(width: number) {
+          const lines = super.render(width);
+          if (listFocused || this.getText() || this.isShowingAutocomplete() || lines.length !== 3) return lines;
+          const hint = run ? " 输入补充要求" : " 输入消息，按 / 查看命令";
+          // Leave the terminal cursor marker and the editable buffer intact.
+          lines[1] = lines[1].replace(/ +$/, spaces => {
+            const text = spaces.length >= visibleWidth(hint) ? hint : run ? "" : " 输入消息";
+            if (!text || spaces.length < visibleWidth(text)) return spaces;
+            return ctx.ui.theme.fg("dim", text) + spaces.slice(visibleWidth(text));
+          });
+          return lines;
+        }
+        protected renderBottomBorder(width: number, hidden: number) {
+          if (hidden || listFocused) return super.renderBottomBorder(width, hidden);
+          if (this.isShowingAutocomplete()) {
+            const up = keys.getKeys("tui.select.up")[0], down = keys.getKeys("tui.select.down")[0];
+            return actionBorder(width, ctx.ui.theme, this.borderColor, [
+              [up === "up" && down === "down" ? "上下键" : undefined, "选择"],
+              [keys.getKeys("tui.select.cancel")[0], "关闭"],
+              [keys.getKeys("tui.select.confirm")[0], "确认"],
+              [keys.getKeys("tui.input.tab")[0], "补全"],
+            ]);
+          }
+          if (!run) return super.renderBottomBorder(width, hidden);
+          return actionBorder(width, ctx.ui.theme, this.borderColor, [
+            [keys.getKeys("app.interrupt")[0], "中断"],
+            [keys.getKeys("tui.input.submit")[0], "补充"],
+            [keys.getKeys("app.message.followUp")[0], "排队"],
+          ]);
+        }
         protected renderTopBorder(width: number, hidden: number) {
           if (hidden) return super.renderTopBorder(width, hidden);
           // Read host state at render time so shortcuts, /settings and resume agree.
@@ -97,7 +161,13 @@ export default function ui(pi: ExtensionAPI) {
           });
         }
       }
-      return new BrandEditor(tui, theme, keys);
+      return editor = new BrandEditor(tui, {
+        ...theme,
+        selectList: {
+          ...theme.selectList,
+          selectedText: text => ctx.ui.theme.fg("accent", text.replace(/^→ /u, "● ")),
+        },
+      }, keys);
     });
     ctx.ui.setWorkingIndicator({
       frames: workingFrames(),
@@ -207,7 +277,7 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("message_end", ({ message }, ctx) => {
     if (run && message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
     if (message.role !== "assistant" || (ctx.mode !== "tui" && ctx.mode !== "print")) return;
-    if (ctx.mode === "tui") agents.track(message.content);
+    if (ctx.mode === "tui") tools.track(message.content);
     // Print and copy read the finalized text directly, bypassing Markdown.
     // Leave native thinking, tool calls, signatures and structured protocols intact.
     let changed = false;

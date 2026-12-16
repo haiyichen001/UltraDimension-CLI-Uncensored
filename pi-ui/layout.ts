@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { ModelSelectorComponent, SettingsSelectorComponent, type Theme } from "@earendil-works/pi-coding-agent";
+import { Container, Spacer, Text, truncateToWidth, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 
 // UltraDimension logo sampled on a 48 × 52 dot grid, four rows of dots per cell.
 const PIXEL_LOGO = [
@@ -23,21 +23,80 @@ export function clean(text: string): string {
   return stripVTControlCharacters(text).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim();
 }
 
+function documentFor(roots: Component[], header: Component) {
+  return roots.find((root): root is Container => root instanceof Container &&
+    root.children[0] instanceof Container && root.children[0].children.includes(header));
+}
+
+const styled = new WeakSet<Component>();
+
+// Pi mounts these two built-in selectors in place of the editor. They draw
+// their own cursor independently of the editor's autocomplete theme.
+export function nativeSelectorOpen(roots: Component[]) {
+  for (const slot of roots) {
+    if (!(slot instanceof Container) || slot.children.length !== 1) continue;
+    const selector = slot.children[0];
+    if (!(selector instanceof ModelSelectorComponent || selector instanceof SettingsSelectorComponent)) continue;
+    if (!styled.has(selector)) {
+      const render = selector.render.bind(selector);
+      selector.render = width => render(width).map(line => line.replace(/^((?:\x1b\[[\d;]*m)*)→ /u, "$1● "));
+      styled.add(selector);
+    }
+    return true;
+  }
+  return false;
+}
+
+// Pi 1.10 adds a status pair synchronously after a toggle. The editor already
+// shows that state. Only remove a matching status at the end of our own chat.
+export function removeToggleStatus(roots: Component[], header: Component, expected: string) {
+  const chat = documentFor(roots, header)?.children[2];
+  if (!(chat instanceof Container)) return;
+  const [gap, message] = chat.children.slice(-2);
+  if (!(gap instanceof Spacer) || !(message instanceof Text)) return;
+  const lines = message.render(100);
+  if (lines.length !== 1 || clean(lines[0]) !== expected) return;
+  chat.removeChild(message);
+  chat.removeChild(gap);
+}
+
 // Pi 1.10 shows diagnostics even in quiet mode. Only touch the resource block
 // beside our own header. If Pi changes that layout, leave diagnostics intact.
 export function hideSkillWarnings(roots: Component[], header: Component) {
-  for (const root of roots) {
-    if (!(root instanceof Container)) continue;
-    const [head, resources] = root.children;
-    if (!(head instanceof Container) || !head.children.includes(header) || !(resources instanceof Container)) continue;
-    const block = resources.children.find(item =>
-      item instanceof Text && clean(item.render(100)[0] ?? "") === "[Skill warnings]");
-    if (!block) return;
-    const gap = resources.children[resources.children.indexOf(block) + 1];
-    resources.removeChild(block);
-    if (gap instanceof Spacer) resources.removeChild(gap);
-    return;
-  }
+  const resources = documentFor(roots, header)?.children[1];
+  if (!(resources instanceof Container)) return;
+  const block = resources.children.find(item =>
+    item instanceof Text && clean(item.render(100)[0] ?? "") === "[Skill warnings]");
+  if (!block) return;
+  const gap = resources.children[resources.children.indexOf(block) + 1];
+  resources.removeChild(block);
+  if (gap instanceof Spacer) resources.removeChild(gap);
+}
+
+const descriptions = new Map([
+  ["settings", "偏好设置"], ["model", "切换模型"], ["tree", "查看会话分支"],
+  ["thinking", "设置推理强度"], ["scoped-models", "选择可快速切换的模型"],
+  ["new", "新建会话"], ["resume", "恢复会话"], ["fork", "从历史消息创建分支"],
+  ["compact", "压缩上下文"], ["copy", "复制上一条回答"], ["hotkeys", "查看快捷键"],
+  ["session", "查看会话信息"], ["name", "重命名会话"], ["quit", "退出"],
+]);
+
+export function commandMenu(provider: AutocompleteProvider): AutocompleteProvider {
+  return {
+    triggerCharacters: provider.triggerCharacters,
+    shouldTriggerFileCompletion: provider.shouldTriggerFileCompletion?.bind(provider),
+    applyCompletion: provider.applyCompletion.bind(provider),
+    async getSuggestions(...args) {
+      const result = await provider.getSuggestions(...args);
+      if (!result || !/^\/[^\s/]*$/.test(result.prefix)) return result;
+      return {
+        ...result,
+        items: result.items.map(item => item.label !== item.value ? item : {
+          ...item, label: "/" + item.value, description: descriptions.get(item.value) ?? item.description,
+        }),
+      };
+    },
+  };
 }
 
 export function clip(text: string, width: number): string {
@@ -59,10 +118,23 @@ interface EditorHints {
 }
 
 export function keyLabel(key: string) {
+  if (key === "escape") return "Esc";
   return key.split("+").map(part => {
     if (part === "alt" && process.platform === "darwin") return "Option";
     return part.charAt(0).toUpperCase() + part.slice(1);
   }).join("+");
+}
+
+export function actionBorder(width: number, theme: Theme, border: (s: string) => string,
+  actions: [string | undefined, string][]) {
+  let help = "";
+  for (const [key, action] of actions) {
+    if (!key) continue;
+    const next = theme.fg("accent", keyLabel(key)) + theme.fg("muted", " " + action);
+    if (visibleWidth(help) + visibleWidth(next) + 4 <= width) help += (help ? "  " : "") + next;
+  }
+  if (help) help = " " + help + " ";
+  return border("─".repeat(width - visibleWidth(help))) + help;
 }
 
 export function editorBorder(width: number, theme: Theme, border: (s: string) => string, state: EditorHints) {

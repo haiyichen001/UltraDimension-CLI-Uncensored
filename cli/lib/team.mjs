@@ -23,6 +23,7 @@ export default async function team(pi) {
   if (process.env.UD_SUITE==="0" || process.env.PI_SUBAGENT_CHILD==="1" ||
       process.argv.some(x=>/^--(ud-eval|no-tools|tools)(=|$)/.test(x))) return;
   const mod=await import(${JSON.stringify(runtime.href)});
+  mod.useHost?.(await import("@earendil-works/pi-coding-agent"));
   await mod.default(pi);
 }
 `;

@@ -84,7 +84,7 @@ function rowsFor(args: Call, details: Details | undefined, partial: boolean, fai
   return rows;
 }
 
-function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme, width: number, shortcut: string) {
+function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme, width: number, shortcut: string, focused: boolean) {
   if (width < 1) return [];
   const muted = (s: string) => theme.fg("muted", s);
   const dim = (s: string) => theme.fg("dim", s);
@@ -104,6 +104,7 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
     split(s, hint, width) : clip(s, width);
   if (many) {
     const title = header + muted("  " + summary);
+    if (focused && !expanded && !trouble.length && !submitted && done < rows.length) return [clip(title, width)];
     if (!expanded && (submitted || done === rows.length)) {
       const names = rows.map(r => r.title || r.agent).join("、");
       const extra = [names, roles.join("、")].find(s => visibleWidth(title) + 5 + visibleWidth(s) + visibleWidth(hint) <= width);
@@ -149,7 +150,7 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
 
 // Pi creates one component per call. Group adjacent delegations in one assistant
 // message only. Once bound, the slots belong to Pi's own row state, not the session.
-export function agentViews() {
+export function agentViews(listFocused: () => boolean) {
   const pending = new Map<string, Binding>();
   function track(content: readonly { type: string; id?: string; name?: string; arguments?: Call }[]) {
     let group: Slot[] = [];
@@ -181,7 +182,7 @@ export function agentViews() {
         render(width) {
           if (group[0] !== binding.slot) return [];
           const rows = group.flatMap(item => item.rows ?? rowsFor(item.args, undefined, true, false, ""));
-          return renderRows(rows, label, ctx.expanded, theme, width, ctx.keyText("app.tools.expand").split("/")[0]);
+            return renderRows(rows, label, ctx.expanded, theme, width, ctx.keyText("app.tools.expand").split("/")[0], listFocused());
         },
       };
     },

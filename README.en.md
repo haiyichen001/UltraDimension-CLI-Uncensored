@@ -104,7 +104,9 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | In a session | What it does |
 | --- | --- |
 | `Ctrl+T` | Toggle separate reasoning blocks. UD hides them by default and remembers your choice. |
-| `Ctrl+O` | Toggle tool details. Common tools show one line on success and full errors on failure. |
+| `Ctrl+O` | Toggle tool details. Consecutive file reads in a reply share one summary. Errors stay visible. |
+| `/` | Open the command menu. Use Up and Down to select, Tab to complete, or Esc to close. |
+| `Esc` | Close the current menu or go back one level. In the editor, interrupt a running task and keep your draft. |
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
 | `/tasks` | See tasks and remaining steps |
@@ -173,6 +175,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.15.2 · Keyboard input and subagent details</summary>
+
+- Reduced input delays when parallel tasks start. Fixed a Windows issue that dropped the first Chinese character when the terminal delivered it together with `Esc`.
+- The subagent list shows short task titles. Press Enter for full-screen details and `Esc` to go back. Narrow windows prioritize task names.
+- Consecutive file reads share a summary. Press `Ctrl+O` to expand them. Shortcut hints update in the editor without adding status lines to the conversation.
+
+</details>
+
+<details>
 <summary>3.15.1 · Capture boundaries and concise answers</summary>
 
 UD only lists DNS names from complete questions and flags invalid timestamps or record lengths. Response guidance now prioritizes the requested length, paragraph count and format.

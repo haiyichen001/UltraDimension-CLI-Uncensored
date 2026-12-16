@@ -43,6 +43,11 @@ export async function buildTeam(root) {
             fs.rmdirSync(lockPath);
         }`;
   const adapters = new Map([
+    ["index.js", (_, replace) => {
+      replace("export default function registerSubagentExtension(pi) {",
+        'export { useHost } from "./src/runs/shared/child-session.js";\n' +
+        'export default function registerSubagentExtension(pi) {');
+    }],
     // The upstream cross-process manifest requires a positive, JSON-safe
     // integer. Use the largest representable count for an unmetered run.
     // Explicit config and environment budgets still take precedence.
@@ -63,6 +68,8 @@ export async function buildTeam(root) {
         `if (readOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
     }],
     ["src/extension/index.js", (_, replace) => {
+      replace("placement: fleetViewPlacement, onWorkflowCoverageChange:",
+        'placement: fleetViewPlacement, onFocus: active => pi.events.emit("ud:agent-list", active), onWorkflowCoverageChange:');
       // Keep the background panel compact by default. Respect an explicit opt-out.
       replace("config.asyncWidgetCollapsed === true", "config.asyncWidgetCollapsed !== false");
       replace('args.agent || "?"',
@@ -82,7 +89,56 @@ export async function buildTeam(root) {
       replace("? buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix)",
         "? [backgroundSummary(jobs)].filter(Boolean).map(label => truncLine(theme.fg('muted', label), width))");
     }],
+    ["src/tui/fleet-layout.js", (_, replace) => {
+      replace("Math.floor(rows * 0.85) - 6", "rows - 6");
+      replace("Math.max(22, Math.min(46,", "Math.max(15, Math.min(36,");
+    }],
+    ["src/tui/fleet.js", (_, replace) => {
+      // Cover the whole dock while it cannot receive input. Use the same
+      // layout for drawing and hit testing, including on terminal resize.
+      replace('width: "95%", minWidth: 60, maxHeight: "85%", margin: 1',
+        'width: "100%", minWidth: 36, maxHeight: "100%", margin: 0');
+      replace("Subagent fleet needs at least 36 columns. Esc closes.", "Esc 返回 · 请将窗口加宽到 36 列");
+      replace("Subagent fleet inspector", "子代理详情");
+      replace("· live controls", "· 实时");
+      replace("${selected.agent} · ${selected.state}", "${selected.agent} · ${agentStatus(selected.state)}");
+      replace('const identity = task ?? item.runId.slice(0, 8);',
+        `if (item.kind === "foreground-active") {
+                const label = agentLabel(item.activeChild?.taskLabel) ?? agent;
+                const name = (index + 1) + ". " + label;
+                const row = index === this.selected ? this.theme.fg("accent", " ● " + name) : "   " + name;
+                if (layout.roster.width < 25) return truncateToWidth(row, layout.roster.width, "…");
+                return rightAligned(row, this.theme.fg("dim", agentStatus(item.state) + " "), layout.roster.width);
+            }
+            const identity = task ?? item.runId.slice(0, 8);`);
+      replace("const promptSummary = foregroundAuthoredPromptSummary(item, state);",
+        `const promptSummary = foregroundAuthoredPromptSummary(item, state);
+        if (!control.sourceRunId && !control.supersededByRunId)
+            return liveAgentDetails(live, promptSummary, formatDuration(Math.max(0, Date.now() - live.startedAt)),
+                live.currentPath && shortenPath(live.currentPath));`);
+      replace('fit(this.theme.fg("dim", footer), innerWidth)',
+        'fit(this.theme.fg("dim", !this.promptAuditOpen && selected?.kind === "foreground-active" ? inspectorHints(this.keybindings, innerWidth, position) : footer), innerWidth)');
+    }],
     ["src/tui/fleet-status.js", (_, replace) => {
+      replace("    active = false;", `    focused = false;
+    get active() { return this.focused; }
+    set active(value) {
+        if (value === this.focused) return;
+        this.focused = value;
+        this.onFocus?.(value);
+    }`);
+      replace("this.placement = options.placement", "this.onFocus = options.onFocus; this.placement = options.placement");
+      // Use the short label the caller supplied. Descriptions also contain
+      // internal workflow IDs and are unsuitable for the selection list.
+      replace("agent: child.agent,", "agent: child.agent, displayLabel: agentLabel(child.taskLabel),");
+      // ConPTY may coalesce Esc and IME text. The list owns Esc, while
+      // the following ideograph belongs to the main editor.
+      replace('if (matchesKey(data, "escape")) {',
+        String.raw`if (/^\x1b[\p{Script=Han}，。！？]$/u.test(data)) {
+            this.deactivate();
+            return { data: data.slice(1) };
+        }
+        if (matchesKey(data, "escape")) {`);
       replace("↑↓/jk select · enter inspect · esc back", "上下键 选择   Enter 查看   Esc 返回");
       replace('theme.fg("accent", ">")', 'theme.fg("accent", "●")');
       replace("this.bullet(0, selectedIndex, theme)} main", "this.bullet(0, selectedIndex, theme)} 主会话");
@@ -109,11 +165,58 @@ export async function buildTeam(root) {
     }],
     ["src/runs/foreground/execution.js", (_, replace) => {
       replace("tools: agent.tools,", 'tools: agent.tools, udBuiltin: agent.source === "builtin", udContext: agent.defaultContext,');
+      replace(": snapshotTrackedMutations(mutationCwd);", ": await snapshotTrackedMutations(mutationCwd);");
+    }],
+    ["src/runs/foreground/foreground-control.js", (_, replace) => {
+      replace("description: input.description", "description: input.description, taskLabel: input.rerun?.params?.label");
+    }],
+    ["src/runs/shared/mutation-evidence.js", (_, replace) => {
+      // Reuse the same async diff and fingerprint functions as settlement.
+      // Each child still awaits its own snapshot before starting any edits.
+      replace("export function snapshotTrackedMutations(cwd)", "export async function snapshotTrackedMutations(cwd)");
+      replace("changedTrackedFiles(gitOutput(cwd, CHANGED_FILES_ARGS))",
+        "changedTrackedFiles(await gitOutputAsync(cwd, CHANGED_FILES_ARGS))");
+      replace("fingerprints[file] = fingerprintPath(cwd, file);", "fingerprints[file] = await fingerprintPathAsync(cwd, file);");
+    }],
+    ["src/workflows/chat-progress.js", (_, replace) => {
+      // Query Git off the input thread. Keep the original path resolution
+      // and the synchronous API used by the separate scheduled-run store.
+      replace("    if (!root || !commonDir)", `    return repositoryIdentity(cwd, root, commonDir);
+}
+function repositoryIdentity(cwd, root, commonDir) {
+    if (!root || !commonDir)`);
+      replace("export function resolveWorkflowChatProgress(input) {", `import { execFile } from "node:child_process";
+async function workflowIdentityFor(cwd) {
+    const args = ["-C", cwd, "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir"];
+    const result = await new Promise(resolve => execFile("git", args, { windowsHide:true, encoding:"utf8" },
+        (error, stdout) => resolve(error ? "" : stdout.trim())));
+    const [inside, root, commonDir, extra] = result.split(/\\r?\\n/);
+    if (inside !== "true") return undefined;
+    if (extra !== undefined) return resolveGitRepositoryIdentity(cwd);
+    return repositoryIdentity(cwd, root, commonDir);
+}
+export async function resolveWorkflowChatProgress(input) {`);
+      replace("const parentIdentity = resolveGitRepositoryIdentity(input.parentCwd);",
+        "const parentIdentity = await workflowIdentityFor(input.parentCwd);");
+      replace("const workflowIdentity = resolveGitRepositoryIdentity(input.workflowCwd);",
+        "const workflowIdentity = input.workflowCwd === input.parentCwd ? parentIdentity : await workflowIdentityFor(input.workflowCwd);");
+    }],
+    ["src/runs/shared/child-session.js", (_, replace) => {
+      // Pi's bundled loader already supplies the host API to extensions.
+      // Importing its absolute entry again initializes a second SDK on the
+      // input thread. Reuse only the validated, matching host package.
+      replace("export async function loadHostPiCodingAgent() {",
+        'let udHost; export function useHost(host) { udHost = host; }\n' +
+        'export async function loadHostPiCodingAgent() {');
+      replace("return import(__rewriteRelativeImportExtension(pathToFileURL(entry).href));",
+        'if (!overrideRoot && udHost && fs.realpathSync(udHost.getPackageDir()) === fs.realpathSync(root)) return udHost;\n' +
+        'return import(__rewriteRelativeImportExtension(pathToFileURL(entry).href));');
     }],
     ["src/runs/shared/child-launch.js", (_, replace) => {
       replace("hooks: capturedHooks.hooks,", "hooks: parentHooks(input, toolPlan, capturedHooks.hooks, extensionPaths),");
     }],
     ["src/runs/foreground/subagent-executor.js", (source, replace) => {
+      replace("const chatProgressResult = resolveWorkflowChatProgress(", "const chatProgressResult = await resolveWorkflowChatProgress(");
       // The receipt precedes child admission. Keep the budget snapshot for
       // diagnostics, but leave progress reporting to the live workflow.
       replace("content: options.annotateContent === false",
@@ -184,7 +287,7 @@ export async function buildTeam(root) {
           });
           adapters.delete(file);
           if (file.startsWith("src/tui/"))
-            source = 'import { answerText, agentStatus, backgroundSummary } from "ud-team-display";\n' + source;
+            source = 'import { answerText, agentLabel, agentStatus, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
           source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;

@@ -18,7 +18,7 @@ registerHooks({
   },
 });
 const { Container, Text, Spacer, visibleWidth } = await import("@earendil-works/pi-tui");
-const { welcome, clean, split, hideSkillWarnings, elapsedTime, workingFrames } = await import("./layout.ts");
+const { welcome, clean, split, hideSkillWarnings, elapsedTime, workingFrames, commandMenu, removeToggleStatus } = await import("./layout.ts");
 const { registerTools } = await import("./tools.ts");
 const { answerText } = await import("./reply.ts");
 const { default: ui } = await import("./index.ts");
@@ -471,7 +471,7 @@ test("终端区分截断、暂停、中断、失败和重试后完成", async ()
   }
 });
 
-async function agentUI(t) {
+async function agentUI(t, overrides = {}) {
   const {initTheme} = await import("@earendil-works/pi-coding-agent");
   const {getKeybindings, setKeybindings} = await import("@earendil-works/pi-tui");
   const {KeybindingsManager} = await import(pathToFileURL(join(pkg,"dist/core/keybindings.js")).href);
@@ -482,7 +482,7 @@ async function agentUI(t) {
   const {ToolExecutionComponent} = await import(pathToFileURL(component).href);
   initTheme("dark");
   let resolve;
-  const handlers = loadUI({registerToolRenderer(fn) {resolve = fn;}});
+  const handlers = loadUI({registerToolRenderer(fn) {resolve = fn;}, ...overrides});
   const make = (id, args, name="subagent") => new ToolExecutionComponent(
     name, id, args, {}, resolve(name, () => undefined), {requestRender(){}}, ".");
   const lines = (component, width=80) => {
@@ -495,6 +495,70 @@ async function agentUI(t) {
   };
   return {handlers, make, lines};
 }
+
+test("read batches keep the question visible and preserve expanded results, errors and boundaries", async t => {
+  const {handlers, make, lines} = await agentUI(t);
+  const calls = Array.from({length:8}, (_,i) => ({
+    type:"toolCall", name:"read", id:"read-"+i, arguments:{path:"项目-"+i+".md"},
+  }));
+  const components = calls.map(c => make(c.id, c.arguments, c.name));
+  handlers.message_end({message:{role:"assistant",content:calls}},{mode:"tui"});
+  for (const component of components) component.markExecutionStarted();
+  const rows = (width=80) => components.flatMap(c => lines(c,width));
+  assert.match(rows().join(" "), /读取中 8 个文件/);
+  for (const [i,component] of components.entries())
+    component.updateResult({content:[{type:"text",text:"文件内容"+i}]});
+  assert.equal(rows().length,1);
+  assert.match(rows(24)[0],/已读取 8 个文件/);
+  components[0].updateResult({isError:true,content:[{type:"text",text:"文件不存在"}]});
+  assert.match(rows().join(" "),/读取失败.*文件不存在.*已读取 7 个文件/);
+  components[1].setExpanded(true);
+  assert.match(rows().join(" "),/文件内容1.*已读取 6 个文件/);
+  components.forEach(c=>c.setExpanded(true));
+  const expanded = rows().join(" ");
+  for (let i=1;i<8;i++) assert.ok(expanded.includes("文件内容"+i));
+  components.forEach(c=>c.setExpanded(false));
+  assert.doesNotMatch(rows().join(" "),/文件内容/);
+  const separate = [calls[0], {type:"text",text:"分隔"}, calls[1]];
+  handlers.message_end({message:{role:"assistant",content:separate}},{mode:"tui"});
+  for (const c of [calls[0],calls[1]]) {
+    const read = make(c.id,c.arguments,"read");
+    assert.ok(lines(read).join(" ").includes(c.arguments.path));
+  }
+});
+
+test("agent list takes over the running rows and releases them on return", async t => {
+  let focus;
+  const {make, lines} = await agentUI(t,{events:{on(key,listener) {
+    if (key==="ud:agent-list") focus=listener;
+  }}});
+  const group = make("parallel",{tasks:["安装","配置"].map(label=>({agent:"reviewer",label}))});
+  group.markExecutionStarted();
+  assert.match(lines(group).join(" "),/安装.*配置/);
+  focus(true);
+  assert.equal(lines(group).length,1);
+  assert.match(lines(group)[0],/已完成 0\/2/);
+  focus(false);
+  assert.match(lines(group).join(" "),/安装.*配置/);
+  const {agentLabel} = await import("../cli/suite/team-display.mjs");
+  assert.equal(agentLabel("\x1b[35m安装\x1b[0m<think>HIDDEN</think>\n要求"),"安装 要求");
+  assert.equal(agentLabel(undefined),undefined);
+});
+
+test("agent details protect the return shortcut on narrow screens and use configured keys", async () => {
+  const {liveAgentDetails,inspectorHints} = await import("../cli/suite/team-display.mjs");
+  const keys = {close:["escape"],selectUp:["up"],selectDown:["down"],inspect:["return"],stop:["D"]};
+  for (let width=34;width<=110;width++) {
+    const hint = inspectorHints(keys,width,"2/5");
+    assert.ok(visibleWidth(hint)<=width);
+    assert.match(hint,/Esc 返回.*2\/5/);
+  }
+  assert.match(inspectorHints({...keys,close:["q"]},40,"1/3"),/q 返回/);
+  const lines = liveAgentDetails({model:"lab/model:high",thinking:"high",taskLabel:"配置加载",toolCount:2},
+    "正文。PRIVATE","3s").join(" ");
+  assert.match(lines,/配置加载.*已运行 3s.*工具 2.*lab\/model.*推理强度.*high/);
+  assert.doesNotMatch(lines, /PRIVATE|:high/);
+});
 
 test("adjacent calls share a single expanding Pi row and keep results in request order", async t => {
   const {handlers, make, lines} = await agentUI(t);
@@ -599,6 +663,17 @@ test("editor hints follow Pi's live expansion state, configured keys and restore
     return plain(line);
   };
   handlers.session_start({reason:"startup"},ctx);
+  assert.match(plain(editor.render(80)[1]),/输入消息，按 \/ 查看命令/);
+  assert.equal(editor.getText(),"");
+  assert.equal(visibleWidth(editor.render(80)[1]),80);
+  let escapes = 0;
+  editor.onEscape=()=>escapes++;
+  editor.handleInput("\x1b继");
+  editor.handleInput("续");
+  assert.equal(escapes,1);
+  assert.equal(editor.getText(),"继续");
+  assert.doesNotMatch(plain(editor.render(80)[1]),/输入消息/);
+  editor.setText("");
   assert.match(border(80), /UltraDimension .*Ctrl\+O 展开工具输出  Ctrl\+T 展开思考/);
   assert.match(border(42), /UD .*Ctrl\+O 展开工具  Ctrl\+T 展开思考/);
   assert.match(border(26), /Ctrl\+O 展开工具 $/);
@@ -624,6 +699,54 @@ test("editor hints follow Pi's live expansion state, configured keys and restore
   assert.match(border(80), /more/);
   assert.doesNotMatch(border(80), /Ctrl/);
   handlers.session_shutdown();
+});
+
+test("command menu localizes labels without changing completion values or file arguments", async () => {
+  const { CombinedAutocompleteProvider }=await import("@earendil-works/pi-tui");
+  const provider = commandMenu(new CombinedAutocompleteProvider([
+    {name:"settings",description:"Open settings menu"},
+    {name:"custom",description:"扩展说明",getArgumentCompletions:()=>[{value:"a",label:"a"}]},
+  ]));
+  const get = s => provider.getSuggestions([s],0,s.length,{signal:new AbortController().signal});
+  const {items,prefix}=await get("/");
+  assert.deepEqual(items[0],{value:"settings",label:"/settings",description:"偏好设置"});
+  assert.equal(items[1].description,"扩展说明");
+  assert.deepEqual(provider.applyCompletion(["/"],0,1,items[0],prefix).lines,["/settings "]);
+  assert.deepEqual((await get("/custom ")).items,[{value:"a",label:"a"}]);
+});
+
+test("only the matching toggle notice at the tail of the current Pi chat is removed", () => {
+  const doc = new Container(), head = new Container(), chat = new Container(), banner = new Text("UD");
+  head.addChild(banner);
+  for (const part of [head,new Container(),chat]) doc.addChild(part);
+  const status = "Tool output: collapsed";
+  const notice = new Text(status,1,0), keep = new Text("工具失败",1,0);
+  for (const part of [keep,new Spacer(1),notice]) chat.addChild(part);
+  removeToggleStatus([doc],new Text("other"),status);
+  removeToggleStatus([doc],banner,"Thinking blocks: hidden");
+  assert.equal(chat.children.length,3);
+  removeToggleStatus([doc],banner,status);
+  assert.deepEqual(chat.children,[keep]);
+});
+
+test("model and settings cursors are styled without changing transcript arrows", async () => {
+  const {ModelSelectorComponent,SettingsSelectorComponent}=await import("@earendil-works/pi-coding-agent");
+  const {nativeSelectorOpen}=await import("./layout.ts");
+  const slot = new Container(), chat = new Container();
+  chat.addChild(new Text("→ 原文",0,0));
+  assert.equal(nativeSelectorOpen([chat]),false);
+  for (const Component of [ModelSelectorComponent,SettingsSelectorComponent]) {
+    slot.clear();
+    const dialog = Object.create(Component.prototype);
+    dialog.render=()=>["\x1b[36m→ 选项\x1b[0m","  A → B"];
+    slot.addChild(dialog);
+    assert.equal(nativeSelectorOpen([chat,slot]),true);
+    const render = dialog.render;
+    nativeSelectorOpen([chat,slot]);
+    assert.equal(dialog.render,render);
+    assert.deepEqual(dialog.render(40).map(plain),["● 选项","  A → B"]);
+    assert.equal(chat.render(40)[0].trim(),"→ 原文");
+  }
 });
 
 test("footer keeps the full model ID and labels the live UD version", async () => {
