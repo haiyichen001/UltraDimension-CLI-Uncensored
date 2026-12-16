@@ -31,11 +31,14 @@ const info = { model: "中文模型", provider: "lab", thinking: "xhigh", contex
 
 // Use the real command and overlay, but never contact a model in the test suite.
 function sideQuestion(stream, branch = []) {
-  const calls = [], prompts = [], frames = [];
+  const calls = [], prompts = [], frames = [], diagnostics = [];
   const tui = { terminal: { rows: 24 }, requestRender() { frames.push(view()); } };
   const theme = { fg: (_, s) => s, bold: s => s };
   let cmd, panel;
-  const handlers = loadUI({registerCommand(name, value) { if (name === "btw") cmd = value; }});
+  const handlers = loadUI({
+    events: { on() {}, emit: (...data) => diagnostics.push(data) },
+    registerCommand(name, value) { if (name === "btw") cmd = value; },
+  });
   const ctx = {
     mode: "tui", model: {id:"lab"}, sessionManager: {getBranch:() => branch},
     modelRegistry: {streamSimple(model, prompt, options) {
@@ -54,7 +57,7 @@ function sideQuestion(stream, branch = []) {
   };
   const view = (w = 72) => panel.render(w).map(plain).join("\n");
   const press = key => panel.handleInput(key);
-  return { run: q => cmd.handler(q,ctx), calls, prompts, frames, tui, handlers, view, press };
+  return { run: q => cmd.handler(q,ctx), calls, prompts, frames, tui, handlers, view, press, diagnostics };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -107,6 +110,7 @@ test("/btw cancellation and session changes discard late replies and provider er
   release();
   await tick();
   assert.doesNotMatch(app.frames.join("") + app.view(),/迟到的结果|私有连接信息/);
+  assert.deepEqual(app.diagnostics, [["ud:btw-failed", "btw"]]);
   assert.match(app.view(),/稍后再试/);
   assert.doesNotMatch(JSON.stringify(app.calls[1].prompt),/取消问题/);
   app.handlers.session_shutdown();

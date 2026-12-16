@@ -67,13 +67,16 @@ scripts[""] = scripts[""].replace("models|use)", "models|use|doctor)")
   .replace(' "$@"\nexec ', ' "$@" || exit $?\nexec ');
 const previousPowerShell = scripts[".ps1"];
 scripts[".ps1"] = powerShellLauncher(refreshFile, version.replace("UltraDimension Pi ", "UltraDimension "));
+const doctorScripts = { ...scripts, ".ps1": scripts[".ps1"].replace("'doctor','errors'", "'doctor'") };
+scripts[".cmd"] = scripts[".cmd"].replace("@echo off\r\n", '@echo off\r\nif "%~1"=="errors" goto models\r\n');
+scripts[""] = scripts[""].replace("use|doctor)", "use|doctor|errors)");
 for (const [suffix, after] of Object.entries(scripts)) {
   const name = "ud" + suffix;
   const path = join(prefix, name);
   if (!existsSync(join(prefix, "pi" + suffix))) throw Error("找不到对应的 Pi 入口 " + suffix);
   const before = readFileSync(path, "utf8");
   if (before === after) continue;
-  if (!(suffix === ".ps1" && before === previousPowerShell) &&
+  if (before !== doctorScripts[suffix] && !(suffix === ".ps1" && before === previousPowerShell) &&
       before !== modelScripts[suffix] && before !== oldScripts[suffix] && before !== legacy[suffix] && before !== previous[suffix] &&
       !before.replaceAll("\\", "/").includes("/node_modules/ultradimension-cli/dist/src/cli.js"))
     throw Error("已有其他 ud 命令，未覆盖 " + path);

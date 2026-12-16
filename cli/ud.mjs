@@ -6,13 +6,16 @@ import { agent, home, pkg, login, prepare, read, signedIn, syncContext, mayRefre
   commandHelp, modelHelp, modelCommand } from "./lib/profile.mjs";
 import { update } from "./lib/update.mjs";
 import { web } from "./lib/web.mjs";
+import { diagnostics as localErrors, errorCommand, observeFatalErrors } from "./assets/extensions/ultradimension/errors.mjs";
 
 const title = "UltraDimension " + pkg.version;
+const log = localErrors(agent, pkg.version);
 const help = `ud                      启动 UltraDimension
 ud --resume             恢复会话
 ${modelHelp}
 ud --model 服务商/模型ID  本次运行选择模型
 ud doctor               检查本地配置
+ud errors               查看本机最近 7 天的错误
 ud --ud-lab             在独立 Git 目录启用自动实验
 ud web install          用 uv 安装可选的联网、PDF 和视频工具
 ud web use <python>     使用已有的 Python 环境
@@ -25,6 +28,8 @@ UD CLI 开源仓库  ${pkg.repository.url}
 async function main([command, ...rest]) {
   if (["--version","-v"].includes(command)) return console.log(title);
   if (["--help","-h","help"].includes(command)) return console.log(title + "\n" + help);
+  if (command === "errors") return console.log(errorCommand(agent, rest));
+  observeFatalErrors(log, true);
   const usage = commandHelp([command,...rest]);
   if (usage) return console.log(usage);
   if (command === "update") return update(rest);
@@ -45,7 +50,7 @@ async function main([command, ...rest]) {
     return;
   }
   const auth = signedIn();
-  await syncContext(mayRefresh(process.argv.slice(2)));
+  await syncContext(mayRefresh(process.argv.slice(2)), undefined, false, log);
   if ((!command || command === "--resume") && !auth && !read("settings.json").defaultProvider && process.stdin.isTTY && process.stdout.isTTY) {
     console.log(title + "\n首次使用请选择服务商，也可以按 Ctrl+C 退出。");
     await login([]);
@@ -60,6 +65,8 @@ async function main([command, ...rest]) {
   await import(pathToFileURL(bin).href);
 }
 main(process.argv.slice(2)).catch(error => {
+  const command = process.argv[2];
+  if (command !== "errors") log.record(["login","use","models"].includes(command) ? "models" : "cli", error);
   console.error("ud: " + error.message);
   process.exitCode = 1;
 });

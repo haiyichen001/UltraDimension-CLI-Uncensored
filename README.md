@@ -104,6 +104,7 @@ node cli/ud.mjs
 | `ud --resume` | 回到原项目，选择上次的会话 |
 | `ud -p "列出 cli/NOTICE.md 中的组件"` | 执行一次任务，输出结果后退出 |
 | `ud doctor` / `ud --help` | 检查本地配置或查看启动参数 |
+| `ud errors` | 离线查看最近 7 天的错误，按中断次数排序 |
 
 | 在会话中输入 | 用途 |
 | --- | --- |
@@ -117,6 +118,7 @@ node cli/ud.mjs
 | `/tasks` | 查看任务和待办步骤 |
 | `/ud repo` | 显示 UD 自己的 GitHub 地址，与当前项目的远程地址无关 |
 | `/ud analyze` | 查看最近一轮的工具调用、错误和结束原因 |
+| `/ud errors 30` | 查看最近 30 天的跨会话错误汇总 |
 | `/ud profile re` | 切换到文件分析模式，用 `/ud profile auto` 恢复自动选择 |
 | `/ud status` / `/ud context` | 查看当前模式或上下文用量 |
 | `/ud-suite` / `/ud help` | 查看已加载的扩展或列出会话命令 |
@@ -135,6 +137,7 @@ node cli/ud.mjs
 ## 本地数据与权限
 
 - UD 默认把配置和会话保存在 `~/.ud/agent`。`auth.json` 以明文保存凭据。如需更改 `UD_HOME`，请选择仓库外的目录。
+- [本地错误诊断](cli/README.md#本地错误诊断)默认开启，只写本机，不联网。设置环境变量 `UD_DIAGNOSTICS=0` 可关闭。用 `ud errors clear` 删除诊断记录，保留会话和配置。
 - `re_probe` 在本机读取字节。使用远程服务时，服务商会收到对话和必要的工具输出。分析敏感文件前，请先确认哪些内容可以发送。
 
 ## 参与开发
@@ -180,6 +183,13 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
+<summary>3.17.0 更新 · 本地错误诊断</summary>
+
+用 `ud errors --days 7` 查看启动、模型、工具和任务执行中的高频错误。`ud errors --json` 输出全部分类和版本计数。同一轮多次报错只算一次受影响的运行。用 `/ud status` 对照当前模型的诊断标识。
+
+</details>
+
+<details>
 <summary>3.16.0 更新 · 随口问</summary>
 
 例如，在整理发布清单时输入 `/btw 什么是灰度发布？`。当前模型会参考最近的对话简短回答，不调用工具。问题和答案不写入主会话。可以再次用 `/btw 问题` 追问，最近 5 组问答只保存在内存中。弹窗内按 `[` 或 `]` 翻看，按 `X` 清空。

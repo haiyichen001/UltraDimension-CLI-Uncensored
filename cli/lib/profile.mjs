@@ -225,7 +225,7 @@ export function mayRefresh(args) {
     !args.some(a => /^(?:--offline|--ud-eval|--list-models|--agent-dir|--help|-h|--version|-v|--pi-help|--provider|--model)(?:=|$)/.test(a));
 }
 
-export async function syncContext(online, id=read("settings.json").defaultProvider, force=false) {
+export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, log) {
   if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) return;
   const p = profile(id);
   if (!p.state.baseUrl) {
@@ -247,7 +247,10 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
     const base = endpoint(state.baseUrl,api);
     let rows;
     try { rows = await discover(base,api,key,force?15000:2500); }
-    catch (e) { if (force) throw e; }
+    catch (e) {
+      if (force) throw e;
+      log?.record("models", e, { model: { provider: id, api, id: name }, outcome: "unknown" });
+    }
     if (JSON.stringify(p) !== JSON.stringify(profile(id))) {
       if (force) throw Error("配置已变化，请重试");
       return;

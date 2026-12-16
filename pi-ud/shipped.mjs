@@ -7,7 +7,7 @@ export function shipped(dir = import.meta.dirname) {
     .map(line => line.trim()).filter(line => line && !line.startsWith("#"));
   const seen = new Set();
   for (const file of files) {
-    if (!/^[a-z][a-z0-9-]*\.(?:ts|py|json)$/.test(file) || seen.has(file) || !lstatSync(join(dir,file)).isFile())
+    if (!/^(?:[a-z][a-z0-9-]*\.(?:ts|py|json)|errors\.mjs)$/.test(file) || seen.has(file) || !lstatSync(join(dir,file)).isFile())
       throw Error("Invalid or duplicate entry in pi-ud/SHIPPED: " + file);
     seen.add(file);
   }

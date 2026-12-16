@@ -18,6 +18,7 @@ import { registerPcap } from "./pcap-tool.ts";
 import { registerVerify } from "./verify-tool.ts";
 import { registerPatch } from "./patch.ts";
 import { directApi, registerDirect } from "./direct.ts";
+import { diagnostics, errorReport, formatReport, modelTag, observeFatalErrors } from "./errors.mjs";
 import {
   provider,
   isUdModel,
@@ -70,6 +71,7 @@ type Turn = {
   responseStatus?: number;
   verdict?: Verdict;
   lastRequestError?: string;
+  hasDiagnostics?: boolean;
 };
 type RecordRow = Outcome & {
   id: string;
@@ -109,6 +111,7 @@ const help = [
   "/ud prompt   查看当前扩展实际添加的指令",
   "/ud context   上下文用量、自动压缩阈值、保留量和输出上限",
   "/ud analyze   当前或最近请求的阶段、压缩、错误与收尾原因",
+  "/ud errors [天数]   本机错误汇总，默认最近 7 天",
   "/ud review on|off   限定材料提取任务自动复核一次",
   "/ud review   手动复核上次符合条件的任务",
   "/ud stats [all]   会话统计或全部本机持久会话统计",
@@ -158,6 +161,16 @@ export default async function init(pi: ExtensionAPI) {
     review = true,
     benchmark = false;
   let run: Turn | undefined, last: Turn | undefined;
+  const log = diagnostics(getAgentDir(), revision);
+  const canLog = (ctx: ExtensionContext) => !!ctx.sessionManager.getSessionFile() && !pi.getFlag("ud-eval");
+  let removeFatalHook: (() => void) | undefined;
+  let removeUiHook: (() => void) | undefined;
+  function report(ctx: ExtensionContext, scope: string, detail?: unknown,
+                  fields: { tool?: string; status?: number; reason?: string } = {}) {
+    if (!canLog(ctx)) return;
+    if (log.record(scope, detail, { ...fields, model: ctx.model, turn: run?.id }) && run)
+      run.hasDiagnostics = true;
+  }
   let compacting: string | undefined;
   const phase = () => compacting ?? run?.phase ?? (last ? "空闲 · 上轮" + last.phase : "空闲");
   let records: RecordRow[] = [];
@@ -185,6 +198,12 @@ export default async function init(pi: ExtensionAPI) {
   });
   pi.registerFlag("ud-eval", { type: "boolean", description: "对照评测用的固定输出与采样设置" });
   pi.on("session_start", (_event, ctx) => {
+    if (canLog(ctx)) {
+      removeFatalHook = observeFatalErrors(log);
+      removeUiHook = pi.events?.on("ud:btw-failed", reason => {
+        if (reason === "timeout" || reason === "btw") log.record("ui", undefined, { reason, model: ctx.model });
+      });
+    }
     run = last = undefined;
     compacting = undefined;
     records = [];
@@ -194,6 +213,12 @@ export default async function init(pi: ExtensionAPI) {
     autoContinue = pi.getFlag("ud-continue") !== "off";
     if (ctx.mode === "tui") ctx.ui.setStatus("ud-version", "UD v" + revision);
     status(ctx);
+  });
+  pi.on("session_shutdown", () => {
+    removeFatalHook?.();
+    removeFatalHook = undefined;
+    removeUiHook?.();
+    removeUiHook = undefined;
   });
   pi.on("model_select", (_event, ctx) => {
     run = last = undefined;
@@ -285,6 +310,7 @@ export default async function init(pi: ExtensionAPI) {
   });
   pi.on("session_compact_failed", (event, ctx) => {
     compacting = undefined;
+    if (!event.aborted) report(ctx, "compact", event.errorMessage);
     if (run) {
       run.compactFailure = event.aborted ? "上下文压缩取消" : "上下文压缩失败";
       run.phase = run.compactFailure;
@@ -589,8 +615,12 @@ export default async function init(pi: ExtensionAPI) {
     }
     return body;
   });
-  pi.on("after_provider_response", ({ status }) => {
+  pi.on("after_provider_response", ({ status }, ctx) => {
     if (!run) return;
+    // A transport can retry inside one provider call. The last response is
+    // classified with the message below, where the failure reason is known.
+    if (run.responseStatus && run.responseStatus >= 400)
+      report(ctx, "model", undefined, { status: run.responseStatus });
     run.responseStatus = status;
     run.verdict = undefined;
   });
@@ -671,9 +701,14 @@ export default async function init(pi: ExtensionAPI) {
         message.content.map(p => p.type === "text" ? p.text : "").join("\n"));
     if (message.role === "toolResult") {
       run.phase = message.isError ? "工具报错，等待下一步" : "工具已返回，等待下一步";
+      const output = message.content.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+      if (message.isError) {
+        const web = /^(?:web_|docs_lookup|knowledge_lookup|browser_local)/.test(message.toolName);
+        report(ctx, web ? "web" : "tool", output, { tool: message.toolName });
+      }
       run.work?.result(
         message.toolName,
-        message.content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
+        output,
         message.isError,
         message.toolCallId,
         message.details,
@@ -688,6 +723,7 @@ export default async function init(pi: ExtensionAPI) {
       run.last = assess(text, message.stopReason, verdict);
       run.phase = run.last.reason;
       if (verdict === "service-error") {
+        report(ctx, "model", undefined, { reason: "service", status: run.responseStatus });
         run.requestErrors++;
         run.lastRequestError = run.last.reason;
       }
@@ -700,6 +736,7 @@ export default async function init(pi: ExtensionAPI) {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       run.last = assess("", message.stopReason);
       if (message.stopReason === "error") {
+        report(ctx, "model", message.errorMessage, { status: run.responseStatus });
         run.requestErrors++;
         run.lastRequestError = failureKind(message.errorMessage);
         run.last.reason = run.lastRequestError;
@@ -717,6 +754,7 @@ export default async function init(pi: ExtensionAPI) {
         return entry.message.content.map(p => p.type === "text" ? p.text : "").join("\n");
       });
       if (reason && run.work) {
+        report(ctx, "agent", undefined, { reason: "loop" });
         // Pi finalizes message_end before scheduling the batch. A local,
         // non-retryable error clears pending TUI tools and makes -p exit 1.
         run.work.reason = reason;
@@ -727,6 +765,8 @@ export default async function init(pi: ExtensionAPI) {
       return;
     }
     run.last = assess(text, message.stopReason);
+    if (run.last.label === "truncated") report(ctx, "model", undefined, { reason: "truncated" });
+    else if (run.last.label === "error") report(ctx, "model", undefined, { reason: "empty" });
     if (!run.work || run.reviewed) return;
     const checked = run.work.inspect(text, run.last);
     if (checked === run.last) return;
@@ -822,6 +862,7 @@ export default async function init(pi: ExtensionAPI) {
   pi.on("agent_settled", (event, ctx) => {
     if (!run) return;
     const t = run;
+    if (!event.aborted && !t.last && !t.compactFailure) report(ctx, "agent", undefined, { reason: "empty" });
     run = undefined;
     t.compactions = Math.max(t.compactions, countCompactions(ctx, t.startEntry));
     if (event.aborted) t.last = assess("", "aborted");
@@ -841,6 +882,11 @@ export default async function init(pi: ExtensionAPI) {
             ? "已暂停"
             : labels[t.last.label];
     t.first ??= t.last;
+    if (t.hasDiagnostics) {
+      const label = t.last.label;
+      log.settle(t.id, label === "aborted" ? "cancelled" : label === "answer" ? "answered" :
+        ["error", "unfinished", "truncated"].includes(label) ? "stopped" : "unknown");
+    }
     const record: RecordRow = {
       id: t.id,
       date: new Date().toISOString(),
@@ -868,6 +914,7 @@ export default async function init(pi: ExtensionAPI) {
         mkdirSync(root, { recursive: true });
         appendFileSync(history, JSON.stringify(record) + "\n", { mode: 0o600 });
       } catch (error) {
+        log.record("runtime", error, { outcome: "unknown" });
         ctx.ui.notify("UD 统计写入失败 " + String(error), "warning");
       }
     }
@@ -948,6 +995,11 @@ export default async function init(pi: ExtensionAPI) {
       const say = (s: string) => ctx.ui.notify(s, "info");
       if (!cmd || cmd === "help") return say(help);
       if (cmd === "repo") return say(repositoryUrl);
+      if (cmd === "errors") {
+        if (!/^errors(?:\s+\d{1,2})?$/.test(args.trim())) return say("用法 /ud errors [天数]");
+        try { return say(formatReport(errorReport(getAgentDir(), arg ? Number(arg) : undefined))); }
+        catch (error) { return say(error instanceof Error ? error.message : "本地错误记录读取失败"); }
+      }
       if (!active(ctx)) return say("请先用 /model 选择会话模型。");
       if (cmd === "status") {
         const disabled = toolsDisabled(ctx.model);
@@ -957,6 +1009,7 @@ export default async function init(pi: ExtensionAPI) {
         return say(
           [
             "UltraDimension " + revision + " · " + ctx.model!.id,
+            "本地诊断模型标识 " + modelTag(ctx.model),
             "服务商 " + ctx.model!.provider + " · 视觉 " + (ctx.model!.input?.includes("image") ? "开" : "关") +
               " · 工具 " + (disabled ? "关" : "自动"),
             "模型连接 " + (ctx.model!.api === directApi ? "SSH 按次直连" : ctx.model!.api),

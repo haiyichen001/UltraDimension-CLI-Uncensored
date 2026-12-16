@@ -101,6 +101,7 @@ export function registerBtw(pi: ExtensionAPI) {
           const timer = setTimeout(() => {
             busy = false;
             item.answer = "回答超时，请稍后重试。";
+            pi.events?.emit("ud:btw-failed", "timeout");
             controller.abort();
             tui.requestRender();
           }, 45000);
@@ -112,6 +113,7 @@ export function registerBtw(pi: ExtensionAPI) {
             if (controller.signal.aborted) return;
             clearTimeout(timer);
             busy = false;
+            if (!answer) pi.events?.emit("ud:btw-failed", "btw");
             item.answer = answer || "没有收到简短回答，请稍后再试。";
             if (answer) {
               history.push(item);

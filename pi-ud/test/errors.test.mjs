@@ -1,0 +1,117 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { diagnostics, errorCommand, errorReport, formatReport, modelTag } from "../errors.mjs";
+
+// All writes go to test-owned temporary directories.
+process.env.UD_DIAGNOSTICS = "1";
+
+function setup(t) {
+  const agent = mkdtempSync(join(tmpdir(), "ud-diagnostics-"));
+  t.after(() => rmSync(agent, { recursive: true, force: true }));
+  return { agent, dir: join(agent, "ud", "errors"), log: diagnostics(agent, "1.2.3") };
+}
+const model = { api: "openai-completions", provider: "private-provider", id: "qwen-private-deployment" };
+const today = () => new Date().toISOString().slice(0, 10) + ".jsonl";
+
+test("only bounded diagnostic fields survive storage and reporting", t => {
+  const { agent, dir, log } = setup(t);
+  const turn = randomUUID();
+  const marker = "private-" + randomUUID();
+  const error = new TypeError("unknown parameter " + marker);
+  error.stack = "TypeError: " + marker + "\n    at " + marker + " (/" + marker + "/lib/profile.mjs:40:3)";
+  log.record("cli", error);
+  for (let i = 0; i < 2; i++)
+    log.record("model", "tools are not supported " + marker, { turn, model, status: 400 });
+  log.record("tool", marker, { turn, model: { ...model, api: marker }, tool: marker, reason: marker });
+  log.settle(turn, "answered");
+  const raw = readFileSync(join(dir, today()), "utf8");
+  assert.doesNotMatch(raw, /private|unknown parameter|tools are not/);
+  assert.equal(JSON.parse(raw.split("\n")[0]).frame, "lib/profile.mjs:40:3");
+  const report = errorReport(agent);
+  assert.deepEqual([report.count, report.affected, report.answered, report.stopped], [4, 2, 1, 1]);
+  const issue = report.issues.find(row => row.scope === "model");
+  assert.deepEqual([issue.code, issue.http, issue.affected, issue.count], ["tools", 400, 1, 2]);
+  assert.equal(issue.model, modelTag(model));
+  assert.notEqual(issue.model, modelTag({ ...model, id: model.id + "-2" }));
+  assert.equal(report.issues.find(row => row.scope === "tool").tool, "other");
+  assert.doesNotMatch(JSON.stringify(report) + formatReport(report), /private/);
+});
+
+test("platform, network, model compatibility and CLI errors use stable categories", t => {
+  const { agent, log } = setup(t);
+  const examples = [
+    ["architecture", "ERR_DLOPEN_FAILED"], ["dependency", "ModuleNotFoundError"], ["file", "spawn ENOENT"],
+    ["permission", "EPERM"], ["disk", "ENOSPC"], ["timeout", "UND_ERR_HEADERS_TIMEOUT"],
+    ["network", "fetch failed"], ["certificate", "certificate has expired"], ["context", "context_length_exceeded"],
+    ["vision", "does not support image input"], ["reasoning", "unsupported reasoning_effort"],
+    ["protocol", "unsupported_parameter"], ["unavailable", "model_not_found"], ["quota", "HTTP 429"],
+    ["auth", "401 invalid key"], ["server", "HTTP 503"], ["command", "Command exited with code 2"],
+  ];
+  for (const [, message] of examples) log.record("model", message);
+  const report = errorReport(agent);
+  assert.deepEqual(report.issues.map(r => r.code).sort(), examples.map(([code]) => code).sort());
+  assert.equal(report.versions["1.2.3"], examples.length);
+});
+
+test("incomplete rows, injected values, time windows and deletion stay isolated", t => {
+  const { agent, dir, log } = setup(t);
+  assert.equal(errorReport(agent).count, 0);
+  assert.ok(!existsSync(dir));
+  mkdirSync(dir, { recursive: true });
+  const old = join(dir, "2000-01-01.jsonl"), unrelated = join(dir, "keep.jsonl");
+  writeFileSync(old, "");
+  writeFileSync(unrelated, "untouched");
+  log.record("compact", "ETIMEDOUT", { turn: randomUUID() });
+  assert.ok(!existsSync(old));
+  const file = join(dir, today());
+  const row = JSON.parse(readFileSync(file, "utf8"));
+  const yesterday = new Date(Date.now() - 86400000).toISOString();
+  writeFileSync(join(dir, yesterday.slice(0, 10) + ".jsonl"), JSON.stringify({
+    ...row, id: randomUUID(), time: yesterday, revision: "1.2.2",
+  }) + "\n");
+  appendFileSync(file, JSON.stringify({ ...row, tool: "\x1b[31mprivate" }) + "\n{");
+  const summary = errorCommand(agent, ["--days", "1", "--json"]);
+  assert.doesNotMatch(summary, /private/);
+  assert.equal(JSON.parse(summary).skipped, 2);
+  assert.equal(JSON.parse(summary).unknown, 1);
+  assert.equal(errorReport(agent, 2).count, 2);
+  assert.equal(errorReport(agent, 2).issues.length, 1);
+  for (const args of [["--days","0"],["--days","31"],["clear","--json"],["--days","no"]])
+    assert.throws(() => errorCommand(agent, args));
+  errorCommand(agent, ["clear"]);
+  assert.deepEqual(readdirSync(dir), ["keep.jsonl"]);
+});
+
+test("storage errors and a full journal cannot change execution", t => {
+  const { dir, log } = setup(t);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, today()), Buffer.alloc(512 * 1024));
+  assert.equal(log.record("runtime", "failure"), false);
+  const other = setup(t);
+  writeFileSync(join(other.agent, "ud"), "");
+  assert.equal(other.log.record("runtime", "failure"), false);
+  assert.doesNotThrow(() => other.log.settle(randomUUID(), "answered"));
+});
+
+test("uncaught errors retain the original exit and stderr, with no duplicate after reload", t => {
+  const { agent, dir } = setup(t);
+  const source = [
+    'import { diagnostics, observeFatalErrors } from ' + JSON.stringify(new URL("../errors.mjs", import.meta.url).href),
+    'const log = diagnostics(process.cwd(), "1.0.0")',
+    "observeFatalErrors(log, true)",
+    "observeFatalErrors(log)",
+    'throw Error("private-crash")',
+  ].join(";\n");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+    cwd: agent, env: { ...process.env, UD_DIAGNOSTICS: "1" }, encoding: "utf8", windowsHide: true,
+  });
+  assert.equal(child.status, 1);
+  assert.match(child.stderr, /private-crash/);
+  assert.equal(errorReport(agent).count, 1);
+  assert.doesNotMatch(readFileSync(join(dir, today()), "utf8"), /private-crash/);
+});

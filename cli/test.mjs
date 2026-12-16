@@ -31,7 +31,7 @@ test("help and version do not write user files", () => {
   assert.ok(help.includes(pkg.repository.url));
   assert.ok(help.includes("/ud repo"));
   assert.equal(run(["--version"]).trim(),"UltraDimension " + pkg.version);
-  for (const cmd of ["login","models","use","logout","doctor","web","web install","web use","update"]) {
+  for (const cmd of ["login","models","use","logout","doctor","errors","web","web install","web use","update"]) {
     for (const flag of ["--help","-h"]) {
       const help = run([...cmd.split(" "), flag]);
       assert.ok(help.startsWith("ud " + cmd), cmd);
@@ -39,6 +39,32 @@ test("help and version do not write user files", () => {
     }
   }
   assert.ok(!existsSync(agent));
+});
+test("offline diagnostics work without a model, respect opt-out and recover from broken settings", () => {
+  const profile = join(scratch, "error-profile");
+  const local = { ...env, UD_HOME: profile, UD_DIAGNOSTICS: "1" };
+  const report = () => JSON.parse(run(["errors","--json"], { env: local }));
+  assert.equal(report().count, 0);
+  assert.ok(!existsSync(profile));
+  run(["--agent-dir","private-text"], { env: { ...local, UD_DIAGNOSTICS: "0" } }, 1);
+  run(["--no-session","--agent-dir","private-text"], { env: local }, 1);
+  assert.ok(!existsSync(profile));
+  run(["--agent-dir","private-text"], { env: local }, 1);
+  assert.equal(report().count, 1);
+  assert.doesNotMatch(JSON.stringify(report()), /private-text/);
+  const input = '{"type":"prompt","message":"/ud errors 1"}\n';
+  const output = run(["--offline","--no-session","--no-tools","--mode","rpc"], { input, env: local });
+  const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.ok(events.some(e => e.method === "notify" && /本地错误.*1 次/.test(e.message)));
+  assert.ok(!events.some(e => e.type === "agent_start"));
+  const settings = join(profile, "agent", "settings.json");
+  writeFileSync(settings, "{");
+  run(["doctor"], { env: local }, 1);
+  assert.equal(report().count, 2);
+  assert.match(run(["errors", "--days", "30"], { env: local }), /配置异常/);
+  run(["errors", "clear"], { env: local });
+  assert.equal(report().count, 0);
+  assert.equal(readFileSync(settings, "utf8"), "{");
 });
 test("the repository command works offline without a configured model", () => {
   const input = ["help", "repo"].map(cmd => JSON.stringify({type:"prompt", message:"/ud " + cmd})).join("\n") + "\n";

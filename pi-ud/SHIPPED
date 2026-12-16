@@ -5,6 +5,7 @@ browser.py
 browser.ts
 core.ts
 direct.ts
+errors.mjs
 index.ts
 work.ts
 test-runs.ts

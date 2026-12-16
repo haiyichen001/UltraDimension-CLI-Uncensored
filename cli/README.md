@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.16.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.16.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.17.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.17.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -31,6 +31,16 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 
 核对新版文件来源后运行 `ud update <setup.exe或tgz文件> <SHA256>`，或将新版便携包解压到独立目录，测试后切换 PATH。回退时安装旧版。
 卸载使用 Windows 已安装应用或 `npm uninstall -g @ultradimension/cli`。便携版移除解压目录及相关 PATH 项。卸载保留个人数据。
+
+## 本地错误诊断
+
+`ud errors` 无需登录或联网，默认查看最近 7 个 UTC 日。用 `ud errors --days 30 --json` 查看全部分组。会话里输入 `/ud errors 7` 可直接查看摘要。文本报告优先显示中断次数最多的 12 类问题。
+
+- 记录 UD 遇到的启动与配置错误、运行时异常、模型协议和能力不兼容、网络请求失败、工具报错、上下文压缩失败、工具循环和输出截断。工具范围包含 UD 调用的命令和网页工具。只在 UD 运行时记录，不扫描其他程序或系统日志。
+- 同一轮的失败逐次计数，受影响的运行按轮去重。“最终有回复”表示该轮后来产生了正常回复，仍需核对任务是否完成。不同错误可能影响同一轮，各组中断次数不能直接相加。进程被强制终止时可能缺少记录或结果。
+- 诊断记录只保留时间、随机轮次标识、UD 与系统版本、架构、Node 版本、错误类别、已知系统错误码、HTTP 状态码、已知工具和协议、模型标识、可识别的 UD 源码位置及结果。模型标识显示模型系列，后缀是服务商名称和模型 ID 的短摘要，可用 `/ud status` 核对。诊断文件不保存报错原文、完整堆栈、本机绝对路径、服务地址、密钥、命令参数、对话或文件内容。分享报告前请自行检查系统和模型信息。
+- 默认开启，只保存在 `~/.ud/agent/ud/errors/`。开发版使用 Pi 配置目录下的 `ud/errors/`。每天最多写入约 512 KiB，写入时清理超过 30 个 UTC 日的旧记录。目录不可写或达到上限时，UD 继续运行，部分错误可能未记录。
+- 启动前设置环境变量 `UD_DIAGNOSTICS=0` 可关闭诊断。`--no-session` 和 `--ud-eval` 不写诊断。执行 `ud errors clear` 可删除当前配置目录下的诊断记录。诊断开关和清除命令均不改变原有会话历史与 `/ud stats` 统计。
 
 ## 模型接入与切换
 

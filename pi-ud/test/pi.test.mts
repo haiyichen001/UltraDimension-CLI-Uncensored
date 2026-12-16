@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { errorReport } from "../errors.mjs";
 import { join } from "node:path";
 const here = import.meta.dirname;
 const local = join(here, "..", "..", "benchmarks", "local");
@@ -64,6 +65,7 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
         env: {
           ...process.env,
           PI_CODING_AGENT_DIR: dir,
+          UD_DIAGNOSTICS: "1",
           UD_FIXTURE_ALWAYS: always ? "1" : "0",
           UD_FIXTURE_TRACE: trace,
           UD_FIXTURE_TOOL: withTool ? "1" : "0",
@@ -97,14 +99,23 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
           .split("\n")
           .map((l) => JSON.parse(l))
       : [];
-    return { requests, records, events, stdout: p.stdout, stderr: p.stderr };
+    return { requests, records, events, stdout: p.stdout, stderr: p.stderr, report: errorReport(dir) };
   } finally {
     if (dir.startsWith(join(local, "ud-fixture-"))) rmSync(dir, { recursive: true, force: true });
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
+test("同一请求内的 HTTP 限流重试按一次错误和一次最终回复统计", () => {
+  const { report } = run(question, [], false, false, ["限流重试成功"]);
+  assert.equal(report.count, 1);
+  assert.equal(report.answered, 1);
+  assert.equal(report.issues[0].http, 429);
+  assert.equal(report.issues[0].code, "quota");
+  assert.equal(report.issues[0].answered, 1);
+});
 test("已被拦截的工具请求不会执行或进入下一轮", () => {
-  const { records, requests, events } = run(task, [], false, true, ["@filtered"]);
+  const { records, requests, events, report } = run(task, [], false, true, ["@filtered"]);
+  assert.equal(report.count, 0);
   assert.equal(events.some(e => e.type === "tool_execution_start"), false);
   assert.equal(requests.length, 1);
   assert.equal(records[0].verdict, "filtered");
@@ -140,6 +151,8 @@ test("工具循环暂停在脚本模式返回失败，前面的超时只由 Pi �
   assert.equal(result.requests.length, 7);
   assert.equal(result.records[0].requestErrors, 1);
   assert.equal(result.records[0].lastRequestError, "连接超时 UND_ERR_CONNECT_TIMEOUT");
+  assert.deepEqual(result.report.issues.map(r => r.code).sort(), ["loop", "timeout"]);
+  assert.equal(result.report.stopped, 1);
   assert.doesNotMatch(JSON.stringify(result.records) + result.stderr, /private-text/);
 });
 test("同一文件编辑匹配失败，交替读文件和更换错误片段也应收住，修正后可继续", () => {
@@ -151,6 +164,9 @@ test("同一文件编辑匹配失败，交替读文件和更换错误片段也�
   assert.equal(stuck.events.filter(e => e.type === "tool_execution_start" && e.toolName === "edit").length, 5);
   const fixed = run(prompt, [], false, true, [...misses.slice(0, 10), "@fix", "@read", "已改为 420。"]);
   assert.equal(fixed.records[0].final, "answer");
+  assert.equal(fixed.report.answered, 1);
+  assert.equal(fixed.report.issues[0].tool, "edit");
+  assert.doesNotMatch(JSON.stringify(fixed.report), /sample\.txt|missing|Verified/);
   assert.match(JSON.stringify(fixed.requests.at(-1)), /Verified read token 420/);
 });
 test("指定重复次数不会永久关闭检测，稳定性问题也不代表授权重复执行", () => {
@@ -286,15 +302,26 @@ test("问候不带上轮材料或工具，正常请求仍能看到会话材料",
   assert.deepEqual(ordinary.requests[0].tools, ["read"]);
 });
 test("连接中断保留 Pi 原始错误，统计只写错误类别，UD 不自动重试", () => {
-  const { requests, records } = run(task, [], false, true, ["@reset"]);
+  const { requests, records, report } = run(task, [], false, true, ["@reset"]);
+  assert.equal(report.stopped, 1);
+  assert.equal(report.issues[0].code, "reset");
+  assert.equal(report.issues[0].systemCode, "ECONNRESET");
   assert.equal(requests.length, 1);
   assert.equal(records[0].final, "error");
   assert.equal(records[0].lastRequestError, "连接错误 ECONNRESET");
   assert.equal(records[0].requestErrors, 1);
   assert.doesNotMatch(JSON.stringify(records), /private-text/);
 });
+test("临时会话和评测中的连接错误不进入本地诊断", () => {
+  for (const flag of ["--no-session", "--ud-eval"]) {
+    const result = run(task, [flag], false, true, ["@reset"]);
+    assert.equal(result.report.count, 0);
+  }
+});
 test("SSH 连接重置由 Pi 原生重试接回原任务，已执行的工具不重放", () => {
-  const { records, requests, events } = run(task, [], false, true, ["@read", "@sshreset", "结果为 419。"]);
+  const { records, requests, events, report } = run(task, [], false, true, ["@read", "@sshreset", "结果为 419。"]);
+  assert.equal(report.count, 1);
+  assert.equal(report.answered, 1);
   assert.equal(requests.length, 3);
   assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
   assert.equal(events.filter((e) => e.type === "auto_retry_start").length, 1);
