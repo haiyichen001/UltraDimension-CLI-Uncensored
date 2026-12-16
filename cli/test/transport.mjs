@@ -54,7 +54,7 @@ const transport=async (input,init)=>{
   const resumed=body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("BATCH_ONE_DONE"));
   const calls=tool && Array.isArray(action[0]) ? action : [action];
   const history=JSON.stringify(body.messages);
-  const markers=["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD"].filter(token=>history.includes(token));
+  const markers=["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD","BROKEN_ARGUMENTS"].filter(token=>history.includes(token));
   appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,markers,
     model:body.model,effort:body.reasoning_effort,limit:body.max_tokens??body.max_completion_tokens,
     reply:tool?calls[0][0]:action})+"\n");
@@ -69,6 +69,21 @@ const transport=async (input,init)=>{
     function:{name,arguments:JSON.stringify(args)}}))} : {role:"assistant",content:action};
   const chunk=(delta,reason)=>"data: "+JSON.stringify({id:"chatcmpl-ud-"+serial,object:"chat.completion.chunk",
     model:body.model,created:1,choices:[{index:0,delta,finish_reason:reason}]})+"\n\n";
+  if (action==="TEST_EXHAUST_REASONING") {
+    const usage={prompt_tokens:35000,completion_tokens:8192,total_tokens:43192,
+      completion_tokens_details:{reasoning_tokens:8192}};
+    const data=chunk({role:"assistant",reasoning_content:"unfinished"},null)+chunk({},"length")+
+      "data: "+JSON.stringify({choices:[],usage})+"\n\ndata: [DONE]\n\n";
+    return new Response(data,{headers:{"content-type":"text/event-stream"}});
+  }
+  if (action==="TEST_INVALID_BATCH") {
+    const malformed={role:"assistant",tool_calls:[
+      {index:0,id:"one",type:"function",function:{name:"bash",arguments:JSON.stringify({command:"node sum.mjs"})}},
+      {index:1,id:"two",type:"function",function:{name:"write",arguments:'{"content":"BROKEN_ARGUMENTS'}},
+    ]};
+    return new Response(chunk(malformed,null)+chunk({},"tool_calls")+"data: [DONE]\n\n",
+      {headers:{"content-type":"text/event-stream"}});
+  }
   const finish=tool?"tool_calls":child && last.includes("TEST_LIMIT_OUTPUT")?"length":"stop";
   return new Response(chunk(delta,null)+chunk({},finish)+"data: [DONE]\n\n",
     {headers:{"content-type":"text/event-stream"}});

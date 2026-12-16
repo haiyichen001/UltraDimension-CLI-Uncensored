@@ -20,6 +20,7 @@ import {
 } from "../core.ts";
 import { exact, triage } from "../score.ts";
 import { Work, localWork, maxContinuations, testFailureText } from "../work.ts";
+import { reduceReasoning } from "../output.ts";
 import { ToolLoop } from "../tool-loop.ts";
 import { directConfig, directFetch, sshFailure } from "../direct.ts";
 import { checkEndpoint } from "../endpoint.ts";
@@ -1003,4 +1004,20 @@ test("只认实际写出的副本，写入后重新验证测试", () => {
   assert.equal(work.testsPassed, false);
   assert.match(work.unverified("测试已通过")!, /测试通过/);
   assert.match(work.recent.at(-1)!, /sample\.patched\.bin/);
+});
+
+test("续答只调整请求已有且可用的推理档位", () => {
+  const nested = { effort: "deep", summary: "auto" };
+  const request = { reasoning: nested };
+  reduceReasoning(request, { high: "deep", medium: null, low: "small" });
+  assert.deepEqual(request.reasoning, { effort: "small", summary: "auto" });
+  assert.equal(nested.effort, "deep");
+  for (const payload of [{ reasoning_effort: "high" }, { reasoning_effort: "custom" }, { reasoning: true }, {}]) {
+    const saved = structuredClone(payload);
+    reduceReasoning(payload, { medium: null, low: null });
+    assert.deepEqual(payload, saved);
+  }
+  const minimal = { reasoning_effort: "minimal" };
+  reduceReasoning(minimal);
+  assert.equal(minimal.reasoning_effort, "minimal");
 });

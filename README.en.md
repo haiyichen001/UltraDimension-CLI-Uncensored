@@ -176,6 +176,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.16.1 · Resume after an incomplete response</summary>
+
+If a response reaches its output limit or a tool call contains malformed JSON, UD keeps prior results and attempts one continuation per user request. No call from an incomplete batch runs. If reasoning leaves no visible answer, UD can lower the reasoning effort for that continuation alone. A second incomplete response pauses the task with an explanation.
+
+Use `/ud analyze` to inspect the initial and final outcomes. Disable automatic continuation with `/ud continue off` or `--ud-continue off`. Command failures retain their original diagnostics.
+
+</details>
+
+<details>
 <summary>3.16.0 · Side questions</summary>
 
 Try `/btw What is a canary release?` while UD works. The current model uses recent conversation text for a short answer without tools. Questions and answers stay out of the main session. Ask another `/btw` question to follow up. The last five exchanges live in memory only. Use `[` and `]` to browse them or `X` to clear them.

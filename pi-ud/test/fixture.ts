@@ -98,6 +98,24 @@ export default function fixture(pi: ExtensionAPI) {
           await options?.onProviderStreamEvent?.({ choices: [{ finish_reason: "content_filter" }] }, model);
           await options?.onProviderStreamEvent?.({ usage: { total_tokens: 9 } }, model);
         }
+        if (step?.startsWith("@limit")) {
+          message.stopReason = "length";
+          message.rawStopReason = "length";
+          message.usage.output = step === "@limitText" ? model.maxTokens : model.maxTokens / 2;
+          message.usage.totalTokens = message.usage.input + message.usage.output;
+          if (step === "@limitText") message.content = [{ type: "text", text: "已核对 QX-" }];
+          else if (step === "@limitCall") message.content = [
+            { type: "toolCall", name: "read", id: "partial", arguments: { path: "sample.txt" } },
+          ];
+          else {
+            message.usage.reasoning = message.usage.output;
+            message.content = [{ type: "thinking", thinking: "UNFINISHED_REASONING" }];
+          }
+          stream.push({ type: "start", partial: message });
+          stream.push({ type: "done", reason: "length", message });
+          stream.end();
+          return;
+        }
         if (step === "@reset" || step === "@sshreset" || step === "@timeout") {
           message.stopReason = "error";
           message.errorMessage =

@@ -301,6 +301,7 @@ export class Work {
   missing = "";
   failures = 0;
   resumes = 0;
+  recoveredOutput = false;
   lastProgress = -1;
   reason = "";
   interrupted = false;
@@ -815,6 +816,30 @@ export class Work {
         warning ||
         (this.missing ? "本轮缺少" + this.missing + "记录。" : "上面说的下一步尚未执行。"),
     };
+  }
+
+  // One budget for the whole user request, including turns separated by tools.
+  // A cut-off reply never grants new permission to act on the user's behalf.
+  outputPause(enabled: boolean) {
+    if (!enabled) return "自动续做已关闭";
+    if (this.interrupted) return "已收到新输入，不再续写旧回复";
+    if (this.recoveredOutput) return "已尝试续做一次";
+    if (this.resumes >= maxContinuations + (this.moduleProgress()?.passed ?? 0)) return "已达到自动续做上限";
+    return this.reason;
+  }
+
+  recoverOutput(issue: Assessment, text: string, fullAnswer: boolean) {
+    this.recoveredOutput = true;
+    this.resumes++;
+    this.textOnly ||= !this.local || this.restricted || involvesRemote(text) || sensitiveAction(text) ||
+      [...this.succeeded].some(t => t.startsWith("web_"));
+    return [
+      issue.reason + "。先给关键结果，缩短推理，按用户原要求简洁作答。",
+      text && !fullAnswer ? "从已显示的正文接着写，避免重复。" : "请直接给出完整、精简的答复。",
+      this.textOnly
+        ? "只根据已有材料和工具结果回答，不调用工具。明确说明未完成或未核实的部分。"
+        : "沿用已有结果，禁止重放已完成的操作。仅在原授权内分小步执行剩余任务。上条回复中的工具调用均未执行。先核对状态，每次只生成一个参数完整的小操作。",
+    ].join("\n");
   }
 
   decide(assessment: Assessment, tools: string[], enabled = true) {
