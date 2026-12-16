@@ -2,6 +2,24 @@
 
 Pi Web 给本机 Pi 增加八个工具。打开新会话即可使用。已有会话输入 `/reload`，然后用 `/web status` 确认。扩展独立于 Pi UD，不改模型、端口和评测逻辑。联网由运行 Pi 的电脑执行，当前模型负责理解问题、决定下一次调用和组织答案。选择云端模型时，工具返回内容会随会话发送到网关。
 
+## 扩大公开网页覆盖面
+
+用 `/web wide 开源 语音识别` 进行一次广搜。`/web mode wide` 在本次会话持续启用广搜，`/web mode auto` 恢复自动选择。普通检索会识别明确的来源名称，如 `/web search Hugging Face Qwen3-8B`。也可以用 `/web search --engine hf Qwen3-8B` 单独查询一个索引。
+
+| 检索入口 | 适用范围 |
+| --- | --- |
+| `wide` | 每个检索词最多选择六个入口，同时查询最多四个。按相关性合并，优先从不同主机读取。保留 GitHub 仓库范围和指定域名 |
+| `site` | 按指定域名直接找公开链接，搜索词留在本机，实际请求仍会暴露所访问的页面路径 |
+| `hf`、`datasets` | Hugging Face 的模型卡、数据集卡，跳过标记为私有、停用或受限的结果 |
+| `arxiv`、`openalex` | 预印本摘要页、开放获取论文链接。读到摘要不代表已核验全文 |
+| `stack`、`gitlab` | 经公开接口读取 Stack Overflow 问题和最多两条高票回答，或读取 GitLab 公开项目 README |
+| `pypi`、`npm` | 按准确包名直达 PyPI 项目，查询 npm 注册表。npm 包元数据不计为已核实源码 |
+| `bili`、`yahoojp` | 哔哩哔哩公开视频页文字、日本地区搜索结果。视频页文字不代表已观看视频 |
+
+`/web site developer.mozilla.org,docs.python.org AbortSignal` 可同时查看最多四个域名。每站从 robots.txt 声明的站点地图、默认 sitemap.xml 或首页公开的 RSS/Atom 发现页面。每站每次最多尝试四个索引或首页地址，支持一层子地图和受大小限制的 gzip 文件。索引查找只跟随同主机、无查询串的 HTTPS 链接，遵循访问限制。未命中可能是索引不完整、网址缺少关键词或页面需要登录。
+
+模型可用 `web_research(queries=["开源 语音识别"], engine="wide")` 读取多篇，或 `web_search(query="AbortSignal", engine="site", domain="developer.mozilla.org")` 定向查找。广搜会将公开关键词交给更多服务，可能比自动模式慢。来源受限时保留提示，入口数量和候选主机数不代表已读原文数量。参见[公开站点覆盖对照](../web-benchmark/README.md#公开站点覆盖对照)。
+
 ## 核对多条线索
 
 默认 `/web mode auto` 下，`web_search` 先找一篇相关原文，`web_research` 对每条查询尽量取得两个可用引擎的结果。可以在会话内切换模式。
@@ -137,6 +155,7 @@ domains:
 | `/web open W1` | 打开原文，标注本地行号和链接编号 |
 | `/web open W1 120` | 从正文第 120 行继续读取 |
 | `/web find W1 --tools` | 在正文和链接中查找文字 |
+| `/web recall 蓝鲸 样品数 2024` | 在当前会话已读的公开正文中跨页查找，不发起新请求 |
 | `/web links W1 13` 和 `/web open W1.13` | 列出第 13 条起的链接，打开第 13 条 |
 | `/web render https://quotes.toscrape.com/js/` | 用临时 Firefox 会话读取渲染后的页面 |
 | `/web media W1.3` 和 `/web media W1.4 1.5` | 识别公开图片中的文字，或读取公开 MP4 第 1.5 秒附近画面中的文字 |
@@ -154,19 +173,64 @@ domains:
 
 | 工具 | 行为 |
 | --- | --- |
-| `web_search` | 默认用 [Exa](https://exa.ai/mcp)、360、必应和 [DuckDuckGo HTML](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，可按主题选择专用检索。支持 `domain`、`engine=auto/exa/so/bing/ddg/github/hn/wiki/crossref/both` 和 1 到 12 条结果，both 指 Exa 和必应 |
+| `web_search` | 默认用 [Exa](https://exa.ai/mcp)、360、必应和 [DuckDuckGo HTML](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript)，也可按主题选择专用检索。支持 `domain`、`engine=auto/exa/so/bing/ddg/github/hn/wiki/crossref/both` 和上表中的入口，返回 1 到 12 条结果，both 指 Exa 和必应 |
 | `web_open` | HTML、纯文本、JSON、XML、带文字层的 PDF。每次最多取 20 页 PDF，传 `page` 翻页。支持 `line`、`links`、`refresh` 和 `render`。正文缓存上限约 16 万字符或 8,000 行，普通响应上限 12 MiB，直接读取的 PDF 上限见下文，最多记录 240 条链接 |
-| `web_find` | 忽略大小写按字面匹配，返回上下文和链接。没有命中时，尝试用复合词查找相关站内链接。行号只供本地定位。若引用的页面本轮查找未命中正文，会提示复核。 |
+| `web_find` | 单页忽略大小写按字面匹配，返回上下文和链接。没有命中时，尝试用复合词查找相关站内链接。传 `url="all"` 可在本机搜索已读的公开正文。 |
 | `web_crawl` | 按同源链接逐层读取，遵循 robots.txt 和抓取间隔。静态每批最多 30 页，动态最多 5 页，深度最多 5 层。相同目录、入口和提取条件的未完成队列在 6 小时内可续抓，只返回本批新页。传 `refresh=true` 从头开始，队列耗尽自动清除断点 |
-| `web_research` | 本次检索词去重，每组并行 3 条，依次处理所有组。优先读取不同主机的页面，每次最多返回 8 页正文。可继续查阅其他结果 |
+| `web_research` | 检索词去重，最多并行 4 个问题。优先读取不同主机的页面，每次最多返回 8 页正文。可继续查阅其他结果 |
 | `knowledge_lookup` | 先查本机检索索引，未命中再按已配置领域查文档、社区和仓库。用 `/web kb` 核对生效目录和索引规模 |
 | `web_save` | 导出缓存中的正文。缓存保留最近 80 条完整记录，网址直接读取的缓存期为 3 分钟。移出缓存的来源仍可核对引用，按 W 编号可重新读取网页 |
 
 `web_open` 和 `web_crawl` 支持单个标签、`#id` 或 `.class`。用 `selector` 限定正文和链接范围。用 `row` 选重复记录，`fields` 以逗号分列，支持文字及 href、src、alt、title、datetime 属性。例如 `row=.item` 配合 `fields=标题=h2,网址=a@href`。省略字段时 `row=tr` 自动读取表格各列。每页最多选前 500 个匹配元素。选择器取自实际 DOM，页面改版时需重新核对。
 
+## 多条线索反查同一主体
+
+知道几条线索，想找出同时符合条件的作品、产品或仓库时，用 `/web solve`。每条线索用空格分开关键词，双引号保留短语。前两个例子用虚构的书名说明用法，后两个例子仅在已读网页中查找。
+
+```text
+/web solve 2024 青松奖 | 星河社 出版 | 海洋书单
+/web solve 夜航,长夜 => 2024 青松奖 | 星河社 出版
+/web solve --local packageManager pnpm | "MIT License"
+/web solve --local RX-32,RX-33 => 离线 | 导出
+```
+
+模型使用 `web_research(solve=true, queries=["2024 青松奖", "星河社 出版"])`。支持 2 到 5 条不同线索，每条最多 180 字、16 个词。可选 `candidates` 最多 12 个名称，仅用于本机比对。`localOnly=true` 或命令行的 `--local` 只查当前会话已读公开正文，不发送搜索请求，排除用户摘录、浏览器快照、摘要和出版元数据。
+
+联网时先按各条线索并行检索原文。若没有共同命中，且还有页面预算，优先把领先候选已满足和待补的线索组合起来补查一轮，最多两组。仅重组输入的公开线索，不向搜索引擎转发从网页提取的名字或正文。保留指定域名与引擎。快速模式、带网址或仓库限定符等不宜组合的查询跳过补查。两轮默认合计返回最多 6 页，`count` 上限 8 页，底层可能尝试更多候选页。
+
+自动识别带书名号或引号的名称、仓库名和部分产品编号。每条线索要求关键词在同一句出现，超过 420 字的长句跳过。GitHub 仓库主页和源文件按所属仓库归组。文件网址中出现不同提交或版本时分组显示，避免跨版本拼凑。Issue 和 PR 不作仓库属性推断。每个候选列出各条件的 W 编号和行号，展示排名靠前的四个候选。问号表示可能涉及否定、疑问、多个主体或多个年份。缺证表示目前没找到对应句子。即使全部命中，也需检查同名、上下文和原文之间的关系。可以用 `/web open W2 30` 回查上下文。
+
+## 在已读网页中跨页查找
+
+读过几份资料后，在同一会话输入 `/web recall 蓝鲸 样品数 2024`，或让模型用 `web_find(url="all", pattern="蓝鲸 样品数 2024")`。用空格分开要同时核对的条件，双引号保留短语，如 `/web recall "Task Group" 3.11`。支持 1 到 16 个词，查询最长 500 个字符。
+
+每页选一处，按命中词数、同一行优先和词在各页的稀有程度排序，最多展示五段。相邻两行合计命中时会提示核对关联。仅指定一个年份时，不把含其他年份的相邻行并入。部分命中会列出该段缺少的词。文字相同的段落会合并，并给出其他来源编号和行号。词面匹配无法判断结论是否成立，仍可用 `/web open W2 30` 查看上下文。
+
+只查当前会话内存缓存中的已读公开正文。同一网址刷新后优先用新版，旧编号在缓存内仍可单独查看。不同 PDF 起始页和选择器摘录分开保留。排除搜索摘要、出版元数据、用户摘录和浏览器快照。`/web clear` 清空缓存。查找本身不访问网络、不写入索引。若由模型调用工具，命中的文字会随会话提供给模型。
+
+会话中可以说“不要联网，只查已读网页”。`/web off` 或启动参数 `--offline` 会停用整个扩展。
+
+## 查阅公开 GitHub 仓库
+
+按文件路径查询时，若 GitHub 将旧仓库名永久重定向到数字仓库 ID，扩展只跟随一次同一文件树接口。核对新仓库名和提交哈希后显示迁移提示，并返回固定版本的文件链接。普通网页跳转和 Issue 检索仍保留原有仓库范围限制。
+
+会话里输入 `/web github` 加查询词，或让模型用 `web_search` 并指定 `engine=github`。两种方式都只用公开数据，不读取 GitHub 登录态或令牌。已知仓库全名时，直接定位仓库，搜索接口限流时仍可尝试读取。
+
+| 会话命令 | 用途 |
+| --- | --- |
+| `/web github vue language:TypeScript stars:>10000` | 按关键词、语言和星标数[查仓库](https://docs.github.com/en/rest/search/search#search-repositories) |
+| `/web github vuejs/core` | 优先看 README，用 `/web links W1` 查看页面链接 |
+| `/web github repo:vuejs/core is:issue hydration` | 在这个仓库[查 Issue](https://docs.github.com/en/rest/search/search#search-issues-and-pull-requests)，换成 `is:pr` 查 PR |
+| `/web github repo:vuejs/core path:package.json` | 在默认分支按文件名或部分路径匹配，完整路径优先。用返回的编号执行 `/web find W1 packageManager` |
+| `/web open https://github.com/vuejs/core/blob/main/package.json` | 直接读取文件页提供的源码，保留空行和缩进。用 `/web open W1 30` 从第 30 行继续读 |
+
+请把示例里的 `W1` 换成实际编号。`path:` 在本机匹配 GitHub 返回的[文件树](https://docs.github.com/en/rest/git/trees#get-a-tree)，只搜索路径。匹配的链接固定到查询时的提交。文件树不完整时会提示。文件页没提供可读源码时会报告失败。文件最多缓存 8,000 行、16 万字符，单行最多保留 14,000 字符，超限会标注截断。
+
+`/web search` 也会识别 GitHub 仓库名和 `repo:` 限定词。按仓库、Issue、PR 或文件路径定向查询时不会转给其他搜索引擎。目录、摘要和根据名称推导的网址只作线索。用 `/web sources` 确认哪些原文已经读到。
+
 ## 检索证据
 
-- `engine=github` 通过 [GitHub 仓库搜索](https://docs.github.com/en/rest/search/search#search-repositories) 查公开仓库，`engine=hn` 通过 [Algolia HN Search](https://hn.algolia.com/api) 找讨论。仓库简介和讨论标题只作线索。读到讨论页不代表已读其外链。自动模式会根据项目关键词或限定域名优先使用这些渠道。
+- `engine=hn` 通过 [Algolia HN Search](https://hn.algolia.com/api) 找讨论。讨论标题只作线索。读到讨论页不代表已读其外链。自动模式会根据关键词或限定域名优先使用 GitHub 或 Hacker News。
 
 - 需要论文题名、作者、出版日期或 DOI 时可选择 `engine=crossref`。通过 [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) 检索出版信息，只展示目标作品的主要字段，排除参考文献列表。标为出版元数据的结果不能证明读过论文全文。
 - 需要核对人名、地名等时可选择 `engine=wiki`，按查询语言调用[中英文维基百科搜索接口](https://www.mediawiki.org/wiki/API:Search)。百科页面会标记为二手资料。自动模式下，指定域名、官网、实时新闻等查询不会回退到百科。

@@ -3,10 +3,15 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { registerHooks, createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { homedir } from "node:os";
-const home = process.env.UD_PI_HOME;
-const root = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-test("Pi Web 事件及权限", { skip: !home }, async (t) => {
+import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+const home = process.env.UD_PI_HOME || join(import.meta.dirname, "../cli/node_modules/@earendil-works/pi-coding-agent");
+test("Pi Web 事件及权限", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-web-events-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "extensions/pi-web");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "runtime.json"), JSON.stringify({ python: process.env.PI_WEB_TEST_PYTHON || "python" }));
   const requirePi = createRequire(join(home!, "package.json"));
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -220,6 +225,88 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     handlers.tool_call({toolName:"web_search",input:{}});
     assert.deepEqual(handlers.before_provider_request({payload}).tools,["web_search","docs_lookup"]);
     assert.ok(handlers.tool_call({toolName:"edit"}).block);
+  });
+  await t.test("广搜、站点直查和指定索引使用同一套工具权限，显式来源优先", async (t) => {
+    const { Library } = await import("./library.ts");
+    const run = t.mock.method(Library.prototype, "run", async () => "done");
+    handlers.session_start();
+    await commands.web.handler("wide 离散数学", ctx);
+    assert.deepEqual(run.mock.calls[0].arguments[0], {
+      action: "research", queries: ["离散数学"], engine: "wide", deep: undefined,
+    });
+    await commands.web.handler("mode wide", ctx);
+    await commands.web.handler("search 海洋", ctx);
+    assert.equal(run.mock.calls[1].arguments[0].engine, "wide");
+    await commands.web.handler("site example.org,news.example.org 海洋", ctx);
+    assert.deepEqual(run.mock.calls[2].arguments[0], {
+      action: "research", queries: ["海洋 site:example.org", "海洋 site:news.example.org"], engine: "site", deep: true,
+    });
+    await commands.web.handler("search --engine hf atlas", ctx);
+    assert.equal(run.mock.calls[3].arguments[0].engine, "hf");
+    await commands.web.handler("site example.org/path demo", ctx);
+    assert.match(notices.at(-1)!, /用法/);
+    await commands.web.handler("off", ctx);
+    await commands.web.handler("wide demo", ctx);
+    assert.match(notices.at(-1)!, /未启用/);
+    await commands.web.handler("on", ctx);
+    await commands.web.handler("mode auto", ctx);
+    assert.equal(run.mock.callCount(), 4);
+  });
+  await t.test("GitHub 命令使用已有搜索工具，关闭联网时不执行", async (t) => {
+    const { Library } = await import("./library.ts");
+    const run = t.mock.method(Library.prototype, "run", async () => "done");
+    await commands.web.handler("github repo:example/lib is:pr update", ctx);
+    assert.deepEqual(run.mock.calls[0].arguments[0], {
+      action: "search", query: "repo:example/lib is:pr update", engine: "github", deep: undefined,
+    });
+    await commands.web.handler("off", ctx);
+    await commands.web.handler("github example/lib", ctx);
+    assert.match(notices.at(-1)!, /未启用/);
+    assert.equal(run.mock.callCount(), 1);
+    await commands.web.handler("on", ctx);
+    await start("帮我搜 GitHub 上的公开仓库");
+    assert.equal(handlers.agent_before_settle(done, ctx).continue, true);
+  });
+  await t.test("跨页命令和工具都只查缓存，关闭工具或限定摘录时不放行", async () => {
+    handlers.session_start();
+    await commands.web.handler("recall 蓝鲸 2024", ctx);
+    assert.match(notices.at(-1)!, /本次未联网.*还没有可查/);
+    const input = { url: "all", pattern: "蓝鲸 2024" };
+    const call = (args = input) => handlers.tool_call({ toolName: "web_find", input: args });
+    await start("不要联网，只查已读网页");
+    const payload = { tools: ["edit", "web_open", "web_search", "web_find", "web_research"] };
+    assert.deepEqual(handlers.before_provider_request({ payload }).tools, ["edit", "web_find", "web_research"]);
+    assert.equal(call(), undefined);
+    assert.deepEqual(handlers.before_provider_request({ payload }).tools, ["web_find", "web_research"]);
+    const result = await tools.web_find.execute("id", input);
+    assert.match(result.content[0].text, /本次未联网/);
+    assert.equal(result.details.cached, true);
+    assert.ok(call({ ...input, url: "https://example.org/" }).block);
+    await start("不要联网，只看摘录");
+    assert.deepEqual(handlers.before_provider_request({ payload }).tools, ["edit"]);
+    assert.ok(call().block);
+    await assert.rejects(tools.web_find.execute("id", input), /联网已关闭/);
+    await commands.web.handler("off", ctx);
+    await commands.web.handler("recall 蓝鲸 2024", ctx);
+    assert.match(notices.at(-1)!, /未启用/);
+    await commands.web.handler("on", ctx);
+  });
+  await t.test("反查命令支持本机候选列表，离线时仅放行明确指定本机的调查", async () => {
+    handlers.session_start();
+    await commands.web.handler("solve --local 夜航,长夜 => 青松奖 | 星河社", ctx);
+    assert.match(notices.at(-1)!, /仅本机，未联网[\s\S]*夜航 · 0\/2[\s\S]*长夜 · 0\/2/);
+    await commands.web.handler("solve --locl 青松奖 | 星河社", ctx);
+    assert.match(notices.at(-1)!, /用法/);
+    const input = { solve: true, queries: ["青松奖", "星河社"], localOnly: true };
+    const invoke = (args = input) => handlers.tool_call({ toolName: "web_research", input: args });
+    await start("不要联网，只查已读网页");
+    assert.equal(invoke(), undefined);
+    const res = await tools.web_research.execute("id", input);
+    assert.match(res.content[0].text, /仅本机，未联网/);
+    assert.ok(invoke({ ...input, localOnly: false }).block);
+    await assert.rejects(tools.web_research.execute("id", { ...input, localOnly: false }), /联网已关闭/);
+    await start("离线，只查摘录");
+    assert.ok(invoke().block);
   });
   await t.test("明确联网却没查时最多补提醒一次", () => {
     start("请上网查发布日期");

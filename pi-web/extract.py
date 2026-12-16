@@ -7,7 +7,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from lxml import etree, html
 from network import clean_url, request, require_ok, WebError
@@ -117,8 +117,23 @@ def records(tree, base, row, fields):
     return rows
 
 
-def html_parts(source, url, scope="", row="", fields=""):
-    tree = html.document_fromstring(source or "<html/>", parser=html.HTMLParser(no_network=True))
+def github_lines(tree):
+    """Read only the file array, never serialize the rest of the application state."""
+    for node in tree.xpath('//script[@type="application/json" and @data-target="react-app.embeddedData"]'):
+        try:
+            payload = json.loads(node.text or "")["payload"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key in ("codeViewBlobLayoutRoute.StyledBlob", "blob"):
+            blob = payload.get(key)
+            raw = blob.get("rawLines") if isinstance(blob, dict) else None
+            if isinstance(raw, list) and raw and all(isinstance(s, str) and "\n" not in s for s in raw):
+                return raw
+
+
+def html_parts(tree, url, scope="", row="", fields=""):
 
     def first(xpath):
         result = tree.xpath(xpath)
@@ -150,6 +165,11 @@ def html_parts(source, url, scope="", row="", fields=""):
             if len(main) == 1 or (main and main[0].tag == "main")
             else tree.xpath("//body") or [tree]
         )
+        # Prioritize the README over the repository navigation. Keep file links below.
+        if re.fullmatch(r"https://github\.com/[^/?]+/[^/?]+/?", url):
+            articles = tree.xpath('//article[contains(concat(" ",normalize-space(@class)," ")," markdown-body ")]')
+            if articles:
+                regions = articles
     links = {}
     # Main content takes precedence over repeated nav menus.
     for parent in (regions if scope else [*regions, tree]):
@@ -308,18 +328,28 @@ def document(r, selector="", page=1, rendered=False, row="", fields=""):
     title = published = ""
     links = []
     extra = {}
+    source_lines = None
     if r.data[:5] == b"%PDF-" or mime == "application/pdf":
         pdf = pdf_content(r.data, page)
         title, text = pdf.pop("title"), pdf.pop("text")
         extra.update(pdf)
         mime = "application/pdf"
     elif "html" in mime or r.data[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")):
-        title, published, text, links, rows = html_parts(decode(r.data, ctype), url, selector, row, fields)
+        tree = html.document_fromstring(decode(r.data, ctype) or "<html/>", parser=html.HTMLParser(no_network=True))
+        blob = not (selector or row or fields) and re.match(r"https://github\.com/[^/?]+/[^/?]+/blob/", url)
+        if blob:
+            source_lines = github_lines(tree)
+        title, published, text, links, rows = html_parts(tree, url, selector, row, fields)
         if rows:
             extra["rows"] = rows
             extra["rowLimit"] = len(rows) >= 500
             text = "\n".join(" | ".join(f"{k}={v}" for k, v in item.items()) for item in rows)
         check_html(title, text)
+        if blob:
+            if not source_lines:
+                raise WebError("GitHub 未提供可读的文件源码，无法用导航文字核实文件内容")
+            extra["sourceFile"] = True
+            published = ""
     elif "xml" in mime or r.data.lstrip().startswith(b"<?xml"):
         title, text, links = xml_text(r.data, url)
     elif mime.startswith("text/") or "json" in mime or mime in ("application/javascript", ""):
@@ -328,7 +358,14 @@ def document(r, selector="", page=1, rendered=False, row="", fields=""):
             try:
                 data = json.loads(text)
                 projected = publication(data) if urlsplit(url).hostname == "api.crossref.org" else None
-                if projected:
+                if (urlsplit(url).hostname == "registry.npmjs.org" and urlsplit(url).path.endswith("/latest")
+                        and isinstance(data, dict) and data.get("name") == unquote(urlsplit(url).path[1:-7])):
+                    title = "npm · " + data["name"]
+                    fields = ("name", "version", "description", "license", "homepage", "repository",
+                              "engines", "keywords", "dependencies", "peerDependencies")
+                    text = json.dumps({k: data[k] for k in fields if k in data}, ensure_ascii=False, indent=1)
+                    extra.update(metadataOnly=True, warning="npm 包元数据，仅代表注册表记录，未查阅源码")
+                elif projected:
                     title, text = projected
                     extra["metadataOnly"] = True
                 else:
@@ -337,19 +374,31 @@ def document(r, selector="", page=1, rendered=False, row="", fields=""):
                 pass
     else:
         raise WebError(f"不支持的文件类型 {mime}")
-    if not text.strip() and not links:
+    if not source_lines and not text.strip() and not links:
         raise WebError("没有提取到可读文字，可尝试 render=true 或检查是否为扫描件")
     result = []
     if urlsplit(url).hostname == "api.crossref.org":
         extra["warning"] = "Crossref 出版元数据，只可核对著录信息，不代表读过论文全文"
+    elif url.startswith("https://www.bilibili.com/video/"):
+        extra["warning"] = "仅读取公开视频页文字，未观看视频或核实字幕"
+    elif url.startswith("https://arxiv.org/abs/"):
+        extra["warning"] = "arXiv 摘要页，核实全文请另读 PDF"
     elif (urlsplit(url).hostname or "").endswith(".wikipedia.org"):
         extra["warning"] = "维基百科条目，属于二手资料，重要结论应追溯所引文献"
     size = 0
-    for s in lines(text):
+    truncated = False
+    for s in source_lines if source_lines else lines(text):
+        if source_lines:
+            # Preserve indentation and blank lines so L numbers match GitHub.
+            s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]", "", s)
+            if len(s) > 14000:
+                s = s[:14000]
+                truncated = True
+        if size + len(s) + 1 > MAX_TEXT or len(result) >= 8000:
+            truncated = True
+            break
         result.append(s)
         size += len(s) + 1
-        if size >= MAX_TEXT or len(result) >= 8000:
-            break
     return dict(
         url=url,
         title=flat(title)[:220] or urlsplit(url).hostname,
@@ -360,7 +409,7 @@ def document(r, selector="", page=1, rendered=False, row="", fields=""):
         rendered=rendered,
         lines=result,
         links=links,
-        truncated=size >= MAX_TEXT or len(result) >= 8000,
+        truncated=truncated,
         **extra,
     )
 
@@ -396,6 +445,7 @@ def read(url, selector="", page=1, render=False, check=None, row="", fields=""):
             if (
                 check
                 or not is_html
+                or item.get("sourceFile")
                 or selector
                 or row
                 or len("".join(item["lines"])) > 350

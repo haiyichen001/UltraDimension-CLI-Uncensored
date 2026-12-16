@@ -110,7 +110,12 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `Esc` | Close the current menu or go back one level. In the editor, interrupt a running task and keep your draft. |
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
-| `/btw question` | Ask a quick question while the main task continues. Press `Esc` to cancel or dismiss, or run `/btw` to reopen |
+| `/btw question` | Ask a quick question while the main task continues. Closing the overlay clears the exchange. Run `/btw` to start another question |
+| `/web wide open source speech recognition` | [Search across public indexes](pi-web/README.md#扩大公开网页覆盖面) and prioritize distinct hosts |
+| `/web site developer.mozilla.org AbortSignal` | Match terms locally against the site's sitemap, feeds and home page |
+| `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |
+| `/web solve --local packageManager pnpm \| "MIT License"` | [Find a common subject](pi-web/README.md#多条线索反查同一主体) across previously read pages and inspect evidence for each clue |
+| `/web github vuejs/core` | Read a public repository or [look up issues, pull requests and file paths](pi-web/README.md#查阅公开-github-仓库) |
 | `/tasks` | See tasks and remaining steps |
 | `/ud repo` | Show UD’s own GitHub URL regardless of the current project |
 | `/ud analyze` | Inspect tool calls, errors, and why the last turn ended |
@@ -224,7 +229,7 @@ Use `/ud analyze` to inspect the initial and final outcomes. Disable automatic c
 <details>
 <summary>3.16.0 · Side questions</summary>
 
-Try `/btw What is a canary release?` while UD works. The current model uses recent conversation text for a short answer without tools. Questions and answers stay out of the main session. Ask another `/btw` question to follow up. The last five exchanges live in memory only. Use `[` and `]` to browse them or `X` to clear them.
+Try `/btw What is a canary release?` while UD works. The current model uses recent conversation text for a short answer without tools. Questions and answers stay out of the main session. Closing the overlay clears the exchange. The next question starts fresh.
 
 </details>
 

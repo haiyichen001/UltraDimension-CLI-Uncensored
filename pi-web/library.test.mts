@@ -223,6 +223,223 @@ test("每轮工具声明同步权限，不修改原始工具集或向其他协�
   assert.deepEqual(config.toolConfig.functionCallingConfig.allowedFunctionNames,["read"]);
 });
 
+test("注册表记录只作为包元数据，不当作已读源码或出版物", async () => {
+  const lib = new Library(async () => ({
+    pages: [{ ...page, url: "https://registry.npmjs.org/example/latest", metadataOnly: true }],
+  }));
+  const output = await lib.run({ action: "search", query: "example", engine: "npm" });
+  assert.match(output, /npm 包元数据/);
+  assert.match(lib.citations("[W1]"), /仅核对npm 包元数据/);
+  assert.doesNotMatch(lib.sources(), /出版元数据/);
+  assert.match(lib.findAcross("表头"), /还没有可查/);
+});
+
+test("广搜区分有线索的入口、候选主机与已读正文", async () => {
+  const lib = new Library(async () => ({
+    trace: ["stack", "ddg", "so"].map((engine, i) => ({ engine, requested: true, filtered: 0,
+      state: i === 2 ? "limited" : "ok", returned: i === 2 ? 0 : 1 })),
+    results: [hit, { ...hit, url: url + "/more" }],
+  }));
+  const msg = await lib.run({ action: "research", queries: ["示例"], engine: "wide" });
+  assert.match(msg, /2\/3 个入口返回线索 · 1 个候选主机/);
+  assert.match(msg, /未能核验原文/);
+  assert.doesNotMatch(msg, /成功读取/);
+});
+
+test("反向调查自动发现共同主体，补查只组合原始线索，保留域名和对应行", async () => {
+  const calls: any[] = [];
+  const lib = new Library(async (r) => {
+    calls.push(r);
+    const values = calls.length === 1 ? [
+      ["获奖名单", "《夜航》获得 2024 年青松奖。", "《长夜》获得 2024 年青松奖。"],
+      ["《长夜》并非由星河社出版。"],
+      ["《夜航》入选海洋书单。"],
+    ] : [["出版预告", "星河社出版了《夜航》。"]];
+    return { pages: values.map((lines, i) => ({ ...page, url: url + "/" + calls.length + "/" + i, lines })) };
+  });
+  const r = { action: "research", solve: true, queries: ["2024 青松奖", "星河社 出版", "海洋书单"],
+    domain: "example.org", engine: "ddg" };
+  const output = await lib.run(r);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].queries, r.queries);
+  assert.equal(calls[1].queries[0], "2024 青松奖 星河社 出版");
+  assert.ok(calls[1].queries.length <= 2);
+  assert.equal(calls[1].domain, r.domain);
+  assert.equal(calls[1].engine, r.engine);
+  assert.deepEqual(calls[1].cacheGaps[url + "/1/0"], calls[1].queries.map((_: string, i: number) => i));
+  assert.doesNotMatch(calls[1].queries.join(" "), /夜航|长夜/);
+  assert.match(output, /共同命中 1 个候选/);
+  assert.match(output, /夜航 · 3\/3 · Q1 W1 L2 · Q2 W4 L2 · Q3 W3 L1/);
+  assert.match(output, /长夜 · 1\/3 · Q1 W1 L3 · Q2 \? W2 L1 · Q3 缺证/);
+  assert.match(output, /L2 星河社出版了《夜航》/);
+  assert.match(lib.evidenceReport(), /星河社 出版 → W4/);
+  assert.equal(lib.citations("星河社出版了《夜航》 [W4](" + url + "/2/0) L2"), "");
+  const local = { action: "research", solve: true, queries: r.queries, localOnly: true };
+  assert.match(await lib.run(local), /仅本机，未联网[\s\S]*夜航 · 3\/3/);
+  lib.clear();
+  assert.match(await lib.run(local), /已读公开正文 0 页/);
+  assert.equal(calls.length, 2);
+});
+
+test("反向调查不把否定、问句、多主体、多年份或另一句的条件算作完整证据", async () => {
+  const lib = new Library(async () => ({ pages: [{ ...page, lines: [
+    "《回声》获得 2024 青松奖。", "《回声》没有获得青松奖 2024。", "《回声》入选书单。",
+    "《寻光》2024 获青松奖？", "《长雨》和《山脊》获青松奖 2024。",
+    "《夏夜》获青松奖 2023，2024 年出版。", "《黎明》已发售。青松奖 2024 的名单明日公布。",
+  ] }] }));
+  const out = await lib.run({ action: "research", deep: false, solve: true, queries: ["青松奖 2024", "书单"] });
+  assert.match(out, /尚无完整候选/);
+  assert.match(out, /回声 · 1\/2 · Q1 W1 L1 \/ \? W1 L2 · Q2 W1 L3/);
+  assert.doesNotMatch(out, /黎明 ·/);
+  assert.match(lib.evidenceReport(), /青松奖 2024 → 尚无匹配原文/);
+});
+
+test("反向调查不发送候选，补查失败保留证据，显式来源和快速模式不被改写", async () => {
+  const calls: any[] = [];
+  const lib = new Library(async (r) => {
+    calls.push(r);
+    if (calls.length === 2) throw Error("测试中断");
+    return { pages: [{ ...page, lines: ["夜航获得青松奖。"] }] };
+  });
+  const r = { action: "research", solve: true, candidates: ["夜航"], queries: ["青松奖", "书单"] };
+  assert.match(await lib.run(r), /夜航 · 1\/2[\s\S]*补查未完成[\s\S]*测试中断/);
+  for (const call of calls) assert.doesNotMatch(JSON.stringify(call), /夜航/);
+  await lib.run({ ...r, deep: false });
+  await lib.run({ ...r, queries: ["repo:example/demo is:issue", "repo:example/demo is:pr"] });
+  await assert.rejects(lib.run({ ...r, queries: ["a b", "B a"] }), /不同的线索/);
+  await assert.rejects(lib.run({ ...r, localOnly: true, refresh: true }), /不支持/);
+  await assert.rejects(lib.run(r, AbortSignal.abort()), /abort/i);
+  assert.equal(calls.length, 4);
+});
+
+test("反向调查从仓库名、型号找并列候选，排除导航、摘要、元数据、快照和摘录", async () => {
+  const lines = ["example/nebula 支持导出", "RX-32 支持导出", "demo/other 支持导出"];
+  const lib = new Library(async () => ({
+    results: [{ ...hit, snippet: "only/snippet 支持导出" }],
+    pages: [
+      { ...page, lines, links: [{ text: lines[2], url }] },
+      { ...page, url: url + "/doc", lines: ["example/nebula 可离线", "RX-32 可离线"] },
+      ...["userCopy", "metadataOnly", "browserTab"].map((key, i) => ({ ...page, url: url + "/" + i,
+        [key]: true, lines: ["not/public 支持导出和离线"] })),
+    ],
+  }));
+  const req = { action: "research", solve: true, queries: ["导出", "离线"] };
+  const result = await lib.run(req);
+  assert.match(result, /共同命中 2 个候选/);
+  assert.match(result, /example\/nebula · 2\/2/);
+  assert.match(result, /RX-32 · 2\/2/);
+  assert.doesNotMatch(result, /not\/public|only\/snippet|demo\/other/);
+  assert.match(await lib.run({ ...req, localOnly: true, candidates: ["RX-3"] }), /RX-3 · 0\/2/);
+});
+
+test("反向调查以 GitHub 仓库关联首页与源文件，排除 Issue 对仓库属性的推断", async () => {
+  const root = "https://github.com/example/lib";
+  const lib = new Library(async () => ({ pages: [
+    { ...page, url: root, lines: ["支持增量导出。"] },
+    { ...page, url: root + "/blob/main/package.json", sourceFile: true, lines: ['"packageManager": "pnpm@10"'] },
+    { ...page, url: root + "/issues/43", lines: ["应该支持流式解析。"] },
+    { ...page, url: url + "/more", lines: ["《漫长夜航》支持增量导出。"] },
+  ] }));
+  const q = { action: "research", solve: true, deep: false, queries: ["增量导出", "packageManager pnpm", "流式解析"] };
+  const output = await lib.run(q);
+  assert.match(output, /example\/lib · 2\/3 · Q1 W1 L1 · Q2 W2 L1 · Q3 缺证/);
+  assert.match(await lib.run({ ...q, candidates: ["夜航"], localOnly: true }), /夜航 · 0\/3/);
+});
+
+test("反向调查同一仓库不同版本不能拼成共同命中，引用仍可定位", async () => {
+  const root = "https://github.com/example/lib/blob/";
+  const lib = new Library(async () => ({ pages: [
+    { ...page, url: root + "v1/LICENSE", sourceFile: true, lines: ["MIT License"] },
+    { ...page, url: root + "v2/package.json", sourceFile: true, lines: ["pnpm"] },
+  ] }));
+  const output = await lib.run({ action: "research", solve: true, deep: false,
+    candidates: ["example/lib"], queries: ["pnpm", "MIT License"] });
+  assert.match(output, /尚无完整候选/);
+  assert.match(output, /example\/lib@v1 · 1\/2 · Q1 缺证 · Q2 W1 L1/);
+  assert.match(output, /example\/lib@v2 · 1\/2 · Q1 W2 L1 · Q2 缺证/);
+});
+
+test("反向调查补查期间清空会话，中止后不返回过期资料", async () => {
+  let calls = 0;
+  const lib = new Library(async () => {
+    if (++calls === 2) lib.clear();
+    return { pages: [{ ...page, lines: ["《夜航》入选书单"] }] };
+  });
+  await assert.rejects(lib.run({ action: "research", solve: true, queries: ["书单", "入围"] }), /取消/);
+  assert.equal(calls, 2);
+  assert.match(lib.findAcross("夜航"), /还没有可查/);
+});
+
+test("跨页查找按同一行、相邻行和缺词排序，合并重复段落并复用 W 编号", async () => {
+  const documents = [
+    ["2024 年海洋普查", "蓝鲸样品数为 12 个"],
+    ["2023 蓝鲸样品数 91 个", "2024 结果待发布"],
+    ["表头", "蓝鲸样品数 2024 年为 13 个"],
+    ["蓝鲸样品数 ２０２４ 年为 13 个"],
+    ["蓝鲸样品数 2024", "普通页脚"],
+  ];
+  let calls = 0;
+  const lib = new Library(async () => {
+    calls++;
+    return { pages: documents.map((lines, i) => ({ ...page, lines, url: url + "/" + i,
+      links: i === 4 ? [{ text: lines[0], url: url + "/nav" }] : [] })) };
+  });
+  await lib.run({ action: "research", queries: ["蓝鲸"], count: 5 });
+  lib.beginTurn();
+  const query = "蓝鲸 2024 样品数";
+  const output = await lib.run({ action: "find", url: "all", pattern: query });
+  assert.equal(calls, 1);
+  assert.match(output, /本次未联网[\s\S]*\[W3\][\s\S]*L2 蓝鲸样品数 2024 年为 13 个/);
+  assert.match(output, /\[W3\][\s\S]*\[W1\][\s\S]*相邻两行[\s\S]*L1 2024 年海洋普查\nL2 蓝鲸样品数为 12 个/);
+  assert.match(output, /\[W2\][\s\S]*缺少 2024/);
+  assert.doesNotMatch(output, /\[W[45]\]/);
+  assert.match(output, /相同文字也见 W4 L1，不能据此认定来源独立/);
+  assert.match(lib.evidenceReport(), /蓝鲸 2024 样品数 → W3、W1$/);
+  assert.equal(lib.citations("13 个 [W3](" + url + "/2) L2"), "");
+  assert.match(lib.evidenceReport(), /W3 L2/);
+  lib.clear();
+  assert.match(lib.findAcross(query), /还没有可查/);
+  assert.equal(calls, 1);
+});
+
+test("跨页查找不读取摘要、用户摘录、快照和元数据，不把日期或版本前缀当成命中", async () => {
+  let calls = 0;
+  const lib = new Library(async (r) => {
+    calls++;
+    if (r.action === "search") return { results: [{ ...hit, snippet: "内部测试 2024" }] };
+    if (r.action === "tab") return { pages: [{ ...page, url: r.url!, browserTab: true, lines: ["内部测试 2024"] }] };
+    return { pages: [
+      { ...page, url: url + "/meta", metadataOnly: true, lines: ["内部测试 2024"] },
+      { ...page, url: url + "/data", lines: ["Task groups v3.10 12024", "Task group v3.1"] },
+    ] };
+  });
+  await lib.run({ action: "search", query: "测试", verify: false });
+  lib.clip("W1", "内部测试 2024");
+  await lib.tab("W1");
+  await lib.run({ action: "research", queries: ["Task"], count: 2 });
+  const request = { action: "find", url: "all", pattern: "内部测试 2024" };
+  assert.match(await lib.run(request), /已读公开正文 1 页.*正文未命中/);
+  assert.match(lib.findAcross('"Task group" v3.1'), /同一行命中全部词\nL2 Task group v3.1/);
+  assert.match(lib.findAcross("v3.10 2024"), /未展示同时包含全部条件[\s\S]*缺少 2024/);
+  await assert.rejects(lib.run({ ...request, refresh: true }), /只使用缓存/);
+  await assert.rejects(lib.run(request, AbortSignal.abort()), /abort/i);
+  assert.throws(() => lib.findAcross("a".repeat(501)), /500/);
+  assert.throws(() => lib.findAcross(Array.from({ length: 17 }, (_, i) => String(i)).join(" ")), /16/);
+  assert.equal(calls, 3);
+});
+
+test("跨页查找最多展示五个来源，淘汰和刷新后不再返回旧正文", async () => {
+  let serial = 0;
+  const lib = new Library(async (r) => ({ pages: [{ ...page, url: r.url!, lines: ["记录 no" + (++serial) + " 数据"] }] }));
+  for (let i = 0; i <= 80; i++) await lib.run({ action: "open", url: url + "/" + i });
+  assert.equal(lib.findAcross("记录").match(/^\[W\d+\]/gm)?.length, 5);
+  assert.match(lib.findAcross('"no1 数据"'), /正文未命中/);
+  assert.match(lib.findAcross('"no81 数据"'), /\[W81\]/);
+  await lib.run({ action: "open", url: "W81", refresh: true });
+  assert.match(lib.findAcross('"no81 数据"'), /正文未命中/);
+  assert.match(lib.findAcross('"no82 数据"'), /\[W82\]/);
+});
+
 test("搜索、打开、复用、按编号查找、刷新和点击", async () => {
   let calls = 0;
   const lib = new Library(async (r) => {
@@ -240,6 +457,23 @@ test("搜索、打开、复用、按编号查找、刷新和点击", async () =>
   assert.equal(calls, 4);
   lib.clear();
   await assert.rejects(lib.run({ action: "open", url: "W1" }), /过期/);
+});
+test("GitHub 按文件路径检索时预览文件开头，复用行号查内容", async () => {
+  const url = "https://github.com/example/lib/blob/main/demo.ts";
+  const query = "repo:example/lib path:demo.ts";
+  let calls = 0;
+  const lib = new Library(async () => {
+    calls++;
+    return { results: [{ ...hit, engine: "GitHub", url }],
+      pages: [{ ...page, url, sourceFile: true, lines: ["", "  const x = 1", ""] }] };
+  });
+  const result = await lib.run({ action: "search", engine: "github", query, count: 1 });
+  assert.match(result, /GitHub 文件[\s\S]*L2   const x = 1/);
+  assert.doesNotMatch(result, /未匹配|未在正文匹配/);
+  assert.match(await lib.run({ action: "find", url: "W1", pattern: "const x" }), /L2   const x/);
+  assert.equal(calls, 1);
+  await lib.run({ action: "search", engine: "github", query, count: 5 });
+  assert.equal(calls, 2);
 });
 test("抓取报告保留失败和来源，多页导出防公式", async () => {
   const lib = new Library(async () => ({

@@ -3,6 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { citationTargets, inspect, readableCitations, sourceName, type Evidence } from "./evidence.ts";
+import { publicPages, recall } from "./recall.ts";
+import { followUps, intersect, investigation } from "./solve.ts";
 
 export type Config = { python: string; pdfPython: string; videoPython?: string; exportRoot: string };
 type Link = { text: string; url: string };
@@ -25,6 +27,7 @@ type Page = {
   published?: string;
   retrieved: string;
   rendered: boolean;
+  sourceFile?: boolean;
   truncated: boolean;
   warning?: string;
   pages?: number;
@@ -65,6 +68,9 @@ export type Request = {
   cacheGaps?: Record<string, number[]>;
   guides?: Record<string, string>;
   queries?: string[];
+  solve?: boolean;
+  candidates?: string[];
+  localOnly?: boolean;
   domain?: string;
   count?: number;
   depth?: number;
@@ -175,9 +181,13 @@ function requiredText(query: string) {
 }
 
 export function rankLines(page: Page, queries: string[], cap: number) {
+  if (page.sourceFile && queries.some((q) => /(?:^|\s)path:/iu.test(q)))
+    return page.lines.slice(0, 12).map((line, i) => "L" + (i + 1) + " " + line).join("\n").slice(0, cap);
   // Keep the best matching lines before spending space on adjacent context.
   const words = new Set<string>();
-  const text = queries.join(" ").normalize("NFKC").toLowerCase().replace(/(?:^|\s)site:\S+/gu, " ");
+  let text = queries.join(" ").normalize("NFKC").toLowerCase().replace(/(?:^|\s)site:\S+/gu, " ");
+  if (page.url.startsWith("https://github.com/"))
+    text = text.replace(/(?:^|\s)(?:repo|is|type|state|in|label|sort|language|stars):\S+/gu, " ");
   const exact = new Set([...text.matchAll(/["“]([^"”\n]{2,80})["”]/gu)].slice(0, 8).map((m) => m[1]));
   for (const phrase of exact) words.add(phrase);
   for (const term of text.match(/[a-z0-9]{2,}|[\p{Script=Han}]{2,}/gu) || []) {
@@ -227,6 +237,10 @@ export function rankLines(page: Page, queries: string[], cap: number) {
     .join("\n");
 }
 
+const metadataLabel = (url: string) => url.startsWith("https://registry.npmjs.org/") ? "npm 包元数据" : "出版元数据";
+const metadataNotice = (url: string) => "仅核对" + metadataLabel(url) +
+  (url.startsWith("https://registry.npmjs.org/") ? "，未读取包源码" : "，未读取论文全文");
+
 function heading(e: Entry) {
   const page = e.page;
   return [
@@ -234,8 +248,8 @@ function heading(e: Entry) {
     e.url,
     page
       ? [
-          page.mime,
-          page.browserTab ? "浏览器快照" : page.userCopy ? "用户摘录，未核实原站" : page.metadataOnly ? "出版元数据" : page.rendered ? "动态渲染" : "原文",
+          page.sourceFile ? "GitHub 文件" : page.mime,
+          page.browserTab ? "浏览器快照" : page.userCopy ? "用户摘录，未核实原站" : page.metadataOnly ? metadataLabel(e.url) : page.rendered ? "动态渲染" : "原文",
           "读取时间 " + page.retrieved,
           page.published && "页面日期 " + page.published,
           page.providers?.length && "检索自 " + page.providers.join("/"),
@@ -383,7 +397,7 @@ export class Library {
         if (!source) return [];
         if (source.page?.browserTab) return [id + " 浏览器快照"];
         if (source.page?.userCopy) return [id + " 用户摘录，未核实原站"];
-        if (source.page?.metadataOnly) return [id + " 仅出版元数据"];
+        if (source.page?.metadataOnly) return [id + " 仅" + metadataLabel(source.url)];
         return source.page ? [] : [id + " 仅有摘要" + (source.failed ? "，" + source.failed : "")];
       });
       rows.push([item.claim, item.locations.join("、") || item.ids.join("、") + " 未定位到行",
@@ -447,9 +461,9 @@ export class Library {
             "](" +
             url +
             ") " +
-            (entry.page?.browserTab ? "浏览器快照" : entry.page?.userCopy ? "用户摘录，未核实原站" : entry.page?.metadataOnly ? "仅核对出版元数据" : entry.page ? "已读原文" : "仅搜索摘要"),
+            (entry.page?.browserTab ? "浏览器快照" : entry.page?.userCopy ? "用户摘录，未核实原站" : entry.page?.metadataOnly ? metadataNotice(entry.url) : entry.page ? "已读原文" : "仅搜索摘要"),
         );
-      else if (entry.page?.metadataOnly) lines.push(entry.id + " 仅核对出版元数据，未读取论文全文");
+      else if (entry.page?.metadataOnly) lines.push(entry.id + " " + metadataNotice(entry.url));
       else if (!entry.page) lines.push(entry.id + " 仅搜索摘要，正文未核实");
     }
     for (const link of links) {
@@ -458,7 +472,7 @@ export class Library {
       const matched = this.records.get(byUrl.get(link) ?? "");
       if (!matched) lines.push("答复中有未在检索记录中匹配到的网址。");
       else if (matched.page?.metadataOnly && !seen.has(matched.id))
-        lines.push(matched.id + " 仅核对出版元数据，未读取论文全文");
+        lines.push(matched.id + " " + metadataNotice(matched.url));
       else if (!matched.page && !seen.has(matched.id)) lines.push(matched.id + " 仅搜索摘要，正文未核实");
       if (matched) seen.add(matched.id);
     }
@@ -627,7 +641,7 @@ export class Library {
   canReadClip(r: Request) {
     return !!this.clipEntry(r);
   }
-  // Offline turns use this synchronous path exclusively. Never resolve a URL or start a worker.
+  // Offline reads never resolve a URL or start a worker.
   readClip(r: Request) {
     const entry = this.clipEntry(r);
     if (!entry) throw Error("联网已关闭，仅可按 W 编号读取本次会话内的用户摘录或浏览器快照");
@@ -635,11 +649,42 @@ export class Library {
     this.displayed.add(entry.id);
     return r.action === "find" ? find(entry, r, this.misses) : show(entry, r);
   }
+  findAcross(pattern: string) {
+    const { scanned, results } = recall(this.entries.values(), pattern);
+    const lines = ["本地查找 · 已读公开正文 " + scanned + " 页 · 本次未联网"];
+    this.latest = [];
+    const matched = new Set<string>();
+    this.coverage.set(pattern, matched);
+    if (!scanned) return lines[0] + "。还没有可查的公开正文，摘要、用户摘录、快照和元数据不参与。";
+    if (!results.length) return lines[0] + "。正文未命中，试试更短的关键词。";
+    for (const { id, start, end, missing, copies } of results) {
+      const e = this.entries.get(id)!;
+      const page = e.page!;
+      const excerpt = page.lines.slice(start, end + 1).map((s, i) => "L" + (start + i + 1) + " " + s).join("\n");
+      const clipped = excerpt.length > 1400;
+      const detail = missing.length ? "该段缺少 " + missing.join("、") :
+        start === end ? "同一行命中全部词" : "相邻两行合计命中全部词，需核对关联";
+      const same = copies.length ? "\n相同文字也见 " + copies.slice(0, 4).join("、") +
+        (copies.length > 4 ? " 等 " + copies.length + " 页" : "") + "，不能据此认定来源独立。" : "";
+      const block = heading(e) + "\n" + detail + same + "\n" + (clipped
+        ? excerpt.slice(0, 1400) + "\n长行已截短，用 web_find 指定 " + id + " 查阅完整命中行。" : excerpt);
+      if (lines.join("\n\n").length + block.length > 18000) break;
+      lines.push(block);
+      this.latest.push(id);
+      this.displayed.add(id);
+      if (!missing.length && !clipped) {
+        matched.add(id);
+        this.misses.delete(id);
+      }
+    }
+    if (!matched.size) lines.splice(1, 0, "未展示同时包含全部条件的完整段落，不要跨页拼接为同一事实。");
+    return tidy(lines.join("\n\n"));
+  }
   sources() {
     return (
       Array.from(this.records.values())
         .map((e) => "[" + e.id + "] " +
-          (e.page?.browserTab ? "浏览器快照" : e.page?.userCopy ? "用户摘录" : e.page?.metadataOnly ? "出版元数据" : e.page ? "已读" : "摘要") +
+          (e.page?.browserTab ? "浏览器快照" : e.page?.userCopy ? "用户摘录" : e.page?.metadataOnly ? metadataLabel(e.url) : e.page ? "已读" : "摘要") +
           (e.failed ? "（" + e.failed + "）" : "") + " " + e.title + " " + e.url)
         .join("\n") || "本次会话还没有网页记录"
     );
@@ -732,6 +777,89 @@ export class Library {
     while (this.entries.size > 80) this.entries.delete(this.entries.keys().next().value!);
     return e;
   }
+  private async solve(r: Request, signal?: AbortSignal, progress?: Progress, trace?: (t: SearchTrace[]) => void) {
+    const plan = investigation(r.queries ?? [], r.candidates);
+    const epoch = this.epoch;
+    const events: SearchTrace[] = [];
+    const notes: string[] = [];
+    const docs = new Map<string, Entry>();
+    const budget = number(r.count, 6, 8);
+    const check = () => {
+      signal?.throwIfAborted();
+      if (epoch !== this.epoch) throw Error("网页请求已取消");
+    };
+    const collect = async (queries: string[], count: number) => {
+      check();
+      await this.runOnce({ action: "research", queries, count, engine: r.engine, domain: r.domain, deep: r.deep },
+        signal, progress, t => events.push(...t), undefined, { docs, notes });
+      check();
+    };
+    check();
+    if (r.localOnly) {
+      if (r.domain || r.engine) throw Error("本机调查不支持指定在线来源");
+      for (const e of this.entries.values()) docs.set(e.id, e);
+    } else {
+      progress?.("反向调查 · 分查 " + plan.clues.length + " 条线索");
+      await collect(plan.clues, r.deep === false ? budget : Math.min(budget, Math.max(plan.clues.length, budget - 2)));
+    }
+    let pages = publicPages(docs.values());
+    let board = intersect(plan, pages);
+    const extra = r.localOnly || r.deep === false || docs.size >= budget ? [] :
+      followUps(plan, board).slice(0, budget - docs.size);
+    if (extra.length) {
+      progress?.("反向调查 · 尚无共同命中，组合线索补查 " + extra.length + " 项");
+      try {
+        await collect(extra, Math.min(2, budget - docs.size));
+        pages = publicPages(docs.values());
+        board = intersect(plan, pages);
+      } catch (err) {
+        check();
+        notes.push("补查未完成，保留首轮结果。" + (err instanceof Error ? err.message : String(err)));
+      }
+    }
+    if (events.length) trace?.(events);
+    const rows = [
+      "反向调查 · " + (r.localOnly ? "仅本机，未联网" : extra.length ? "已尝试补查 " + extra.join(" | ") : "首轮") +
+        " · 已读公开正文 " + pages.length + " 页",
+      plan.clues.map((q, i) => "Q" + (i + 1) + " " + q).join(" | "),
+      board.complete ? "共同命中 " + board.complete + " 个候选，仍需核实同名和语义。" :
+        "尚无完整候选。缺证不等于不成立，不能拼接不同主体的资料。",
+      "问号表示含否定、疑问、多年份或多主体，待复核。按同句共现判断。GitHub 仓库首页与文件按所属仓库归组，命中只表示含有这些词。",
+    ];
+    const passages = new Map<string, Map<string, string>>();
+    const location = (s: { id: string; line: number; text: string }) => {
+      if (!passages.has(s.id)) passages.set(s.id, new Map());
+      passages.get(s.id)!.set(s.line + " " + s.text, "L" + s.line + " " + s.text);
+      return s.id + " L" + s.line;
+    };
+    const coverage = plan.clues.map(() => new Set<string>());
+    for (const candidate of board.ranked.slice(0, 4)) {
+      const parts = candidate.cells.map(({ hit, caution }, j) => {
+        if (hit && !caution) coverage[j].add(hit.id);
+        const details = [hit && location(hit), caution && "? " + location(caution)].filter(Boolean);
+        return "Q" + (j + 1) + " " + (details.join(" / ") || "缺证");
+      });
+      rows.push(candidate.name + " · " + candidate.covered + "/" + plan.clues.length + " · " + parts.join(" · "));
+    }
+    if (board.limited) rows.push("候选过多，已截断。请指定候选名称复查。");
+    if (board.ranked.length > 4) rows.push("按命中数展示前四个候选，共 " + board.ranked.length + " 个。");
+    for (const [i, sample] of board.samples.entries()) {
+      if (!coverage[i].size && sample) rows.push("Q" + (i + 1) + " 待辨认主体 " + location(sample));
+      this.coverage.set(plan.clues[i], coverage[i]);
+    }
+    if (!board.ranked.length) rows.push("未识别到名称。可提供候选列表，或用 web_find 继续核对。");
+    this.latest = pages.map(p => p.id);
+    for (const [id, snippets] of passages) {
+      const e = docs.get(id)!;
+      this.displayed.add(id);
+      rows.push("\n" + heading(e) + "\n" + [...snippets.values()].join("\n"));
+    }
+    if (!passages.size && pages.length)
+      rows.push(...pages.slice(0, 5).map(p => heading(docs.get(p.id)!) + "\n" + rankLines(docs.get(p.id)!.page!, plan.clues, 600)));
+    for (const note of [...new Set(notes)].slice(0, 6)) rows.push("提示 " + note);
+    const raw = tidy(rows.join("\n"));
+    return raw.length > 21500 ? raw.slice(0, 21450) + "\n输出已截短，用编号分段读取" : raw;
+  }
   async run(
     input: Request,
     signal?: AbortSignal,
@@ -739,6 +867,17 @@ export class Library {
     trace?: (t: SearchTrace[]) => void,
     preview?: (jpeg: string) => void,
   ) {
+    if (input.action === "find" && input.url?.trim().toLowerCase() === "all") {
+      signal?.throwIfAborted();
+      if (input.refresh || input.line !== undefined) throw Error("跨页查找只使用缓存，翻页或刷新请指定单个 W 编号");
+      return this.findAcross(input.pattern?.trim() || "");
+    }
+    if (input.localOnly && !(input.action === "research" && input.solve))
+      throw Error("本机调查请使用 web_research 的 solve 模式");
+    if (input.action === "research" && input.solve && input.refresh)
+      throw Error("反向调查不支持 refresh");
+    if (input.candidates && !(input.action === "research" && input.solve))
+      throw Error("指定候选请使用 web_research 的 solve 模式");
     if (input.refresh || !["search", "research"].includes(input.action))
       return this.runOnce(input, signal, progress, trace, preview);
     signal?.throwIfAborted();
@@ -746,12 +885,14 @@ export class Library {
     // Share the completed rendering as well as the fetch so W IDs stay unique.
     const terms = input.action === "search" ? [input.query ?? ""] : input.queries ?? [];
     const key = JSON.stringify([input.action, terms.map(q => q.trim().replace(/\s+/g, " ")),
-      input.domain, input.engine ?? "auto", input.count, input.verify !== false, input.deep]);
+      input.domain, input.engine ?? "auto", input.count, input.verify !== false, input.deep,
+      input.solve, input.candidates, input.localOnly]);
     const batch = this.pendingSearches.get(signal) ?? new Map<string, Promise<string>>();
     const pending = batch.get(key);
     if (pending) return pending;
     this.pendingSearches.set(signal, batch);
-    const task = this.runOnce(input, signal, progress, trace, preview);
+    const task = input.action === "research" && input.solve
+      ? this.solve(input, signal, progress, trace) : this.runOnce(input, signal, progress, trace, preview);
     batch.set(key, task);
     try {
       return await task;
@@ -766,6 +907,7 @@ export class Library {
     progress?: Progress,
     trace?: (t: SearchTrace[]) => void,
     preview?: (jpeg: string) => void,
+    collect?: { docs: Map<string, Entry>; notes: string[] },
   ) {
     const epoch = this.epoch;
     const r = { ...input };
@@ -809,7 +951,7 @@ export class Library {
       const seen = new Set<string>();
       for (const s of requested) {
         const q = s.trim().replace(/\s+/g, " ");
-        const key = JSON.stringify([q.toLowerCase(), r.domain, r.engine || "auto", r.verify !== false, r.deep]);
+        const key = JSON.stringify([q.toLowerCase(), r.domain, r.engine || "auto", r.verify !== false, r.deep, r.count]);
         if (r.action === "search") {
           searchKey = key;
           const known = (r.refresh ? undefined : this.savedSearches.get(key))
@@ -875,12 +1017,25 @@ export class Library {
           }
           return url;
         });
+      // The second pass needs new evidence. Reuse a first-pass page only
+      // as fallback, never let it consume a slot ahead of an unread hit.
+      if (collect) for (const e of collect.docs.values()) {
+        const url = e.page!.requestedUrl || e.url;
+        if (r.skip.includes(url)) r.cacheGaps[url] = qs.map((_, i) => i);
+      }
     }
     const result = await this.request({ ...r, action: one ? "open" : r.action }, signal, progress);
     if (epoch !== this.epoch || signal?.aborted) throw Error("网页请求已取消");
     if (searching && !result.pages?.length && !result.results?.length)
       lines.push("没有匹配的搜索结果。请换更短的主体名称，或指定公开原文网址。");
     if (result.trace) trace?.(result.trace);
+    if (r.engine === "wide" && result.trace?.length) {
+      const attempted = new Set(result.trace.map(e => e.engine));
+      const returned = new Set(result.trace.filter(e => e.returned > 0).map(e => e.engine));
+      const hosts = new Set((result.results ?? []).map(h => new URL(h.url).hostname.replace(/^www\./, "")));
+      lines.push("广搜 · " + returned.size + "/" + attempted.size + " 个入口返回线索 · " +
+        hosts.size + " 个候选主机 · 仅正文可用于核实");
+    }
     const docs: Entry[] = [];
     const attribution = new Map<string, number[]>();
     const leads: Entry[] = [];
@@ -921,6 +1076,13 @@ export class Library {
       docs.push(e);
       attribution.set(e.id, page.queryIds ?? []);
     }
+    if (collect) {
+      for (const e of leads) if (!e.page) this.turnLeads.add(e.id);
+      for (const err of result.errors ?? []) this.noteFailure(err.url, err.error);
+      for (const e of docs) collect.docs.set(e.id, e);
+      collect.notes.push(...(result.warnings ?? []), ...(result.errors ?? []).map(e => "未读 " + e.url + " " + e.error));
+      return "";
+    }
     if (one) {
       if (!docs.length) throw Error("没有读取到正文");
       lines.push(r.action === "find" ? find(docs[0], r, this.misses) : show(docs[0], r));
@@ -960,7 +1122,9 @@ export class Library {
           }
           lines.push(heading(e) + "\n" + excerpt.slice(0, cap));
         }
-        lines.push("用 web_find 查找关键实体、数字或年份，web_open 继续阅读。");
+        lines.push(docs.length > 1
+          ? '用 web_find(url="all", pattern="主体 年份 指标") 跨页核对已读正文，web_open 按编号继续阅读。'
+          : "用 web_find 查找关键实体、数字或年份，web_open 继续阅读。");
       } else if (searching && r.verify !== false && leads.length)
         lines.push("未能核验原文。以下只有搜索线索，不能当成已读证据。");
       if (searching && r.verify !== false) {

@@ -73,6 +73,8 @@ for (const [base, installed, names] of [
     [
       "index.ts",
       "library.ts",
+      "recall.ts",
+      "solve.ts",
       ...(v3 ? ["evidence.ts", "knowledge.ts", "knowledge.py", "reference.ts"] : []),
       "extract.py",
       "research.py",
@@ -81,6 +83,9 @@ for (const [base, installed, names] of [
       "pdf_text.py",
       "render.py",
       "retrieval.py",
+      "github_public.py",
+      "discovery.py",
+      "site_index.py",
       "passages.py",
       "media.py",
       "frame.py",

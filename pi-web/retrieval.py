@@ -10,6 +10,7 @@ import time
 import unicodedata
 from urllib.parse import urlencode, urlsplit, unquote, quote, unquote_plus, parse_qs
 from lxml import html
+import github_public
 from extract import flat, decode
 from network import request, require_ok, WebError, Throttled, ttl
 
@@ -61,7 +62,14 @@ def sources(query, domain=""):
     general = ["exa", "so", "bing", "ddg"]
     scope = re.search(r"(?i)(?:^|\s)site:([^\s/]+)", query)
     host = domain or (scope[1].lower() if scope else "")
-    if host == "github.com" or (not host and re.search(r"(?i)(?<![a-z0-9])github(?![a-z0-9])|开源仓库|开源项目", query)):
+    if host == "github.com" or (not host and (
+        re.search(r"(?i)(?<![a-z0-9])github(?![a-z0-9])|开源仓库|开源项目", query)
+        or re.search(github_public.QUALIFIER, query)
+        or (not query.isupper() and re.fullmatch(rf"{github_public.REPO}(?:#[1-9]\d*)?", query))
+    )):
+        # Never broaden a repository, issue or file constraint to unrelated web hits.
+        if github_public.parse(query).scoped:
+            return ["github"]
         return ["github", *general]
     if host == "news.ycombinator.com" or (not host and re.search(r"(?i)(?<![a-z0-9])hacker\s*news(?![a-z0-9])", query)):
         return ["hn", *general]
@@ -112,21 +120,6 @@ def ddg(query, count):
 
 def topic(query, label):
     return flat(re.sub(r"(?i)(?:^|\s)site:\S+|" + label, " ", query)).strip(" :-")
-
-
-def github(query, count):
-    q = topic(query, r"(?<![a-z0-9])github(?:\.com)?(?![a-z0-9])|开源项目|开源仓库|项目地址|代码仓库")
-    if not q:
-        return
-    r = request("https://api.github.com/search/repositories?" + urlencode({"q": q, "per_page": count}),
-                limit=2_000_000, timeout=6, single=True)
-    if r.status == 403 and (r.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in r.headers):
-        raise Throttled(r.headers.get("retry-after", "60"), "GitHub 搜索限流")
-    for item in json.loads(require_ok(r).data)["items"]:
-        name = item.get("full_name", "")
-        if re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not item.get("private"):
-            yield dict(url="https://github.com/" + name, title=name, engine="GitHub", published="",
-                       snippet=flat(item.get("description"))[:650])
 
 
 def hn(query, count):

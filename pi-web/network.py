@@ -390,6 +390,7 @@ class CrawlPolicy:
             raise WebError(f"无法确认站点抓取许可 (robots.txt HTTP {robots.status})")
         self.delay = 0.8
         self.last = 0
+        self.sitemaps = []
         groups, agents, rules = [], [], []
         for line in (
             robots.data.decode("utf-8-sig", "replace") if robots.status == 200 else ""
@@ -398,7 +399,9 @@ class CrawlPolicy:
             key, val = key.strip().lower(), val.strip()
             if not sep:
                 continue
-            if key == "user-agent":
+            if key == "sitemap" and val and len(self.sitemaps) < 12:
+                self.sitemaps.append(val)
+            elif key == "user-agent":
                 if rules:
                     groups.append((agents, rules))
                     agents, rules = [], []
