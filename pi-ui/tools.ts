@@ -7,8 +7,8 @@ import { agentViews, waitRenderer } from "./agents.ts";
 const labels = new Map([
   ["read", "读取"], ["write", "写入"], ["edit", "编辑"], ["bash", "Bash"],
   ["ls", "目录"], ["find", "查找"], ["grep", "搜索"], ["powershell", "PowerShell"],
-  ["web_search", "搜索网页"], ["web_open", "打开网页"], ["web_find", "页内查找"],
-  ["web_research", "调研"], ["web_crawl", "抓取"], ["web_save", "导出"],
+  ["web_search", "检索资料"], ["web_open", "查阅原文"], ["web_find", "页内查找"],
+  ["web_research", "调研"], ["web_crawl", "批量查阅"], ["web_save", "导出"],
   ["docs_lookup", "查文档"], ["knowledge_lookup", "查知识库"],
   ["task_plan", "任务计划"],
 ]);

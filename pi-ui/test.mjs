@@ -27,7 +27,7 @@ function loadUI(overrides = {}) {
   ui({on(name, handler) { handlers[name] = handler; }, registerCommand() {}, registerToolRenderer() {}, registerMarkdownTransformer() {}, ...overrides});
   return handlers;
 }
-const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, web: true, ud: true };
+const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, ud: true };
 
 // Use the real command and overlay, but never contact a model in the test suite.
 function sideQuestion(stream, branch = []) {
@@ -993,11 +993,12 @@ test("model and settings cursors are styled without changing transcript arrows",
   }
 });
 
-test("footer keeps the full model ID and labels the live UD version", async () => {
+test("footer keeps the model, token usage and version independent of active tools", async () => {
   let footer, hiddenLabel;
   const statuses = new Map([["ud", "UD · 自动 · 复核开 · 空闲"], ["ud-version", "UD v9.8.7"]]);
+  let active = ["web_search"];
   const handlers = loadUI({
-    getCommands: () => [{name:"ud"}], getActiveTools: () => ["web_search"], getThinkingLevel: () => "xhigh"});
+    getCommands: () => [{name:"ud"}], getActiveTools: () => active, getThinkingLevel: () => "xhigh"});
   const ctx = {
     mode:"tui", cwd:"项目", model:{provider:"lab", id:"sample-long-id-Uncensored"},
     getContextUsage: () => ({percent:12, contextWindow:65536}),
@@ -1015,7 +1016,9 @@ test("footer keeps the full model ID and labels the live UD version", async () =
   handlers.session_start({reason:"resume"}, ctx);
   assert.equal(hiddenLabel, "");
   const lines = footer.render(100).map(plain);
-  assert.match(lines[0], /^lab · sample-long-id-Uncensored +xhigh/);
+  assert.match(lines[0], /^lab · sample-long-id-Uncensored +xhigh  12%\/64K$/);
+  active = [];
+  assert.deepEqual(footer.render(100).map(plain), lines);
   assert.ok(footer.render(100)[1].startsWith("\x1b[94mUD v9.8.7 Uncensored\x1b[39m"));
   assert.match(lines[1], /^UD v9\.8\.7 Uncensored · 项目  \(main\) +UD · 自动/);
   ctx.model.contextWindow = 1_000_000;
@@ -1045,17 +1048,21 @@ test("footer keeps the full model ID and labels the live UD version", async () =
 
 test("wide, short, compact and resumed sessions", () => {
   const wide = plain(welcome(info, 100, 30, false).join("\n"));
-  for (const text of ["超维方程", "UD-Uncensored · 开源终端助手", "65,536", "xhigh", "/ud", "/web"])
+  for (const text of ["超维方程", "UD-Uncensored · 开源终端助手", "65,536", "xhigh", "/ud", "/btw", "随口问"])
     assert.ok(wide.includes(text), text);
-  const small = plain(welcome({ ...info, web: false }, 70, 24, false).join("\n"));
-  assert.match(small, /已关闭/);
+  const small = plain(welcome(info, 70, 24, false).join("\n"));
+  assert.match(small, /\/btw +随口问/);
+  for (const [width,rows,resume] of [[100,30,false],[70,24,false],[42,20,false],[80,18,false],[100,30,true]]) {
+    const view = plain(welcome(info,width,rows,resume).join("\n"));
+    assert.doesNotMatch(view,/联网|\/web|Web (ON|OFF)|已关闭|已开启/);
+  }
   assert.match(small, /UD-Uncensored · 开源终端助手/);
   assert.match(wide.split("\n")[0], /^╭── 超维方程/);
   assert.equal(visibleWidth(wide.split("\n")[0]), 76);
   assert.equal(wide.split("\n").length, 17);
   assert.deepEqual(welcome(info, 205, 49, false), welcome(info, 76, 24, false));
   assert.equal(wide.split("\n").filter(line => /[\u2801-\u28ff]/u.test(line)).length, 13);
-  assert.doesNotMatch(small, /[\u2801-\u28ff]|\/web/u);
+  assert.doesNotMatch(small, /[\u2801-\u28ff]/u);
   assert.equal(welcome(info, 120, 40, true).length, 1);
   assert.equal(plain(welcome({...info,model:"long-model-name"}, 42, 22, true)[0]), "超维方程  /  UltraDimension");
   assert.equal(welcome(info, 110, 10, false).length, 1);
@@ -1098,7 +1105,9 @@ test("only presentation changes, errors stay visible and expanded results use Pi
   const theme = { fg: (_, s) => s };
   const ctx = { args: {path:"示例.md"}, isPartial:false, durationMs:43 };
   const open = resolve("web_open", () => original);
-  assert.deepEqual(open.renderCall({url:"W9.1"}, theme, ctx).render(70), [" 打开网页"]);
+  assert.deepEqual(open.renderCall({url:"W9.1"}, theme, ctx).render(70), [" 查阅原文"]);
+  const search = resolve("web_search", () => original);
+  assert.deepEqual(search.renderCall({query:"格式规范"}, theme, ctx).render(70), [" 检索资料  格式规范"]);
   assert.match(open.renderCall({url:"W9.1"}, theme, {...ctx,expanded:true}).render(70)[0], /W9\.1/);
   const result = { content: [{ type: "text", text: "first\nsecond" }] };
   const call = opts => read.renderCall(ctx.args, theme, {...ctx,...opts});

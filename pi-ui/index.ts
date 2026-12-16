@@ -17,7 +17,6 @@ function sessionInfo(pi: ExtensionAPI, ctx: ExtensionContext, ud: boolean): Sess
     provider: clean(model?.provider ?? "—"),
     thinking: pi.getThinkingLevel(),
     context: model?.contextWindow,
-    web: pi.getActiveTools().includes("web_search"),
     ud,
   };
 }
@@ -224,10 +223,8 @@ export default function ui(pi: ExtensionAPI) {
           const ctxText = pct + "/" +
             windowSize(usage?.contextWindow ?? info.context);
           const usageText = theme.fg((percent ?? 0) >= 80 ? "warning" : "muted", ctxText);
-          const web = theme.fg(info.web ? "success" : "dim", info.web ? "  Web ON" : "  Web OFF");
           const fits = (left: string, right: string) => visibleWidth(left) + 2 + visibleWidth(right) <= width;
           let right = theme.fg("accent", info.thinking) + "  " + usageText;
-          if (width >= 40 && fits(info.model, right + web)) right += web;
           if (!fits(info.model, right) && fits(info.model, usageText)) right = usageText;
           const entries = data.getExtensionStatuses();
           const version = clean(entries.get("ud-version") ?? "");

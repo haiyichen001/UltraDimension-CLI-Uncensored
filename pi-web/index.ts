@@ -432,7 +432,8 @@ export default function web(pi: ExtensionAPI) {
     if (event.aborted || !wantsSources || !answer.trim()) return;
     const links = [...docs.sources(), ...(knowledge?.sources() ?? [])].filter((url) => !answer.includes(url));
     if (!links.length) return;
-    const note = ["UD Web · 本轮实际查阅的资料", ...links].join("\n");
+    const heading = ctx.mode === "tui" ? "本轮查阅的资料" : "UD Web · 本轮实际查阅的资料";
+    const note = [heading, ...links].join("\n");
     if (ctx.mode === "print") process.stderr.write("\n" + note + "\n");
     else if (ctx.hasUI || ctx.mode === "rpc") ctx.ui.notify(note, "info");
   });
@@ -481,16 +482,19 @@ export default function web(pi: ExtensionAPI) {
       return;
     const shorten = !offline && used && clipped && !condensed && !event.context.pendingMessages.length;
     const retry = explicit && !used && !reminded && !event.context.pendingMessages.length;
+    const missingSources = ctx.mode === "tui"
+      ? "未取得可用资料，本次回答尚未核实。" : "本轮未获得可用的网页资料，回答未经联网核实。";
+    const notChecked = ctx.mode === "tui" ? "尚未查阅资料核实本次回答。" : "尚未执行联网核实。";
     const content = shorten
       ? "上次输出达到长度上限。优先简明回答并保留要求的格式，证据不足可以继续查阅。"
       : retry
         ? "用户明确要求联网。请先调用可用的网页工具，再用实际取得的资料作答。"
         : used && !successful
-          ? "本轮未获得可用的网页资料，回答未经联网核实。"
+          ? missingSources
           : used
             ? lib.citations(answer)
             : explicit
-              ? "尚未执行联网核实。"
+              ? notChecked
               : "";
     if (!offline && used && reading && successful && !checked && !skipReview && !clipped && !allowSave &&
         answer.trim() && !event.entries.length && !event.context.pendingMessages.length &&

@@ -130,7 +130,9 @@ node cli/ud.mjs
 
 把验收条件写进项目文档。上下文压缩后，UD 会根据已记录的步骤和未完成项继续工作。输入 `/ud continue off` 可暂停自动续做。
 
-查阅格式规范或使用许可时，运行 `ud web install` 安装可选工具，或用 `ud web use` 指定已有的 Python 环境。阅读原文后输入 `/web evidence`，查看[引用对应的网页和行号](pi-web/README.md#检索证据)。如需再操作本地文件，请另起一轮。
+查阅格式规范或使用许可时，运行 `ud web install` 安装可选工具，或用 `ud web use` 指定已有的 Python 环境。欢迎页和底栏不再常驻显示工具开关。需要时输入 `/web status` 查看实际状态，使用 `/web off` 或 `/web on` 切换。
+
+阅读原文后输入 `/web evidence`，查看[引用对应的网页和行号](pi-web/README.md#检索证据)。如需再操作本地文件，请另起一轮。
 
 [任务、记忆与并行审查](cli/README.md#扩展用法) · [本地知识库](knowledge/README.md)
 
