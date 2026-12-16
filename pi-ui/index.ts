@@ -1,9 +1,9 @@
 import { homedir } from "node:os";
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
+import { CustomEditor, getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Markdown, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 import {
   actionBorder, clean, clip, commandMenu, editorBorder, elapsedTime, hideSkillWarnings,
-  nativeSelectorOpen, removeToggleStatus, split, welcome, workingFrames, type SessionInfo,
+  nativeSelectorOpen, removeToggleStatus, retireDraft, split, welcome, workingFrames, type SessionInfo,
 } from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
@@ -28,9 +28,18 @@ function windowSize(size?: number) {
 
 export default function ui(pi: ExtensionAPI) {
   let listFocused = false;
+  let onReview: ((id: unknown) => void) | undefined;
+  pi.events?.on("ud:web-review", id => onReview?.(id));
   pi.events?.on("ud:agent-list", active => { listFocused = active === true; });
   const tools = registerTools(pi, () => listFocused);
   pi.registerMarkdownTransformer(renderReply, { messageTypes: ["assistant", "assistant-thinking"] });
+  pi.registerMessageRenderer?.("web-sources", (message, options) => {
+    if (typeof message.content !== "string") return;
+    return new Markdown("来源核对 · " + message.content, options.outputPad, 0, getMarkdownTheme());
+  });
+  // Old sessions persisted the model's retry instructions as visible messages.
+  for (const name of ["web-check", "web-question", "docs-question", "web-request", "web-condense"])
+    pi.registerMessageRenderer?.(name, () => ({ render: () => [], invalidate() {} }));
   const titles = sessionTitles(pi);
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
   let compactHeader = false;
@@ -49,7 +58,7 @@ export default function ui(pi: ExtensionAPI) {
     clock = undefined;
     run = undefined;
   }
-  pi.on("session_shutdown", () => { titles.reset(); resetRun(); tools.reset(); });
+  pi.on("session_shutdown", () => { onReview = undefined; titles.reset(); resetRun(); tools.reset(); });
   pi.on("session_start", (event, ctx) => {
     resetRun();
     listFocused = false;
@@ -69,6 +78,12 @@ export default function ui(pi: ExtensionAPI) {
     let header: Component | undefined, editor: CustomEditor | undefined;
     // The transcript starts at the top left. Editor widgets live in the bottom dock.
     ctx.ui.setHeader(tui => {
+      onReview = id => {
+        if (!header || !id || ctx.sessionManager.getLeafId() !== id) return;
+        retireDraft(tui.children, header);
+        showPhase(ctx, "正在核对原文");
+        tui.requestRender();
+      };
       let last = "", lines: string[] = [];
       let firstFrame = true;
       return header = {

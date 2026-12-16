@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, readdirSync, unlinkSync, rmdirSync } from "n
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Library, worker } from "./library.ts";
+import { readableCitations } from "./evidence.ts";
 import { References, topicURL, officialGuide } from "./reference.ts";
 
 test("自动查文档时从目录补充候选，尊重引擎、摘要和指定站点", async () => {
@@ -412,6 +413,42 @@ test("按原文顺序显示命中段，优先保留不同位置的证据", async
   const lib = new Library(async () => ({ results: [hit], pages: [{ ...page, lines }] }));
   const text = await lib.run({ action: "search", query: "蓝鲸 2024 调查" });
   assert.match(text, /L2 蓝鲸 2021[\s\S]*L6 蓝鲸 2024 调查/);
+});
+
+test("正文可读，旧网页代号、分块到达的引用和原文定位分别处理", async () => {
+  const lib = new Library(async () => ({ pages: [page] }));
+  await lib.run({action: "open", url});
+  const raw = "[W1](" + url + ") L1–L2";
+  const link = "[指南](" + url + ")";
+  for (let i = 1; i <= raw.length; i++) {
+    const part = lib.forReader(raw.slice(0, i), { streaming: true });
+    assert.doesNotMatch(part, /W\d|L\d?|–/, "prefix " + i);
+  }
+  assert.equal(lib.forReader("W1 的日期见 " + raw + "。"), "《指南》的日期见 " + link + "。");
+  assert.equal(lib.forReader(raw, {showLines:true}), link + " 第 1 至 2 行");
+  assert.equal(lib.forReader(link + "L2"), link);
+  assert.equal(lib.citations(raw), "");
+  assert.match(lib.evidenceReport(), /W1 · 指南[\s\S]*W1 L1–L2/);
+  assert.equal(lib.citations(raw.replace(" L", "L") + "。另见 " + link + "L2。"), "");
+  assert.equal(lib.citations(link + "，另见 " + url), "");
+  const literal = ["\x60W1 L12\x60", "~~~", raw, "~~~", url + "?id=W1#L2", "a.ts:L73", "L1 缓存", "/web open W1"].join("\n");
+  assert.equal(lib.forReader(literal), literal);
+});
+
+test("旧会话和错链按网址显示，代码、路径和真实链接保持原样", () => {
+  const sources = new Map([["W9", { title: "许可协议", url }], ["W22", {title: "案件记录", url: url + "/court"}]]);
+  const raw = "[W9](" + url + ")L5";
+  const old = "W9 的日期见 " + raw + "，W22 见 [W22](" + url + "/court)L27-L28。原答引用 L73–L76。";
+  const answer = readableCitations(old, sources);
+  assert.match(answer, /《许可协议》.*\[许可协议\].*《案件记录》.*\[案件记录\].*第 73 至 76 行/);
+  assert.doesNotMatch(readableCitations(old, new Map()), /[WL]\d/);
+  const other = url + "/(second)";
+  assert.equal(readableCitations(raw + " [W9](" + other + ")", sources),
+    "[许可协议](" + url + ") [" + new URL(other).hostname + "](" + other + ")");
+  assert.equal(readableCitations(raw, new Map([["W9", {title:"\x1b[31m标题]\n[伪造", url}]])),
+    "[标题 伪造](" + url + ")");
+  const normal = "W3C、W9、L1 缓存、src/a.ts#L77";
+  assert.equal(readableCitations(normal, new Map()), normal);
 });
 
 test("引用逐对核对，行号缩小取值范围，标题链接也检查数值", async () => {

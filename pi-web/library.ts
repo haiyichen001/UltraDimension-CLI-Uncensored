@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { inspect, type Evidence } from "./evidence.ts";
+import { citationTargets, inspect, readableCitations, sourceName, type Evidence } from "./evidence.ts";
 
 export type Config = { python: string; pdfPython: string; videoPython?: string; exportRoot: string };
 type Link = { text: string; url: string };
@@ -365,9 +365,17 @@ export class Library {
     const copy = [...this.entries.values()].reverse().find((e) => e.page?.userCopy && e.url === normalized);
     return copy ? "。同址有用户摘录 " + copy.id + "，可按编号查找，未核实原站" : "";
   }
+  forReader(text: string, options?: { streaming?: boolean; showLines?: boolean }) {
+    return readableCitations(text, this.records, options);
+  }
   evidenceReport() {
     const rows = Array.from(this.coverage, ([q, ids]) =>
       q.slice(0, 120) + " → " + ([...ids].join("、") || "尚无匹配原文"));
+    const cited = new Set([...this.evidence.flatMap(item => item.ids), ...this.displayed, ...this.unverified]);
+    for (const id of cited) {
+      const source = this.records.get(id);
+      if (source) rows.push(id + " · " + sourceName(source) + " · " + source.url);
+    }
     for (const item of this.evidence) {
       const notes = item.ids.flatMap((id) => {
         const source = this.records.get(id);
@@ -380,7 +388,8 @@ export class Library {
       rows.push([item.claim, item.locations.join("、") || item.ids.join("、") + " 未定位到行",
         ...notes, ...item.issues].join(" · "));
     }
-    return rows.length ? "本轮检索与引用定位，匹配不代表结论成立\n" + rows.join("\n") : "本轮暂无证据记录";
+    return rows.length ? "本轮检索与引用定位，匹配不代表结论成立\nW 是网页编号，L 是本次读取的文本行号。\n" +
+      rows.join("\n") : "本轮暂无证据记录";
   }
   reviewReasons() {
     const warnings = this.evidence.flatMap((e) => e.issues);
@@ -417,20 +426,13 @@ export class Library {
         metadataOnly: source.page?.metadataOnly };
     }, byUrl);
     const lines = this.evidence.flatMap((e) => e.issues);
-    const links = new Set(
-      (text.match(/https?:\/\/[^\s<>"\x60\[\]，。；、）】》“”]+/giu) || []).map((link) =>
-        link
-          .replace(/[.,;:!?。]+$/, "")
-          .replace(/\)$/, (s) => (link.split(")").length > link.split("(").length ? "" : s)),
-      ),
-    );
-    const ids = new Set(text.match(/(?<![A-Za-z0-9])W\d+(?![A-Za-z0-9]|\.\d)/gi) || []);
+    const { links, ids } = citationTargets(text);
     const seen = new Set<string>();
     const identified = new Set<string>();
     for (const id of ids) {
       const entry = this.records.get(id.toUpperCase());
       if (!entry) {
-        lines.push(id + " 来源编号无法匹配");
+        lines.push("有一条引用无法匹配到本轮查阅的资料。");
         continue;
       }
       const url = entry.url.replaceAll("(", "%28").replaceAll(")", "%29");

@@ -175,6 +175,13 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.15.4 · Named web citations</summary>
+
+Answers link to articles and documents by title. The terminal folds away the draft during an automatic citation check. Use `/web evidence` to see the source names, URLs and matching lines from the current turn, or ask for line numbers in the answer.
+
+</details>
+
+<details>
 <summary>3.15.3 · Longer subagent assignments</summary>
 
 Parallel tasks and sequential chains now accept up to 256 KiB per batch with a 16 KiB limit per string, measured in UTF-8. UD checks the entire batch before launch and explains why rejected tasks did not start. When a child fails, completed results remain available. The task list distinguishes timeouts from truncated responses.

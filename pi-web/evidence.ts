@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+
 /** Offline checks only. A match locates text, it does not establish entailment. */
 export type Source = { url: string; lines?: string[]; metadataOnly?: boolean };
 export type Evidence = {
@@ -9,6 +11,107 @@ export type Evidence = {
 
 // W markers are separate from the line locator. Parentheses in real URLs are common.
 const citation = /\[([^\]\n]{1,260})\]\((https?:\/\/(?:[^\s()]|\([^()\s]*\))+)\)(?:[ \t]*L(\d+)(?:[ \t]*[-–—至][ \t]*L?(\d+))?)?/giu;
+type Reference = { title: string; url: string };
+
+// Split Markdown destinations before scanning bare links. Otherwise a locator
+// touching the closing parenthesis becomes part of the URL during verification.
+export function citationTargets(text: string) {
+  const links = new Set<string>();
+  const prose = text.replace(citation, (_, label, url) => {
+    links.add(url);
+    return /^W\d+$/i.test(label) ? " " + label + " " : " ";
+  }).replace(/https?:\/\/[^\s<>"\x60\[\]，。；、）】》“”]+/giu, link => {
+    links.add(link.replace(/[.,;:!?。]+$/, "")
+      .replace(/\)$/, s => link.split(")").length > link.split("(").length ? "" : s));
+    return " ";
+  });
+  const ids = new Set(prose.match(/(?<![A-Za-z0-9])W\d+(?![A-Za-z0-9]|\.\d)/gi) || []);
+  return { links, ids };
+}
+
+function matchesUrl(page: { url: string }, url: string) {
+  return page.url === url || page.url.replaceAll("(", "%28").replaceAll(")", "%29") === url;
+}
+
+// Titles are external data. They must never be able to close the link,
+// insert Markdown, or change the destination returned by the tool.
+export function sourceName(source: Reference) {
+  const title = stripVTControlCharacters(source.title)
+    .replace(/[\p{Cc}\p{Cf}\[\]\\<>*_~|\x60]+/gu, " ").replace(/\s+/gu, " ").trim();
+  if (title && !/^(?:https?:\/\/|W\d+$|untitled$)/i.test(title))
+    return Array.from(title).length > 64 ? Array.from(title).slice(0, 63).join("") + "…" : title;
+  return URL.parse(source.url)?.hostname.replace(/^www\./i, "") || "原文";
+}
+
+const locator = /(?<![\w./:#-])L(\d+)(?:[ \t]*[-–—至][ \t]*L?(\d+))?(?!\w|[ \t]*(?:缓存|正则|cache\b|norm\b))/gi;
+const lineName = (from: string, to?: string) => "第 " + from + (to ? " 至 " + to : "") + " 行";
+
+// Use the raw answer for evidence checks. This projection is for readers,
+// including older replies which still contain tool-local identifiers.
+export function readableCitations(text: string, sources: ReadonlyMap<string, Reference>,
+  options: { streaming?: boolean; showLines?: boolean } = {}) {
+  if (!/[WL]\d|\[W$/i.test(text)) return text;
+  const linkName = (label: string, url: string) => {
+    const source = sources.get(label.toUpperCase());
+    return sourceName(source && matchesUrl(source, url) ? source : { title: "", url });
+  };
+  const names = new Map<string, string>();
+  for (const [, label, url] of text.matchAll(citation)) {
+    if (/^W\d+$/i.test(label)) names.set(label.toUpperCase(), linkName(label, url));
+  }
+  const nameFor = (id: string) => {
+    const key = id.toUpperCase();
+    const source = sources.get(key);
+    return source ? sourceName(source) : names.get(key);
+  };
+  const hasReferences = names.size > 0 || (sources.size > 0 && /(?<!\w)W\d+\b/i.test(text));
+  let fence = "", inline = "";
+  return text.split("\n").map((line, index, lines) => {
+    const marker = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1];
+    if (marker && !inline) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = "";
+      return line;
+    }
+    if (fence || /^ {4}|^\t/.test(line)) return line;
+    if (options.streaming && index === lines.length - 1 && !inline) {
+      // A streamed legacy link arrives in several pieces, followed by its locator.
+      line = line.replace(/\[W\d*(?:\](?:\((?:[^\s()]|\([^()\s]*\))*(?:\([^()\s]*)?)?)?$/i, "")
+        .replace(/(\))[ \t]*L(?:\d+[ \t]*[-–—至][ \t]*L?)?$/i, "$1");
+    }
+    const prose = (part: string) => part.split(/(https?:\/\/[^\s，。；、]+|\/web\s+\w+\s+W\d+)/gi)
+      .map((chunk, i) => {
+        if (i % 2) return chunk;
+        if (hasReferences) chunk = chunk.replace(locator, (_, start, end) => lineName(start, end));
+        return chunk.replace(/(?<![\w./#])\[?(W\d+)\]?(?![\w]|\.\d)(?:[ \t]+(?=的))?/gi, (raw, id) => {
+          const name = nameFor(id);
+          return name ? "《" + name + "》" : raw;
+        });
+      }).join("");
+    return line.split(/(\x60+)/).map(part => {
+      if (part.startsWith("\x60")) {
+        if (!inline) inline = part;
+        else if (inline === part) inline = "";
+        return part;
+      }
+      if (inline) return part;
+      let output = "", offset = 0;
+      for (const match of part.matchAll(citation)) {
+        const [raw, label, url, from, to] = match;
+        output += prose(part.slice(offset, match.index));
+        const legacy = /^W\d+$/i.test(label);
+        const known = legacy || (from && [...sources.values()].some(source => matchesUrl(source, url)));
+        if (known) {
+          output += "[" + (legacy ? linkName(label, url) : label) + "](" + url + ")";
+          if (options.showLines && from) output += " " + lineName(from, to);
+        } else output += raw;
+        offset = match.index + raw.length;
+      }
+      return output + prose(part.slice(offset));
+    }).join("");
+  }).join("\n");
+}
+
 const units = /^(?:个百分点|万亿元|亿元|万元|万人|亿人|千米|公里|公斤|千克|美元|元|人|个|吨|年|月|日|%|km\b|kg\b)/i;
 function quantities(text: string) {
   const s = text.normalize("NFKC").replace(/−/g, "-").replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, "");
@@ -62,7 +165,7 @@ export function inspect(text: string, get: (id: string) => Source | undefined, b
         }
         ids.push(id);
         const page = get(id);
-        if (!page || (page.url !== url && page.url.replaceAll("(", "%28").replaceAll(")", "%29") !== url)) {
+        if (!page || !matchesUrl(page, url)) {
           issues.push(id + " 编号与链接不匹配");
           checkable = false;
           continue;

@@ -61,7 +61,8 @@ export function registerTools(pi: ExtensionAPI, listFocused = () => false) {
         if (ctx.expanded && original?.renderCall)
           return original.renderCall(args, theme, { ...ctx, lastComponent: undefined });
         const title = theme.fg(ctx.isError ? "error" : "muted", ctx.isError ? label + "失败" : label);
-        const detail = path ? theme.fg("dim", "  " + path) : "";
+        const internalPage = !ctx.expanded && name.startsWith("web_") && target === fields?.url && /^W\d+(?:\.\d+)?$/i.test(path);
+        const detail = path && !internalPage ? theme.fg("dim", "  " + path) : "";
         const pending = ctx.isPartial && !ctx.isError ? theme.fg("dim", "…") : "";
         const single = line(" " + title + pending + detail);
         if (!group || group.rows.length < 2) return single;

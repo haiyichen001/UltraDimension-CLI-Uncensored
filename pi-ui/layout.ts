@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { ModelSelectorComponent, SettingsSelectorComponent, type Theme } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, ModelSelectorComponent, SettingsSelectorComponent, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text, truncateToWidth, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 
 // UltraDimension logo sampled on a 48 × 52 dot grid, four rows of dots per cell.
@@ -29,6 +29,15 @@ function documentFor(roots: Component[], header: Component) {
 }
 
 const styled = new WeakSet<Component>();
+
+// Rechecking keeps the original message in the session for the model and
+// evidence checks. Only retire the last assistant bubble in our own view.
+export function retireDraft(roots: Component[], header: Component) {
+  const chat = documentFor(roots, header)?.children[2];
+  if (!(chat instanceof Container)) return;
+  const draft = chat.children.at(-1);
+  if (draft instanceof AssistantMessageComponent) chat.removeChild(draft);
+}
 
 // Pi mounts these two built-in selectors in place of the editor. They draw
 // their own cursor independently of the editor's autocomplete theme.

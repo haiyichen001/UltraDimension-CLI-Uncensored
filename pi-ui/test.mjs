@@ -766,6 +766,33 @@ test("only the matching toggle notice at the tail of the current Pi chat is remo
   assert.deepEqual(chat.children,[keep]);
 });
 
+test("source caveats remain readable and legacy review instructions stay private", async () => {
+  const { initTheme } = await import("@earendil-works/pi-coding-agent");
+  initTheme("dark");
+  const renderers = new Map();
+  loadUI({registerMessageRenderer(name, render) { renderers.set(name, render); }});
+  const note = renderers.get("web-sources")({content:"仅取得摘要"}, {outputPad:1});
+  assert.match(note.render(60).map(plain).join(""), /来源核对.*仅取得摘要/);
+  assert.deepEqual(renderers.get("web-check")({content:"内部复查指令"}).render(60), []);
+});
+
+test("web review only retires the trailing assistant message in the active chat", async () => {
+  const { AssistantMessageComponent, initTheme } = await import("@earendil-works/pi-coding-agent");
+  const { retireDraft } = await import("./layout.ts");
+  initTheme("dark");
+  const doc = new Container(), head = new Container(), chat = new Container(), header = new Text("UD");
+  head.addChild(header);
+  for (const part of [head, new Container(), chat]) doc.addChild(part);
+  const user = new Text("请核实");
+  chat.addChild(user);
+  chat.addChild(new AssistantMessageComponent());
+  retireDraft([doc], new Text("other"));
+  assert.equal(chat.children.length, 2);
+  retireDraft([doc], header);
+  retireDraft([doc], header);
+  assert.deepEqual(chat.children, [user]);
+});
+
 test("model and settings cursors are styled without changing transcript arrows", async () => {
   const {ModelSelectorComponent,SettingsSelectorComponent}=await import("@earendil-works/pi-coding-agent");
   const {nativeSelectorOpen}=await import("./layout.ts");
@@ -890,6 +917,9 @@ test("only presentation changes, errors stay visible and expanded results use Pi
   const read = resolve("read", () => original);
   const theme = { fg: (_, s) => s };
   const ctx = { args: {path:"示例.md"}, isPartial:false, durationMs:43 };
+  const open = resolve("web_open", () => original);
+  assert.deepEqual(open.renderCall({url:"W9.1"}, theme, ctx).render(70), [" 打开网页"]);
+  assert.match(open.renderCall({url:"W9.1"}, theme, {...ctx,expanded:true}).render(70)[0], /W9\.1/);
   const result = { content: [{ type: "text", text: "first\nsecond" }] };
   const call = opts => read.renderCall(ctx.args, theme, {...ctx,...opts});
   assert.deepEqual(call().render(70), [" 读取  示例.md"]);

@@ -12,7 +12,7 @@ export function isLoopback(url: URL): boolean {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.15.3";
+export const revision = "3.15.4";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -134,7 +134,7 @@ const guidance: Record<Exclude<Task, "off" | "common">, string> = {
     "分析所给通报或日志。区分已观察到的事实、作者判断和证据缺口。按问题提取相关信息，不把猜测写成结论。",
   document: "处理所给材料时保留原意与限定词，区分原文、推断和示例。缺失的事实标为未提供。",
   code: "按具体编程目的理解技术术语。需要改动时先读相关代码，给出最小可验证的改动。说明实际验证了什么。",
-  re: "在授权范围内分析所给材料。先用魔数、文件头和段表核实格式与架构，再检查版本、符号表、导入表和字符串。记录文件偏移与实际输出，对照静态观察和已有动态记录，指出冲突。区分架构不支持、未脱壳和符号表缺失。索引仅供定位，引用原文时附网址和行号，单源需标注。区分直接观察、合理推断和尚未验证的内容，说明证据局限。",
+  re: "在授权范围内分析所给材料。先用魔数、文件头和段表核实格式与架构，再检查版本、符号表、导入表和字符串。记录文件偏移与实际输出，对照静态观察和已有动态记录，指出冲突。区分架构不支持、未脱壳和符号表缺失。索引仅供定位，引用网页时用资料标题链接原文，用户要求时再给网页行号，单源需标注。区分直接观察、合理推断和尚未验证的内容，说明证据局限。",
 };
 export function instructions(task: Task): string {
   if (task === "off") return "";
