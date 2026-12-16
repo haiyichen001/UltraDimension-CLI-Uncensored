@@ -289,7 +289,7 @@ function titleSession(t) {
     titles.changed(ctx);
   };
   const titles=sessionTitles({on:(event,fn)=>{handlers[event]=fn;},setSessionName:rename,
-    appendEntry:customType=>append({type:"custom",customType})});
+    appendEntry:(customType,data)=>append({type:"custom",customType,data})});
   t.after(titles.reset);
   const ask = prompt=>handlers.before_agent_start({messageType:"user",prompt},ctx);
   const finish = ()=>{
@@ -353,11 +353,74 @@ test("summarize during a long task, save only when successful and do not request
 
 test("discard reasoning envelopes before saving a generated title",async t=>{
   const s=titleSession(t);
-  s.ask("检查代码");
+  s.ask("检查模块配置文件");
   s.calls[0].finish("<think>草稿</think>\n检查模块配置");
   await tickTitle();
   s.finish();
   assert.equal(s.name,"检查模块配置");
+});
+
+test("spoken problems name the object and symptom, not a clipped sentence or delivery step", () => {
+  for (const [question, expected] of [
+    ["你这个会话自动命名怎么这么奇怪，根本看不懂", "优化会话自动命名"],
+    ["登录怎么又报错了？", "修复登录报错"],
+    ["帮我修一下，打开设置页就闪退，然后测试，推送到仓库", "修复设置页闪退"],
+    ["帮我看看，为什么每次登录都会超时？", "排查登录超时"],
+    ["把工具栏放到底部，完成后跑测试", "工具栏移至底部"],
+    ["给我解释一下什么是递归", "解释递归"],
+    ["修复桌面客户端中的标签乱码", "修复标签乱码"],
+    ["帮我重构一个新的配置文件管理器", "重构配置文件管理器"],
+  ]) assert.equal(titleFrom(question),expected,question);
+  for (const prompt of ["改一下","现在呢","不对啊","还是这样","修复一个问题","帮我看下这个",
+    "分析为什么点击菜单中的设置按钮之后会一直等待响应"])
+    assert.equal(titleFrom(prompt),"",prompt);
+});
+
+test("unrelated model titles cannot replace a useful local task even after settlement",async t=>{
+  for (const answer of ["云落山","春天来了","检查模块配置","检查远程仓库","处理一下","代码怎么改","检查代码的"]) {
+    const s=titleSession(t);
+    s.ask("帮我检查代码");
+    s.finish();
+    s.calls[0].finish(answer);
+    await tickTitle();
+    await tickTitle();
+    assert.equal(s.name,"检查代码",answer);
+    assert.equal(s.title,s.name,answer);
+    assert.equal(s.entries.filter(e=>e.type==="session_info").length,1);
+  }
+});
+
+test("brief corrections keep the subject and never trigger a fresh summary",async t=>{
+  const s=titleSession(t);
+  s.ask("帮我修复登录超时"); s.finish();
+  for (const prompt of ["还是不行","现在呢？","你去修复","再试一次","然后推送远程仓库","继续吧"]) {
+    s.ask(prompt); s.finish();
+    assert.equal(s.name,"修复登录超时");
+  }
+  assert.equal(s.calls.length,1);
+  s.ask("新任务，优化设置页面"); s.finish();
+  assert.equal(s.name,"优化设置页面");
+});
+
+test("repair short or unrelated automatic tab previews without touching stored or manual names",async t=>{
+  for (const name of ["云落山","编写菜谱"]) {
+    const s=titleSession(t);
+    s.entries.push({type:"message",message:{role:"user",content:"为什么每次登录都会超时？"}});
+    s.rename(name);
+    s.entries.push({type:"custom",customType:"ud-auto-title",parentId:s.entries.at(-1).id});
+    s.entries.push({type:"message",message:{role:"user",content:"继续"}});
+    const count=s.entries.length;
+    s.titles.start(s.ctx); s.titles.show(s.ctx);
+    await tickTitle();
+    assert.equal(s.title,"排查登录超时");
+    assert.equal(s.name,name);
+    assert.equal(s.entries.length,count);
+    assert.equal(s.calls.length,0);
+    s.rename(name);
+    s.titles.start(s.ctx); s.titles.show(s.ctx);
+    await tickTitle();
+    assert.equal(s.title,name+" · UD");
+  }
 });
 
 test("do not save verbose, echoed, partial or empty model replies",async t=>{
@@ -453,13 +516,13 @@ test("title previews immediately, summarizes via only the active model, and surv
   assert.equal(s.calls.length,1);
   assert.equal(s.calls[0].model,s.ctx.model);
   assert.ok(!s.calls[0].input.tools && !JSON.stringify(s.calls[0].input).includes("hidden"));
-  s.calls[0].finish("修复会话恢复");
+  s.calls[0].finish("检查会话列表");
   await tickTitle();
-  assert.equal(s.name,"修复会话恢复");
+  assert.equal(s.name,"检查会话列表");
   s.titles.start(s.ctx);
   s.titles.show(s.ctx);
   await tickTitle();
-  assert.equal(s.title,"修复会话恢复");
+  assert.equal(s.title,"检查会话列表");
   s.ask("继续"); s.finish();
   assert.equal(s.calls.length,1);
   s.ask("新任务，修改标签"); s.finish();
