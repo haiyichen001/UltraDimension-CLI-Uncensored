@@ -87,11 +87,8 @@ test("/btw streams only visible text and never submits a turn or exposes tools",
   app.press("\x1b");
   await task;
   assert.equal(branch.length,5);
-  const again = app.run("");
-  assert.match(app.view(),/简短回答/);
+  await app.run("");
   assert.equal(app.calls.length,1);
-  app.press("\r");
-  await again;
 });
 
 test("/btw cancellation and session changes discard late replies and provider errors", async () => {
@@ -119,23 +116,38 @@ test("/btw cancellation and session changes discard late replies and provider er
   assert.equal(app.calls.length,2);
 });
 
-test("/btw keeps five temporary exchanges, supports scrolling, recall and clearing", async () => {
+test("/btw starts fresh after every close key and never sends a previous side question or answer", async () => {
+  const app = sideQuestion(async function* (_, i) { yield reply("临时回答" + i); });
+  for (const [i, key] of ["\x1b","\r"," ","\x03"].entries()) {
+    const task = app.run("临时问题" + i);
+    await tick();
+    assert.match(app.view(),/Esc 关闭并清空/);
+    assert.doesNotMatch(app.view(),/X 清空|\[ \] 切换/);
+    app.press(key);
+    await task;
+    assert.equal(app.calls.at(-1).options.signal.aborted,true);
+    app.prompts.push("新问题");
+    const next = app.run("");
+    await tick();
+    assert.match(app.view(),/新问题/);
+    const prompt = app.calls.at(-1).prompt.messages[0].content;
+    assert.match(prompt,/本次问题 新问题/);
+    assert.doesNotMatch(prompt,/临时问题|临时回答|previous/);
+    app.press("\x1b");
+    await next;
+  }
+});
+
+test("/btw long answers scroll in place without history shortcuts", async () => {
   const app = sideQuestion(async function* (_, i) {
     yield reply("回答" + i + "\n" + "中英文 ABC ".repeat(32) + "\n结束");
   });
   app.prompts.push("提问1");
-  for (let i = 1; i <= 6; i++) {
-    const task = app.run(i === 1 ? "" : "提问" + i);
-    await tick();
-    assert.match(app.view(),new RegExp("回答" + i));
-    app.press("\r");
-    await task;
-  }
-  const recall = app.run("");
-  assert.match(app.view(),/5\/5/);
-  app.press("[");
-  assert.match(app.view(),/回答5/);
-  app.press("]");
+  const task = app.run("");
+  await tick();
+  for (const key of ["[","]","x","X"]) app.press(key);
+  assert.equal(app.calls[0].options.signal.aborted,false);
+  assert.match(app.view(),/回答1/);
   for (const [width,rows] of [[10,7],[22,12],[38,16],[68,22]]) {
     app.tui.terminal.rows = rows;
     const lines = app.view(width).split("\n");
@@ -146,14 +158,8 @@ test("/btw keeps five temporary exchanges, supports scrolling, recall and cleari
   assert.match(app.view(),/滚动/);
   for (let i = 0; i < 30; i++) app.press("\x1b[B");
   assert.match(app.view(),/结束/);
-  app.press("x");
-  await recall;
-  await app.run("");
-  assert.equal(app.calls.length,6);
-  const fresh = app.run("新的问题");
-  assert.doesNotMatch(app.calls.at(-1).prompt.messages[0].content, /提问\d|回答6/);
   app.press("\x1b");
-  await fresh;
+  await task;
 });
 
 test("reasoning envelopes never flash while streaming and code examples are literal", () => {
