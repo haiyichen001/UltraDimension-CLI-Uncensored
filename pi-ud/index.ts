@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { spawn } from "node:child_process";
-import { Work, workInstructions, testFailureText, localReference } from "./work.ts";
+import { Work, backgroundReceipt, workInstructions, testFailureText, localReference } from "./work.ts";
 import { incompleteOutput, reduceReasoning } from "./output.ts";
 import { ToolLoop } from "./tool-loop.ts";
 import { verdictOf, type Verdict } from "./moderation-signals.ts";
@@ -55,6 +55,7 @@ type Turn = {
   question: string;
   model: string;
   tool: boolean;
+  delegated?: boolean;
   toolsDisabled?: boolean;
   identity?: string;
   reviewed: boolean;
@@ -733,6 +734,8 @@ export default async function init(pi: ExtensionAPI) {
   pi.on("turn_end", (event, ctx) => {
     const { message, toolResults } = event;
     if (message.role !== "assistant") return;
+    if (run && (ctx.mode === "tui" || ctx.mode === "rpc") && toolResults.some(backgroundReceipt))
+      run.delegated = true;
     if (toolResults.length) run?.loop?.record(message.content.filter(b => b.type === "toolCall"), toolResults);
     return recoverOutput(event, ctx);
   });
@@ -741,6 +744,7 @@ export default async function init(pi: ExtensionAPI) {
   pi.on("message_end", ({ message }, ctx) => {
     if (!run) return;
     // Steering messages can start a new objective inside a running agent.
+    if (message.role === "user") run.delegated = false;
     if (run.loop && message.role === "user" && run.calls)
       run.loop = new ToolLoop(typeof message.content === "string" ? message.content :
         message.content.map(p => p.type === "text" ? p.text : "").join("\n"));
@@ -843,6 +847,9 @@ export default async function init(pi: ExtensionAPI) {
     else if (run.last.label === "error") report(ctx, "model", undefined, { reason: "empty" });
     if (!run.work || run.reviewed) return;
     const checked = run.work.inspect(text, run.last);
+    // A progress reply can end here. Keep proof checks on claimed results,
+    // but let the background notification drive the next step.
+    if (run.delegated && checked.label === "unfinished" && !checked.replace) return;
     if (checked === run.last) return;
     run.last = checked;
     if (checked.replace) {
@@ -878,7 +885,7 @@ export default async function init(pi: ExtensionAPI) {
       ctx.hasPendingMessages()
     )
       return;
-    if (run.work && run.last?.label === "unfinished" && !run.reviewed) {
+    if (run.work && run.last?.label === "unfinished" && !run.reviewed && !run.delegated) {
       // Metadata is inert. Keep other extensions' entries and don't treat
       // changes to the actual conversation as another authorization.
       if (event.entries.some((e) => e.type !== "custom") && !run.work.reason)

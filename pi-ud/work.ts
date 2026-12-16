@@ -3,6 +3,15 @@ import { basename, posix, resolve } from "node:path";
 import type { Assessment } from "./core.ts";
 import { requestsTestRun, TestRuns } from "./test-runs.ts";
 
+// Management calls (including stop) may carry the same run id. Only a
+// successful launch hands unfinished work over to a completion notification.
+export function backgroundReceipt(result: { toolName: string; isError: boolean; details?: unknown }) {
+  const details = result.details as { mode?: unknown; asyncId?: unknown } | undefined;
+  return result.toolName === "subagent" && !result.isError &&
+    (details?.mode === "single" || details?.mode === "workflow") &&
+    typeof details.asyncId === "string" && details.asyncId.length > 0;
+}
+
 // Pi has used both the single-edit and indexed batch forms.
 export function editMismatch(text: string) {
   return /Could not find (?:the exact text|edits\[\d+\])|old\s?text must (?:match exactly|be unique)|edits\[\d+\] and edits\[\d+\] overlap/iu.test(text);

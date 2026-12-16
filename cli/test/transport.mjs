@@ -1,5 +1,5 @@
 // Local, network-free OpenAI transport. Pi and every extension run normally.
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 const actions=JSON.parse(process.env.UD_TEST_ACTIONS_FILE
   ? readFileSync(process.env.UD_TEST_ACTIONS_FILE,"utf8") : process.env.UD_TEST_ACTIONS);
@@ -58,6 +58,17 @@ const transport=async (input,init)=>{
   appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,markers,
     model:body.model,effort:body.reasoning_effort,limit:body.max_tokens??body.max_completion_tokens,
     reply:tool?calls[0][0]:action})+"\n");
+  // Only the test parent can release these replies. A synchronous join
+  // cannot accidentally pass by running fast on a particular machine.
+  const gate=process.env.UD_TEST_RELEASE;
+  if (gate && child && action==="CHILD_"+child[1]) {
+    const deadline=Date.now()+30000;
+    while (!existsSync(gate)) {
+      if (Date.now()>=deadline) throw Error("Test parent did not release the delegated reply");
+      await delay(25,undefined,{signal:init?.signal});
+    }
+    appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({reply:"RELEASED_"+child[1]})+"\n");
+  }
   if (child && typeof action==="string" && action.startsWith("CHILD_") && process.env.UD_TEST_BARRIER) {
     // Release the first reply only after its siblings have actually requested a model.
     const deadline=Date.now()+10000;

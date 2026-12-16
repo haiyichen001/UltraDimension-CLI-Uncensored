@@ -5,10 +5,88 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
 import { stripVTControlCharacters as plain } from "node:util";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { team } from "../lib/team.mjs";
+import { delegation } from "../suite/delegation.ts";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
 import { inheritSession, withParent } from "../suite/parent-session.mjs";
+
+test("interactive delegation backgrounds only managed launches and scopes waits to the submitting turn", () => {
+  const hooks = {};
+  const sourceInfo = {path:join(getAgentDir(),"extensions","ud-team","index.ts")};
+  const tools = [
+    {name:"subagent",sourceInfo,parameters:{}},
+    {name:"renamed_wait",sourceInfo,parameters:{properties:{id:{},all:{},nonBlocking:{}}}},
+  ];
+  let foreground = false;
+  delegation({
+    registerFlag:name=>assert.equal(name,"ud-foreground"),
+    getFlag:()=>foreground,
+    getActiveTools:()=>["subagent"],
+    getAllTools:()=>tools,
+    on:(name,handler)=>{hooks[name]=handler;},
+  });
+  const ctx = {mode:"tui"};
+  const start = (customType)=>hooks.before_agent_start({
+    systemPromptOptions:{selectedTools:["subagent"],sections:{}},
+    messageType:customType?"custom":"user",message:{customType},
+  },ctx);
+  const call = input=>hooks.tool_call({toolName:"subagent",input},ctx);
+  const launch = (args,overrides={})=>{
+    const call = {type:"toolCall",name:"subagent",arguments:args,...overrides};
+    const message = {role:"assistant",stopReason:"toolUse",content:[call]};
+    return hooks.message_end({message},ctx)?.message.content[0].arguments;
+  };
+  const wait = input=>hooks.tool_call({toolName:"renamed_wait",input},ctx);
+  const single = {agent:"reviewer",task:"check"};
+  start();
+  assert.deepEqual(launch(single),{...single,async:true});
+  assert.equal(wait({all:true}).block,true);
+  assert.equal(wait({id:"one",nonBlocking:true}),undefined);
+  assert.equal(hooks.tool_call({toolName:"bg_wait",input:{all:true}},ctx),undefined);
+  hooks.agent_settled();
+  assert.equal(wait({all:true}),undefined);
+  start();
+  const chain = {chain:[single,{...single,task:"verify"}],async:false};
+  assert.deepEqual(launch(chain),{...chain,async:true});
+  assert.equal(chain.async,false);
+  assert.equal(single.async,undefined);
+  hooks.turn_end({toolResults:[{toolName:"subagent",isError:true,details:{}}]});
+  assert.equal(call(single),undefined);
+  hooks.turn_end({toolResults:[{toolName:"subagent",details:{mode:"management",asyncId:"one"}}]});
+  assert.equal(call(single),undefined);
+  hooks.turn_end({toolResults:[{toolName:"subagent",details:{mode:"workflow",asyncId:"one"}}]});
+  assert.equal(call({...single,task:"another"}).terminate,true);
+  assert.equal(call({action:"status"}).terminate,true);
+  assert.equal(call({action:"stop",id:"one"}),undefined);
+  start("subagent-notify");
+  assert.equal(call(single).terminate,true);
+  hooks.message_end({message:{role:"user"}},ctx);
+  assert.equal(call(single),undefined);
+  assert.equal(call({action:"status"}),undefined);
+  assert.equal(call({action:"status",id:"one"}).terminate,true);
+  start();
+  for (const action of ["stop","status","list","resume"])
+    assert.equal(launch({action,id:"one",...single}),undefined);
+  assert.equal(launch({...single,async:"invalid"}),undefined);
+  assert.equal(launch(single,{argumentsError:"invalid"}),undefined);
+  assert.equal(launch(single,{namespace:"external"}),undefined);
+  for (const mode of ["print","json","sdk"]) {
+    ctx.mode=mode;
+    start();
+    assert.equal(launch(single),undefined);
+  }
+  ctx.mode="tui";
+  foreground=true;
+  start();
+  assert.equal(launch({...single,async:false}),undefined);
+  foreground=false;
+  tools[0].sourceInfo={path:join(getAgentDir(),"extensions","other","index.ts")};
+  start();
+  assert.equal(launch(single),undefined);
+  assert.equal(wait({all:true}),undefined);
+});
 
 test("the shipped fleet widget shows 20 agents, folds independently of focus and follows selection", async t => {
   // Inspect the actual adapted class without exposing a test API in the CLI.

@@ -13,6 +13,7 @@ const title = "UltraDimension " + pkg.version;
 const log = localErrors(agent, pkg.version);
 const help = `ud                      启动 UltraDimension
 ud --resume             恢复会话
+ud --ud-foreground      允许交互会话前台等待子代理
 ${modelHelp}
 ud --model 服务商/模型ID  本次运行选择模型
 ud doctor               检查本地配置

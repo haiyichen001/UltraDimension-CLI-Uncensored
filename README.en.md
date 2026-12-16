@@ -179,6 +179,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.17.2 · Keep chatting while subagents work</summary>
+
+The terminal and RPC can finish a turn as soon as a background batch is accepted. A completion notice brings the results back to the parent. Neither the receipt nor the notice allows another round of delegation or polling. Chains still respect their dependencies.
+
+Press `F4` to toggle the task list or use `/subagents-stop <id>` to stop a run. To collect results in the same turn, start with `ud --ud-foreground` and request a foreground summary. One-shot print and JSON scripts keep their existing behavior.
+
+</details>
+
+<details>
 <summary>3.17.1 · Context limits and session recovery</summary>
 
 UD combines model metadata, user settings and explicit provider overflow limits. When capacity is unknown, `ud doctor` says so. Temporary limits are specific to a provider, endpoint, protocol and model. They expire after a day or when you sign in again or receive updated limits.

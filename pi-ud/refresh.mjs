@@ -18,6 +18,7 @@ if (["--help","-h"].includes(args[0])) {
 ud                     开始会话
 ud --resume            恢复会话
 ud --continue          继续最近的会话
+ud --ud-foreground     允许交互会话前台等待子代理
 ud --model <id>        选择模型
 ud --thinking <level>  选择推理档位
 ud --offline           跳过联网检查
