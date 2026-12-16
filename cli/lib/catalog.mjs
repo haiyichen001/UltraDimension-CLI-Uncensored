@@ -105,7 +105,9 @@ export function describe(row, api, prior = {}, overrides = {}) {
     if (overrides.xhigh !== undefined) model.thinkingLevelMap.xhigh = overrides.xhigh ? "xhigh" : null;
   } else delete model.thinkingLevelMap;
   return {model,tools,defaults:{
-    contextWindow: ref?.contextWindow ?? 32768,
+    // When no source knows the window, let the Pi runtime resolve its
+    // default. Never persist an assumed capacity as a deployment limit.
+    contextWindow: ref?.contextWindow,
     maxTokens: ref?.maxTokens ?? 8192,
   }};
 }

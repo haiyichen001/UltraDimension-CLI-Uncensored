@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {spawn,spawnSync,execFileSync} from "node:child_process";
 import {createInterface} from "node:readline";
 import {once} from "node:events";
+import {setTimeout as delay} from "node:timers/promises";
 import {existsSync,mkdtempSync,readdirSync,readFileSync,writeFileSync,mkdirSync,rmSync} from "node:fs";
 import {rm} from "node:fs/promises";
 import {join,resolve} from "node:path";
@@ -297,6 +298,117 @@ test("temporary parent history stays in memory and explicit fresh context wins",
   for(const r of results) assert.equal(r.error,false,text(r));
   assert.ok(trace().find(t=>t.reply==="CHILD_RED").markers.includes("HISTORY_UD"));
   assert.deepEqual(trace().find(t=>t.reply==="CHILD_BLUE").markers,[]);
+});
+async function interactive(actions,check,args=[]) {
+  const cwd=mkdtempSync(join(root,"interactive-"));
+  const gate=join(cwd,"release");
+  writeFileSync(env.UD_TEST_TRACE,"");
+  const child=spawn(node,[entry,"--mode","rpc","--offline","--no-context-files","--no-mcp","--no-skills",
+    "--ud-continue","on","--ud-review","off",...args],{cwd,windowsHide:true,timeout:45000,
+    env:{...env,UD_TEST_ACTIONS:JSON.stringify(actions),UD_TEST_RELEASE:gate}});
+  const events=[], closed=once(child,"close");
+  let stderr="";
+  child.stderr.on("data",chunk=>stderr+=chunk);
+  createInterface({input:child.stdout}).on("line",line=>events.push(JSON.parse(line)));
+  const send=message=>child.stdin.write(JSON.stringify({type:"prompt",message})+"\n");
+  const settled=()=>events.filter(e=>e.type==="agent_settled").length;
+  const wait=async predicate=>{
+    const deadline=Date.now()+15000;
+    while(!predicate()){
+      if(child.exitCode!==null || Date.now()>deadline)
+        assert.fail(JSON.stringify({stderr,events:events.map(e=>[e.type,e.toolName,e.args?.async,e.error]),
+          replies:trace().map(t=>t.reply)}).slice(-1400));
+      await delay(25);
+    }
+  };
+  try {
+    await check({events,send,settled,wait,release:()=>writeFileSync(gate,"")});
+    assert.equal(events.filter(e=>e.type==="extension_error").length,0);
+  } finally {
+    writeFileSync(gate,"");
+    child.stdin.end();
+    const [code]=await closed;
+    assert.equal(code,0,stderr.slice(-600));
+  }
+}
+test("RPC accepts another prompt before a model-requested foreground batch finishes and receives its completion",async()=>{
+  const tasks=["RED","BLUE"].map(c=>({agent:"reviewer",task:"RETURN_"+c}));
+  const actions=[["subagent",{tasks,async:false,options:{chatProgress:"live-card"}}],
+    "PARENT_READY","SECOND_ACCEPTED","OBSERVED_COMPLETION"];
+  await interactive(actions,async({events,send,settled,wait,release})=>{
+    send("请修改项目里的示例代码并运行测试，先并行委派两名审查员核对示例。");
+    await wait(()=>settled()===1 && trace().some(t=>t.reply.startsWith("CHILD_")));
+    const receipt=events.find(e=>e.type==="tool_execution_end"&&e.toolName==="subagent");
+    assert.ok(!receipt.isError && receipt.result.details.asyncId,text(receipt.result));
+    const launch=events.find(e=>e.type==="tool_execution_start"&&e.toolName==="subagent");
+    assert.equal(launch.args.async,true);
+    assert.equal(launch.args.options.chatProgress,"auto");
+    const ready=trace().find(t=>t.reply==="PARENT_READY");
+    assert.ok(!ready.names.includes("bg_wait") && !ready.names.includes("subagent"));
+    assert.ok(!trace().some(t=>t.reply==="SECOND_ACCEPTED"));
+    send("回答另一个独立的问题。");
+    await wait(()=>settled()===2);
+    assert.ok(trace().find(t=>t.reply==="SECOND_ACCEPTED").names.includes("subagent"));
+    assert.ok(!trace().some(t=>t.reply.startsWith("RELEASED_")));
+    release();
+    await wait(()=>settled()>=3);
+    assert.deepEqual(trace().filter(t=>t.reply.startsWith("RELEASED_")).map(t=>t.reply).sort(),["RELEASED_BLUE","RELEASED_RED"]);
+    const wake=trace().find(t=>t.reply==="OBSERVED_COMPLETION");
+    assert.ok(!wake.names.includes("subagent") && !wake.names.includes("bg_wait"));
+    assert.equal(events.filter(e=>e.type==="tool_execution_end" && e.toolName==="subagent_launch").length,2);
+  });
+});
+test("RPC stops repeated dispatch and polling even when a provider ignores hidden tools",async()=>{
+  const launch=["subagent",{tasks:[{agent:"reviewer",task:"RETURN_RED"}]}];
+  const repeat=[launch,["subagent",{action:"status"}],["bg_wait",{all:true}]];
+  await interactive([[launch,launch],repeat,repeat,"NEW_QUESTION"],async({events,send,settled,wait,release})=>{
+    send("委派审查示例。");
+    await wait(()=>settled()===1 && trace().some(t=>t.reply==="CHILD_RED"));
+    assert.ok(!trace().some(t=>t.reply==="RELEASED_RED"));
+    release();
+    await wait(()=>settled()===2);
+    send("回答新问题。");
+    await wait(()=>settled()===3);
+    assert.deepEqual(trace().filter(t=>t.names && !t.reply.startsWith("CHILD_")).map(t=>t.reply),
+      ["subagent","subagent","subagent","NEW_QUESTION"]);
+    const ends=events.filter(e=>e.type==="tool_execution_end" && !e.isError);
+    assert.equal(ends.filter(e=>e.toolName==="subagent_launch").length,1);
+    assert.deepEqual(ends.filter(e=>["subagent","bg_wait"].includes(e.toolName)).map(e=>e.toolName),["subagent"]);
+  });
+});
+test("RPC can stop a running workflow by receipt before the worker returns",async()=>{
+  const launch=["subagent",{tasks:[{agent:"reviewer",task:"RETURN_BLUE"}]}];
+  await interactive([launch,"SUBMITTED","STOPPED"],async({events,send,settled,wait})=>{
+    send("委派审查示例。");
+    await wait(()=>settled()===1 && trace().some(t=>t.reply==="CHILD_BLUE"));
+    const id=events.find(e=>e.type==="tool_execution_end"&&e.toolName==="subagent").result.details.asyncId;
+    send("/subagents-stop "+id);
+    await wait(()=>events.some(e=>e.message?.customType==="subagent-notify" &&
+      e.message.details?.runs?.some(run=>run.status==="stopped")));
+    assert.ok(!trace().some(t=>t.reply==="RELEASED_BLUE"));
+  });
+});
+test("RPC single delegation returns immediately unless the operator enables foreground execution",async()=>{
+  const launch=["subagent",{agent:"reviewer",task:"RETURN_RED",async:false}];
+  for(const foreground of [false,true]){
+    await interactive([launch,"ANSWER","NOTIFIED"],async({events,send,settled,wait,release})=>{
+      send("委派一名审查员。");
+      await wait(()=>trace().some(t=>t.reply==="CHILD_RED"));
+      if (foreground) {
+        assert.equal(settled(),0);
+        assert.ok(!trace().some(t=>t.reply==="ANSWER"));
+      } else {
+        await wait(()=>settled()===1);
+        assert.ok(trace().some(t=>t.reply==="ANSWER"));
+      }
+      release();
+      await wait(()=>settled()===(foreground?1:2));
+      const end=events.find(e=>e.type==="tool_execution_end"&&e.toolName==="subagent");
+      assert.equal(end.isError,false);
+      assert.equal(!!end.result.details.asyncId,!foreground);
+      assert.equal(trace().filter(t=>t.reply==="CHILD_RED").length,1);
+    },foreground?["--ud-foreground"]:[]);
+  }
 });
 test("background scout inherits the active parent tools and session",()=>{
   const results=prompt([["subagent",{async:true,agent:"scout",task:"RETURN_RED"}],

@@ -100,6 +100,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `ud --resume` | Select a previous session in the original project |
 | `ud -p "List components in cli/NOTICE.md"` | Run one task, print the result, and exit |
 | `ud doctor` / `ud --help` | Check local settings or list startup options |
+| `ud errors` | Review the last 7 days of local errors, ranked by interrupted runs |
 
 | In a session | What it does |
 | --- | --- |
@@ -113,6 +114,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `/tasks` | See tasks and remaining steps |
 | `/ud repo` | Show UD’s own GitHub URL regardless of the current project |
 | `/ud analyze` | Inspect tool calls, errors, and why the last turn ended |
+| `/ud errors 30` | Summarize errors across sessions over the last 30 days |
 | `/ud profile re` | Switch to file analysis. Use `/ud profile auto` for automatic selection. |
 | `/ud status` / `/ud context` | Check the active mode or context usage |
 | `/ud-suite` / `/ud help` | Inspect loaded extensions or list session commands |
@@ -131,6 +133,7 @@ To look up a format specification or license, run `ud web install` or point `ud 
 ## Local data and permissions
 
 - UD stores configuration and sessions in `~/.ud/agent` by default. Credentials in `auth.json` are plain text. Keep `UD_HOME` outside the repository.
+- Local error diagnostics are on by default. UD keeps daily records in the agent directory under `ud/errors` and never uploads them. Records contain categories, platform and version details, model tags and recognized source locations. They omit raw errors, credentials, prompts and command arguments. Set `UD_DIAGNOSTICS=0` to opt out. Temporary sessions and evaluations skip recording. Use `ud errors clear` to delete diagnostics while keeping sessions and settings.
 - `re_probe` reads bytes locally. Remote providers receive conversation content and relevant tool output. Check which results you can share before analyzing sensitive files.
 
 ## Contributing
@@ -176,6 +179,31 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.17.2 · Keep chatting while subagents work</summary>
+
+The terminal and RPC can finish a turn as soon as a background batch is accepted. A completion notice brings the results back to the parent. Neither the receipt nor the notice allows another round of delegation or polling. Chains still respect their dependencies.
+
+Press `F4` to toggle the task list or use `/subagents-stop <id>` to stop a run. To collect results in the same turn, start with `ud --ud-foreground` and request a foreground summary. One-shot print and JSON scripts keep their existing behavior.
+
+</details>
+
+<details>
+<summary>3.17.1 · Context limits and session recovery</summary>
+
+UD combines model metadata, user settings and explicit provider overflow limits. When capacity is unknown, `ud doctor` says so. Temporary limits are specific to a provider, endpoint, protocol and model. They expire after a day or when you sign in again or receive updated limits.
+
+Parent and delegated requests omit unavailable tools while execution checks stay in place. Resumed sessions can reopen eligible public sources by reference. With continuation enabled, a reasoning-only response can trigger one text-only answer based on existing results.
+
+</details>
+
+<details>
+<summary>3.17.0 · Local error diagnostics</summary>
+
+Run `ud errors --days 7` to inspect startup, model, tool and task failures. Use `ud errors --json` for all groups and version counts. Repeated failures within a turn count as one affected run. Match the model tag with `/ud status`. Reports cover up to 30 UTC days. Each daily journal holds up to 512 KiB. UD prunes expired journals on the next write.
+
+</details>
+
+<details>
 <summary>3.16.2 · Web research and local actions</summary>
 
 After reading untrusted web content, UD updates both the model's tool declarations and its instructions. A blocked local action leaves only a text summary available. A further tool attempt pauses the run. Send a new message to authorize the local task. For supported official API documentation, use `docs_lookup`.

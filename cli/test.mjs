@@ -31,7 +31,7 @@ test("help and version do not write user files", () => {
   assert.ok(help.includes(pkg.repository.url));
   assert.ok(help.includes("/ud repo"));
   assert.equal(run(["--version"]).trim(),"UltraDimension " + pkg.version);
-  for (const cmd of ["login","models","use","logout","doctor","web","web install","web use","update"]) {
+  for (const cmd of ["login","models","use","logout","doctor","errors","web","web install","web use","update"]) {
     for (const flag of ["--help","-h"]) {
       const help = run([...cmd.split(" "), flag]);
       assert.ok(help.startsWith("ud " + cmd), cmd);
@@ -39,6 +39,32 @@ test("help and version do not write user files", () => {
     }
   }
   assert.ok(!existsSync(agent));
+});
+test("offline diagnostics work without a model, respect opt-out and recover from broken settings", () => {
+  const profile = join(scratch, "error-profile");
+  const local = { ...env, UD_HOME: profile, UD_DIAGNOSTICS: "1" };
+  const report = () => JSON.parse(run(["errors","--json"], { env: local }));
+  assert.equal(report().count, 0);
+  assert.ok(!existsSync(profile));
+  run(["--agent-dir","private-text"], { env: { ...local, UD_DIAGNOSTICS: "0" } }, 1);
+  run(["--no-session","--agent-dir","private-text"], { env: local }, 1);
+  assert.ok(!existsSync(profile));
+  run(["--agent-dir","private-text"], { env: local }, 1);
+  assert.equal(report().count, 1);
+  assert.doesNotMatch(JSON.stringify(report()), /private-text/);
+  const input = '{"type":"prompt","message":"/ud errors 1"}\n';
+  const output = run(["--offline","--no-session","--no-tools","--mode","rpc"], { input, env: local });
+  const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.ok(events.some(e => e.method === "notify" && /本地错误.*1 次/.test(e.message)));
+  assert.ok(!events.some(e => e.type === "agent_start"));
+  const settings = join(profile, "agent", "settings.json");
+  writeFileSync(settings, "{");
+  run(["doctor"], { env: local }, 1);
+  assert.equal(report().count, 2);
+  assert.match(run(["errors", "--days", "30"], { env: local }), /配置异常/);
+  run(["errors", "clear"], { env: local });
+  assert.equal(report().count, 0);
+  assert.equal(readFileSync(settings, "utf8"), "{");
 });
 test("the repository command works offline without a configured model", () => {
   const input = ["help", "repo"].map(cmd => JSON.stringify({type:"prompt", message:"/ud " + cmd})).join("\n") + "\n";
@@ -101,6 +127,7 @@ test("Pi native compaction uses the selected model budget and honors user settin
   assert.equal(shouldCompact(24577,model.contextWindow,policy()),true);
   assert.equal(SettingsManager.inMemory(settings).getCompactionSettings({provider:"another",id:"test"}).reserveTokens,16384);
   assert.equal(endpointLimits({context_length:-1,max_tokens:12,contextWindow:1.1}).contextWindow,undefined);
+  assert.equal(endpointLimits({n_ctx:"48000",context_length:"64000",context_window:"unknown"}).contextWindow,48000);
   sync({id:"test",context_length:1_048_576,top_provider:{context_length:131072},max_output_tokens:8192});
   assert.equal(model.contextWindow,131072);
   assert.equal(model.maxTokens,8192);
@@ -143,7 +170,9 @@ test("login verifies destination and catalog, Pi RPC loads UD and xhigh, logout 
   const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   const state = replies.find(r=>r.command==="get_state").data;
   assert.equal(state.model.provider,"ud-custom");
-  assert.equal(state.model.contextWindow,32768);
+  assert.equal(read("models.json").providers["ud-custom"].models[0].contextWindow,undefined);
+  assert.match(run(["doctor"]),/上下文 未知/);
+  assert.ok(Number.isSafeInteger(state.model.contextWindow) && state.model.contextWindow > 0);
   assert.equal(state.model.maxTokens,8192);
   assert.equal(state.thinkingLevel,"xhigh");
   const commands=replies.find(r=>r.command==="get_commands").data.commands.map(c=>c.name);

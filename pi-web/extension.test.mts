@@ -54,11 +54,11 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     const { References, topicURL } = await import("./reference.ts");
     const source = topicURL("Array.flat")!;
     t.mock.method(References.prototype, "sources", () => [source]);
-    const finish = (text: string, aborted = false) => {
+    const finish = (text: string, aborted = false, context: typeof ctx & { hasUI?: boolean } = ctx) => {
       handlers.message_end({
         message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] },
       });
-      handlers.agent_settled({ aborted }, ctx);
+      handlers.agent_settled({ aborted }, context);
     };
     const before = notices.length;
     start("JavaScript Array.flat 说明并给出处");
@@ -71,6 +71,9 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     start("只回答一句话");
     finish("不附链接");
     assert.equal(notices.length, before + 1);
+    start("JavaScript Array.flat 说明并给出处");
+    finish("依据官方文档", false, { ...ctx, mode: "tui", hasUI: true });
+    assert.equal(notices.at(-1), "本轮查阅的资料\n" + source);
   });
   await t.test("要求文档注明出处时，只对完整写入且漏引的资料提示一次", async (t) => {
     const { References, topicURL } = await import("./reference.ts");
@@ -206,11 +209,17 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
   });
   await t.test("明确禁止联网时本轮工具都不查询", async () => {
     start("检查代码，不要联网");
+    const payload={tools:["edit","web_search","docs_lookup","web_save"]};
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit"]);
     assert.ok(handlers.tool_call({ toolName: "docs_lookup" }).block);
     assert.ok(handlers.tool_call({ toolName: "web_search" }).block);
     await assert.rejects(tools.docs_lookup.execute("x", { topic: "Object.keys" }), /未开放/);
     start("如果不会就上网查");
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit","web_search","docs_lookup"]);
+    handlers.tool_call({toolName:"web_search",input:{}});
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["web_search","docs_lookup"]);
+    assert.ok(handlers.tool_call({toolName:"edit"}).block);
   });
   await t.test("明确联网却没查时最多补提醒一次", () => {
     start("请上网查发布日期");
@@ -219,6 +228,19 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
     assert.match(notices.at(-1)!, /尚未执行联网/);
     start("不要上网查询");
     assert.equal(handlers.agent_before_settle(done, ctx), undefined);
+  });
+  await t.test("终端保留未核实提醒，区分没有查阅和没有取得资料", () => {
+    const tui = { ...ctx, mode: "tui", hasUI: true };
+    start("请上网查发布日期");
+    assert.equal(handlers.agent_before_settle(done, tui).continue, true);
+    const unchecked = handlers.agent_before_settle(done, tui).entries[0];
+    assert.equal(unchecked.display, true);
+    assert.equal(unchecked.content, "尚未查阅资料核实本次回答。");
+    start("请上网查发布日期");
+    handlers.tool_call({ toolName: "web_search", input: {} });
+    const unavailable = handlers.agent_before_settle(done, tui).entries[0];
+    assert.equal(unavailable.display, true);
+    assert.equal(unavailable.content, "未取得可用资料，本次回答尚未核实。");
   });
   await t.test("网页复核只有一次，尊重快速模式、用户消息和中止，复核只能查询", async (t) => {
     const { Library } = await import("./library.ts");

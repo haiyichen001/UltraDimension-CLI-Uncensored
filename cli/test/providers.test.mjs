@@ -4,6 +4,7 @@ import {spawnSync} from "node:child_process";
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,renameSync,readdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
+import { observedWindow, reportedWindow, rememberWindow } from "../../pi-ud/runtime.mjs";
 const entry=resolve(process.env.UD_TEST_ENTRY||join(import.meta.dirname,"../ud.mjs"));
 const node=process.env.UD_TEST_NODE||process.execPath;
 function setup(t) {
@@ -86,6 +87,71 @@ test("explicit limits equal to current server values remain pinned after refresh
     assert.equal(m.contextWindow,Math.min(n,32768));
     assert.equal(m.maxTokens,Math.min(n/8,4096));
   }
+});
+test("runtime context limits follow the deployment, model, user settings and fresh server metadata", t=>{
+  const {run, read, agent}=setup(t);
+  const login=manual.filter(a=>a!=="--manual");
+  const catalog=n=>({UD_ROWS:JSON.stringify([{id:"sample", context_window:n, max_output_tokens:9000}])});
+  run([...login,"--context-window","72000"],"fixture",catalog(85000));
+  const model=()=>read("models.json").providers.lab.models[0];
+  const config=read("models.json").providers.lab;
+  const identity={...model(),provider:"lab",api:config.api,baseUrl:config.baseUrl};
+  assert.equal(reportedWindow("input contains 8192 tokens"),undefined);
+  assert.equal(reportedWindow("maximum context length is 31,000 tokens"),31000);
+  assert.equal(rememberWindow(agent,identity,"maximum context length is 75000 tokens"),undefined);
+  assert.equal(rememberWindow(agent,identity,"maximum context length is 31000 tokens"),31000);
+  for(const other of [{provider:"another"},{api:"another"},{id:"changed"},{baseUrl:"changed"},{contextWindow:50000}])
+    assert.equal(observedWindow(agent,{...identity,...other}),undefined);
+  assert.equal(observedWindow(agent,identity,0,Date.now()+86400000),undefined);
+  const launch=()=>run(["--offline","--no-session","--no-tools","--mode","rpc"],'{"type":"get_state"}\n');
+  launch();
+  assert.equal(model().contextWindow,31000);
+  assert.equal(model().maxTokens,7750);
+  assert.equal(read("ud/providers/lab.json").contexts.sample.customWindow,72000);
+  assert.equal(rememberWindow(agent,{...identity,...model()},"maximum context length is 21000 tokens"),21000);
+  assert.match(run(["doctor"]),/上下文 21000 tokens/);
+  assert.equal(model().maxTokens,5250);
+  const file=join(agent,"ud/limits",readdirSync(join(agent,"ud/limits"))[0]);
+  const record=JSON.parse(readFileSync(file,"utf8"));
+  assert.deepEqual(Object.keys(record).sort(),["configured","observedAt","tokens"]);
+  writeFileSync(file,JSON.stringify({...record,observedAt:Date.now()-86400000}));
+  assert.match(run(["doctor"]),/上下文 72000 tokens/);
+  assert.equal(model().maxTokens,9000);
+  rememberWindow(agent,identity,"maximum context length is 41000 tokens");
+  assert.match(run(["doctor"]),/上下文 41000 tokens/);
+  run(["models","--refresh"],"",catalog(67000));
+  launch();
+  assert.equal(model().contextWindow,67000);
+  assert.equal(model().maxTokens,9000);
+});
+test("only explicit capacity failures from persistent model sessions adjust future launches",t=>{
+  const {run,read}=setup(t);
+  run([...manual,"--context-window","57000"],"fixture");
+  const overflow={UD_TEST_OVERFLOW:"This model's maximum context length is 27000 tokens."};
+  const persistent=flags.filter(a=>a!=="--no-session");
+  run(flags,"",overflow,1);
+  run(persistent,"",{...overflow,UD_DIAGNOSTICS:"0"},1);
+  assert.match(run(["doctor"]),/上下文 57000 tokens/);
+  run(persistent,"",overflow,1);
+  assert.match(run(["doctor"]),/上下文 27000 tokens/);
+  assert.equal(read("ud/providers/lab.json").contexts.sample.customWindow,57000);
+});
+test("an unknown window returns to Pi defaults when the observation expires, even after switching providers",t=>{
+  const {run,read,rpc,agent}=setup(t);
+  run(manual,"fixture");
+  const {model}=rpc();
+  assert.equal(read("models.json").providers.lab.models[0].contextWindow,undefined);
+  const capacity=Math.floor(model.contextWindow/2);
+  assert.equal(rememberWindow(agent,model,"maximum context length is "+capacity+" tokens"),capacity);
+  run(manual.map(arg=>arg==="lab"?"alternate":arg),"fixture");
+  assert.equal(rpc("--model","lab/sample").model.contextWindow,capacity);
+  assert.equal(read("models.json").providers.alternate.models[0].contextWindow,undefined);
+  const file=join(agent,"ud/limits",readdirSync(join(agent,"ud/limits"))[0]);
+  const before=JSON.parse(readFileSync(file,"utf8"));
+  writeFileSync(file,JSON.stringify({...before,observedAt:Date.now()-86400000}));
+  assert.equal(rpc("--model","lab/sample").model.contextWindow,model.contextWindow);
+  assert.equal(read("models.json").providers.lab.models[0].contextWindow,undefined);
+  assert.equal(read("settings.json").compaction.modelOverrides["lab/sample"],undefined);
 });
 test("disabled tools never trigger a request to execute a local step",t=>{
   const {run,logs}=setup(t);

@@ -27,15 +27,18 @@ function loadUI(overrides = {}) {
   ui({on(name, handler) { handlers[name] = handler; }, registerCommand() {}, registerToolRenderer() {}, registerMarkdownTransformer() {}, ...overrides});
   return handlers;
 }
-const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, web: true, ud: true };
+const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, ud: true };
 
 // Use the real command and overlay, but never contact a model in the test suite.
 function sideQuestion(stream, branch = []) {
-  const calls = [], prompts = [], frames = [];
+  const calls = [], prompts = [], frames = [], diagnostics = [];
   const tui = { terminal: { rows: 24 }, requestRender() { frames.push(view()); } };
   const theme = { fg: (_, s) => s, bold: s => s };
   let cmd, panel;
-  const handlers = loadUI({registerCommand(name, value) { if (name === "btw") cmd = value; }});
+  const handlers = loadUI({
+    events: { on() {}, emit: (...data) => diagnostics.push(data) },
+    registerCommand(name, value) { if (name === "btw") cmd = value; },
+  });
   const ctx = {
     mode: "tui", model: {id:"lab"}, sessionManager: {getBranch:() => branch},
     modelRegistry: {streamSimple(model, prompt, options) {
@@ -54,7 +57,7 @@ function sideQuestion(stream, branch = []) {
   };
   const view = (w = 72) => panel.render(w).map(plain).join("\n");
   const press = key => panel.handleInput(key);
-  return { run: q => cmd.handler(q,ctx), calls, prompts, frames, tui, handlers, view, press };
+  return { run: q => cmd.handler(q,ctx), calls, prompts, frames, tui, handlers, view, press, diagnostics };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -84,11 +87,8 @@ test("/btw streams only visible text and never submits a turn or exposes tools",
   app.press("\x1b");
   await task;
   assert.equal(branch.length,5);
-  const again = app.run("");
-  assert.match(app.view(),/简短回答/);
+  await app.run("");
   assert.equal(app.calls.length,1);
-  app.press("\r");
-  await again;
 });
 
 test("/btw cancellation and session changes discard late replies and provider errors", async () => {
@@ -107,6 +107,7 @@ test("/btw cancellation and session changes discard late replies and provider er
   release();
   await tick();
   assert.doesNotMatch(app.frames.join("") + app.view(),/迟到的结果|私有连接信息/);
+  assert.deepEqual(app.diagnostics, [["ud:btw-failed", "btw"]]);
   assert.match(app.view(),/稍后再试/);
   assert.doesNotMatch(JSON.stringify(app.calls[1].prompt),/取消问题/);
   app.handlers.session_shutdown();
@@ -115,23 +116,38 @@ test("/btw cancellation and session changes discard late replies and provider er
   assert.equal(app.calls.length,2);
 });
 
-test("/btw keeps five temporary exchanges, supports scrolling, recall and clearing", async () => {
+test("/btw starts fresh after every close key and never sends a previous side question or answer", async () => {
+  const app = sideQuestion(async function* (_, i) { yield reply("临时回答" + i); });
+  for (const [i, key] of ["\x1b","\r"," ","\x03"].entries()) {
+    const task = app.run("临时问题" + i);
+    await tick();
+    assert.match(app.view(),/Esc 关闭并清空/);
+    assert.doesNotMatch(app.view(),/X 清空|\[ \] 切换/);
+    app.press(key);
+    await task;
+    assert.equal(app.calls.at(-1).options.signal.aborted,true);
+    app.prompts.push("新问题");
+    const next = app.run("");
+    await tick();
+    assert.match(app.view(),/新问题/);
+    const prompt = app.calls.at(-1).prompt.messages[0].content;
+    assert.match(prompt,/本次问题 新问题/);
+    assert.doesNotMatch(prompt,/临时问题|临时回答|previous/);
+    app.press("\x1b");
+    await next;
+  }
+});
+
+test("/btw long answers scroll in place without history shortcuts", async () => {
   const app = sideQuestion(async function* (_, i) {
     yield reply("回答" + i + "\n" + "中英文 ABC ".repeat(32) + "\n结束");
   });
   app.prompts.push("提问1");
-  for (let i = 1; i <= 6; i++) {
-    const task = app.run(i === 1 ? "" : "提问" + i);
-    await tick();
-    assert.match(app.view(),new RegExp("回答" + i));
-    app.press("\r");
-    await task;
-  }
-  const recall = app.run("");
-  assert.match(app.view(),/5\/5/);
-  app.press("[");
-  assert.match(app.view(),/回答5/);
-  app.press("]");
+  const task = app.run("");
+  await tick();
+  for (const key of ["[","]","x","X"]) app.press(key);
+  assert.equal(app.calls[0].options.signal.aborted,false);
+  assert.match(app.view(),/回答1/);
   for (const [width,rows] of [[10,7],[22,12],[38,16],[68,22]]) {
     app.tui.terminal.rows = rows;
     const lines = app.view(width).split("\n");
@@ -142,14 +158,8 @@ test("/btw keeps five temporary exchanges, supports scrolling, recall and cleari
   assert.match(app.view(),/滚动/);
   for (let i = 0; i < 30; i++) app.press("\x1b[B");
   assert.match(app.view(),/结束/);
-  app.press("x");
-  await recall;
-  await app.run("");
-  assert.equal(app.calls.length,6);
-  const fresh = app.run("新的问题");
-  assert.doesNotMatch(app.calls.at(-1).prompt.messages[0].content, /提问\d|回答6/);
   app.press("\x1b");
-  await fresh;
+  await task;
 });
 
 test("reasoning envelopes never flash while streaming and code examples are literal", () => {
@@ -279,7 +289,7 @@ function titleSession(t) {
     titles.changed(ctx);
   };
   const titles=sessionTitles({on:(event,fn)=>{handlers[event]=fn;},setSessionName:rename,
-    appendEntry:customType=>append({type:"custom",customType})});
+    appendEntry:(customType,data)=>append({type:"custom",customType,data})});
   t.after(titles.reset);
   const ask = prompt=>handlers.before_agent_start({messageType:"user",prompt},ctx);
   const finish = ()=>{
@@ -343,11 +353,74 @@ test("summarize during a long task, save only when successful and do not request
 
 test("discard reasoning envelopes before saving a generated title",async t=>{
   const s=titleSession(t);
-  s.ask("检查代码");
+  s.ask("检查模块配置文件");
   s.calls[0].finish("<think>草稿</think>\n检查模块配置");
   await tickTitle();
   s.finish();
   assert.equal(s.name,"检查模块配置");
+});
+
+test("spoken problems name the object and symptom, not a clipped sentence or delivery step", () => {
+  for (const [question, expected] of [
+    ["你这个会话自动命名怎么这么奇怪，根本看不懂", "优化会话自动命名"],
+    ["登录怎么又报错了？", "修复登录报错"],
+    ["帮我修一下，打开设置页就闪退，然后测试，推送到仓库", "修复设置页闪退"],
+    ["帮我看看，为什么每次登录都会超时？", "排查登录超时"],
+    ["把工具栏放到底部，完成后跑测试", "工具栏移至底部"],
+    ["给我解释一下什么是递归", "解释递归"],
+    ["修复桌面客户端中的标签乱码", "修复标签乱码"],
+    ["帮我重构一个新的配置文件管理器", "重构配置文件管理器"],
+  ]) assert.equal(titleFrom(question),expected,question);
+  for (const prompt of ["改一下","现在呢","不对啊","还是这样","修复一个问题","帮我看下这个",
+    "分析为什么点击菜单中的设置按钮之后会一直等待响应"])
+    assert.equal(titleFrom(prompt),"",prompt);
+});
+
+test("unrelated model titles cannot replace a useful local task even after settlement",async t=>{
+  for (const answer of ["云落山","春天来了","检查模块配置","检查远程仓库","处理一下","代码怎么改","检查代码的"]) {
+    const s=titleSession(t);
+    s.ask("帮我检查代码");
+    s.finish();
+    s.calls[0].finish(answer);
+    await tickTitle();
+    await tickTitle();
+    assert.equal(s.name,"检查代码",answer);
+    assert.equal(s.title,s.name,answer);
+    assert.equal(s.entries.filter(e=>e.type==="session_info").length,1);
+  }
+});
+
+test("brief corrections keep the subject and never trigger a fresh summary",async t=>{
+  const s=titleSession(t);
+  s.ask("帮我修复登录超时"); s.finish();
+  for (const prompt of ["还是不行","现在呢？","你去修复","再试一次","然后推送远程仓库","继续吧"]) {
+    s.ask(prompt); s.finish();
+    assert.equal(s.name,"修复登录超时");
+  }
+  assert.equal(s.calls.length,1);
+  s.ask("新任务，优化设置页面"); s.finish();
+  assert.equal(s.name,"优化设置页面");
+});
+
+test("repair short or unrelated automatic tab previews without touching stored or manual names",async t=>{
+  for (const name of ["云落山","编写菜谱"]) {
+    const s=titleSession(t);
+    s.entries.push({type:"message",message:{role:"user",content:"为什么每次登录都会超时？"}});
+    s.rename(name);
+    s.entries.push({type:"custom",customType:"ud-auto-title",parentId:s.entries.at(-1).id});
+    s.entries.push({type:"message",message:{role:"user",content:"继续"}});
+    const count=s.entries.length;
+    s.titles.start(s.ctx); s.titles.show(s.ctx);
+    await tickTitle();
+    assert.equal(s.title,"排查登录超时");
+    assert.equal(s.name,name);
+    assert.equal(s.entries.length,count);
+    assert.equal(s.calls.length,0);
+    s.rename(name);
+    s.titles.start(s.ctx); s.titles.show(s.ctx);
+    await tickTitle();
+    assert.equal(s.title,name+" · UD");
+  }
 });
 
 test("do not save verbose, echoed, partial or empty model replies",async t=>{
@@ -443,13 +516,13 @@ test("title previews immediately, summarizes via only the active model, and surv
   assert.equal(s.calls.length,1);
   assert.equal(s.calls[0].model,s.ctx.model);
   assert.ok(!s.calls[0].input.tools && !JSON.stringify(s.calls[0].input).includes("hidden"));
-  s.calls[0].finish("修复会话恢复");
+  s.calls[0].finish("检查会话列表");
   await tickTitle();
-  assert.equal(s.name,"修复会话恢复");
+  assert.equal(s.name,"检查会话列表");
   s.titles.start(s.ctx);
   s.titles.show(s.ctx);
   await tickTitle();
-  assert.equal(s.title,"修复会话恢复");
+  assert.equal(s.title,"检查会话列表");
   s.ask("继续"); s.finish();
   assert.equal(s.calls.length,1);
   s.ask("新任务，修改标签"); s.finish();
@@ -650,22 +723,63 @@ test("read batches keep the question visible and preserve expanded results, erro
   }
 });
 
-test("agent list takes over the running rows and releases them on return", async t => {
-  let focus;
+test("the default dock and keyboard focus do not duplicate running rows in the transcript", async t => {
+  let focus, dock;
   const {make, lines} = await agentUI(t,{events:{on(key,listener) {
     if (key==="ud:agent-list") focus=listener;
+    if (key==="ud:agent-dock") dock=listener;
   }}});
   const group = make("parallel",{tasks:["安装","配置"].map(label=>({agent:"reviewer",label}))});
   group.markExecutionStarted();
   assert.match(lines(group).join(" "),/安装.*配置/);
-  focus(true);
+  dock(true);
   assert.equal(lines(group).length,1);
   assert.match(lines(group)[0],/已完成 0\/2/);
+  group.setExpanded(true);
+  assert.match(lines(group).join(" "),/安装.*配置/);
+  group.setExpanded(false);
+  focus(true);
+  dock(false);
+  assert.equal(lines(group).length,1);
   focus(false);
   assert.match(lines(group).join(" "),/安装.*配置/);
   const {agentLabel} = await import("../cli/suite/team-display.mjs");
   assert.equal(agentLabel("\x1b[35m安装\x1b[0m<think>HIDDEN</think>\n要求"),"安装 要求");
   assert.equal(agentLabel(undefined),undefined);
+});
+
+test("agent rows protect both token counters before clipping long task names", async () => {
+  const {agentHeader,agentRow} = await import("../cli/suite/team-display.mjs");
+  const theme = {fg:(_,s) => s};
+  const entry = {state:"running",agent:"reviewer",displayLabel:"核对文档".repeat(40)+"<think>HIDDEN</think>",
+    startedAt:0,window:34400,tokens:205500};
+  const row = width => plain(agentRow(entry,20,true,theme,width,undefined,273000));
+  assert.match(row(105),/● .*▰.*20\. 核对文档.*273s · ↓ 34\.4k window · 205\.5k spent$/);
+  assert.match(row(59),/核对文档.*34\.4k.*205\.5k/);
+  assert.match(row(40),/↓ 34\.4k  累计 205\.5k$/);
+  for (let width=1;width<=160;width++) {
+    for (const line of [row(width),agentHeader(theme,width,20,{focused:true,range:"11–20/20"}),agentHeader(theme,width,20,{folded:true})]) {
+      assert.ok(visibleWidth(line)<=width,line);
+      assert.doesNotMatch(line,/HIDDEN|<think|➜|❯/);
+    }
+  }
+  const pending = plain(agentRow({...entry,window:undefined,tokens:0,state:"queued"},1,false,theme,90,undefined,0));
+  assert.match(pending,/排队中.*0 tokens$/);
+  assert.doesNotMatch(pending,/window|▰/);
+});
+
+test("successful plan calls stay compact and validation details are available on expansion", async t => {
+  const {make,lines}=await agentUI(t);
+  const plan = make("plan",{title:"检查依赖"},"task_plan");
+  plan.updateResult({content:[{type:"text",text:"Plan validation failed:\n- Plan step 2 failed semantic assessment: step contains multiple independent actions\nRecovery:\nretry_with: task_plan"}],isError:true});
+  assert.match(lines(plan).join(" "),/检查依赖.*第 2 步需要拆分.*Ctrl\+O 详情/);
+  assert.doesNotMatch(lines(plan).join(" "),/Recovery|retry_with/);
+  plan.setExpanded(true);
+  assert.match(lines(plan).join(" "),/Recovery:.*retry_with/);
+  const next = make("next",{title:"验证配置"},"task_plan");
+  next.updateResult({content:[{type:"text",text:"raw parameters"}]});
+  assert.match(lines(next).join(" "),/验证配置/);
+  assert.doesNotMatch(lines(next).join(" "),/raw parameters/);
 });
 
 test("agent details protect the return shortcut on narrow screens and use configured keys", async () => {
@@ -942,11 +1056,12 @@ test("model and settings cursors are styled without changing transcript arrows",
   }
 });
 
-test("footer keeps the full model ID and labels the live UD version", async () => {
+test("footer keeps the model, token usage and version independent of active tools", async () => {
   let footer, hiddenLabel;
   const statuses = new Map([["ud", "UD · 自动 · 复核开 · 空闲"], ["ud-version", "UD v9.8.7"]]);
+  let active = ["web_search"];
   const handlers = loadUI({
-    getCommands: () => [{name:"ud"}], getActiveTools: () => ["web_search"], getThinkingLevel: () => "xhigh"});
+    getCommands: () => [{name:"ud"}], getActiveTools: () => active, getThinkingLevel: () => "xhigh"});
   const ctx = {
     mode:"tui", cwd:"项目", model:{provider:"lab", id:"sample-long-id-Uncensored"},
     getContextUsage: () => ({percent:12, contextWindow:65536}),
@@ -964,7 +1079,9 @@ test("footer keeps the full model ID and labels the live UD version", async () =
   handlers.session_start({reason:"resume"}, ctx);
   assert.equal(hiddenLabel, "");
   const lines = footer.render(100).map(plain);
-  assert.match(lines[0], /^lab · sample-long-id-Uncensored +xhigh/);
+  assert.match(lines[0], /^lab · sample-long-id-Uncensored +xhigh  12%\/64K$/);
+  active = [];
+  assert.deepEqual(footer.render(100).map(plain), lines);
   assert.ok(footer.render(100)[1].startsWith("\x1b[94mUD v9.8.7 Uncensored\x1b[39m"));
   assert.match(lines[1], /^UD v9\.8\.7 Uncensored · 项目  \(main\) +UD · 自动/);
   ctx.model.contextWindow = 1_000_000;
@@ -994,17 +1111,21 @@ test("footer keeps the full model ID and labels the live UD version", async () =
 
 test("wide, short, compact and resumed sessions", () => {
   const wide = plain(welcome(info, 100, 30, false).join("\n"));
-  for (const text of ["超维方程", "UD-Uncensored · 开源终端助手", "65,536", "xhigh", "/ud", "/web"])
+  for (const text of ["超维方程", "UD-Uncensored · 开源终端助手", "65,536", "xhigh", "/ud", "/btw", "随口问"])
     assert.ok(wide.includes(text), text);
-  const small = plain(welcome({ ...info, web: false }, 70, 24, false).join("\n"));
-  assert.match(small, /已关闭/);
+  const small = plain(welcome(info, 70, 24, false).join("\n"));
+  assert.match(small, /\/btw +随口问/);
+  for (const [width,rows,resume] of [[100,30,false],[70,24,false],[42,20,false],[80,18,false],[100,30,true]]) {
+    const view = plain(welcome(info,width,rows,resume).join("\n"));
+    assert.doesNotMatch(view,/联网|\/web|Web (ON|OFF)|已关闭|已开启/);
+  }
   assert.match(small, /UD-Uncensored · 开源终端助手/);
   assert.match(wide.split("\n")[0], /^╭── 超维方程/);
   assert.equal(visibleWidth(wide.split("\n")[0]), 76);
   assert.equal(wide.split("\n").length, 17);
   assert.deepEqual(welcome(info, 205, 49, false), welcome(info, 76, 24, false));
   assert.equal(wide.split("\n").filter(line => /[\u2801-\u28ff]/u.test(line)).length, 13);
-  assert.doesNotMatch(small, /[\u2801-\u28ff]|\/web/u);
+  assert.doesNotMatch(small, /[\u2801-\u28ff]/u);
   assert.equal(welcome(info, 120, 40, true).length, 1);
   assert.equal(plain(welcome({...info,model:"long-model-name"}, 42, 22, true)[0]), "超维方程  /  UltraDimension");
   assert.equal(welcome(info, 110, 10, false).length, 1);
@@ -1047,7 +1168,9 @@ test("only presentation changes, errors stay visible and expanded results use Pi
   const theme = { fg: (_, s) => s };
   const ctx = { args: {path:"示例.md"}, isPartial:false, durationMs:43 };
   const open = resolve("web_open", () => original);
-  assert.deepEqual(open.renderCall({url:"W9.1"}, theme, ctx).render(70), [" 打开网页"]);
+  assert.deepEqual(open.renderCall({url:"W9.1"}, theme, ctx).render(70), [" 查阅原文"]);
+  const search = resolve("web_search", () => original);
+  assert.deepEqual(search.renderCall({query:"格式规范"}, theme, ctx).render(70), [" 检索资料  格式规范"]);
   assert.match(open.renderCall({url:"W9.1"}, theme, {...ctx,expanded:true}).render(70)[0], /W9\.1/);
   const result = { content: [{ type: "text", text: "first\nsecond" }] };
   const call = opts => read.renderCall(ctx.args, theme, {...ctx,...opts});

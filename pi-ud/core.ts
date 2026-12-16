@@ -12,7 +12,7 @@ export function isLoopback(url: URL): boolean {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.16.2";
+export const revision = "3.17.2";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [

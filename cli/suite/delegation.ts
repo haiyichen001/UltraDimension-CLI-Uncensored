@@ -1,14 +1,62 @@
-import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ToolInfo } from "@earendil-works/pi-coding-agent";
+import type { JsonObject } from "@earendil-works/pi-ai";
 import { homedir } from "node:os";
 import { dirname, relative, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { backgroundReceipt } from "../../pi-ud/work.ts";
+import { visibleTools } from "../../pi-web/tool-list.ts";
+
+// Pi validates and approves the finalized call. Resolve the launch mode here,
+// before tool_call, so approval, execution and the saved transcript agree.
+// Leave the contents of a batch alone: the coordinator owns dependencies.
+function backgroundLaunch(args: JsonObject) {
+  if (args.action && args.action !== "null") return;
+  if (!args.agent && !args.tasks && !args.chain && !args.workflow) return;
+  // Leave malformed calls to Pi's validator.
+  if (args.async !== undefined && typeof args.async !== "boolean" &&
+      args.async !== "true" && args.async !== "false" && args.async !== "null") return;
+  const options = args.options;
+  const launch: JsonObject = { ...args, async: true };
+  // Live cards require a blocking workflow. Use the background roster instead.
+  if (options && typeof options === "object" && "chatProgress" in options && options.chatProgress === "live-card")
+    launch.options = { ...options, chatProgress: "auto" };
+  if (args.chatProgress === "live-card") launch.chatProgress = "auto";
+  return launch;
+}
 
 export function delegation(pi: ExtensionAPI) {
+  pi.registerFlag("ud-foreground", {type:"boolean", description:"允许交互会话前台等待子代理"});
+  const team = resolve(getAgentDir(), "extensions", "ud-team", "index.ts");
+  const owned = (tool: ToolInfo) => tool.sourceInfo.path && relative(team, resolve(tool.sourceInfo.path)) === "";
+  function interactive(ctx: ExtensionContext) {
+    if ((ctx.mode !== "tui" && ctx.mode !== "rpc") || process.env.PI_SUBAGENT_CHILD === "1" ||
+        pi.getFlag("ud-foreground") || !pi.getActiveTools().includes("subagent")) return;
+    const tools = pi.getAllTools().filter(owned);
+    if (!tools.some(tool => tool.name === "subagent")) return;
+    // The wait tool can be renamed. Match the managed declaration only.
+    const wait = tools.find(tool => {
+      const {properties} = tool.parameters as {properties?: Record<string, unknown>};
+      return properties?.nonBlocking && properties.all && properties.id;
+    });
+    return {wait:wait?.name, submitted:false, notice:false, checked:false};
+  }
   let failedDelegation = false;
-  pi.on("before_agent_start", event => {
+  let turn: ReturnType<typeof interactive>;
+  pi.on("before_agent_start", (event, ctx) => {
     failedDelegation = false;
+    turn = undefined;
     if (!event.systemPromptOptions.selectedTools.includes("subagent")) return;
+    turn = interactive(ctx);
+    if (turn && event.messageType === "custom")
+      turn.notice = event.message.customType.startsWith("subagent");
     event.systemPromptOptions.sections.ud_delegation = [
-      "需要委派独立工作时，同轮并行提交，优先一次 subagent 的 tasks 数组，每项填写 agent 和 task。只读审查用 reviewer。明确分工，避免并发写同一文件。需要立即汇总时用 async=false，逐项核对失败和遗漏。遵守用户的委派和费用限制。",
+      "需要委派独立工作时，同轮并行提交，优先一次 subagent 的 tasks 数组，每项填写 agent 和 task。只读审查用 reviewer。明确分工，避免并发写同一文件。遵守用户的委派和费用限制。",
+      turn?.notice
+        ? "本轮由子代理通知唤起。根据已有结果继续主任务或汇报问题。通知不授权再次派发、轮询或等待。"
+        : turn
+        ? "顶层委派在后台执行，使用 async=true。把任务集中在同一轮工具调用里。收到回执后继续独立工作或告知已提交即可结束本轮。完成时会自动通知。不要追加派发、轮询或休眠等待，未核实前不能声称完成。"
+        : "需要当轮汇总时用 async=false，逐项核对失败和遗漏。",
+      '不确定可用角色时先用 subagent({"action":"list","capabilities":true}) 查清单。agent 只填已存在的角色名。长任务按独立交付项拆分，保留中间结果和验证方式。',
       "整批未启动时，保留原任务编号与总数。并行任务过大可分批提交，不得删项。已有执行结果时只补遗漏或失败项，先检查已产生的改动。任务链要保留步骤依赖。",
       event.systemPromptOptions.selectedTools.includes("web_search")
         ? "并行联网调研用一次 tasks 提交 researcher 和 evidence-auditor，每项可写 label。只查公开网页时可用 webresearch。使用当前会话的 UD Web 工具，调研和本机操作分轮执行。"
@@ -16,6 +64,46 @@ export function delegation(pi: ExtensionAPI) {
       "委派失败时核对具体错误，不要为重试而新建或改写用户级代理，也不要把临时绕行方法记作长期偏好。后台提交只说明已收下请求，查询进度时根据实际状态区分等待、运行、完成和失败。",
     ].join("\n");
   });
+  pi.on("message_end", ({message}, ctx) => {
+    if (!turn) return;
+    // A user can steer an active turn without starting a new agent loop.
+    if (message.role === "user") {
+      turn = interactive(ctx);
+      return;
+    }
+    if (message.role !== "assistant" || !["stop","toolUse"].includes(message.stopReason)) return;
+    const launches: JsonObject[] = [];
+    let changed = false;
+    const content = [];
+    for (const call of message.content) {
+      if (call.type !== "toolCall" || call.namespace || call.argumentsError !== undefined || call.name !== "subagent") {
+        content.push(call);
+        continue;
+      }
+      const args = backgroundLaunch(call.arguments);
+      if (!args) {
+        content.push(call);
+        continue;
+      }
+      changed = true;
+      if (launches.some(previous => isDeepStrictEqual(previous,args))) continue;
+      launches.push(args);
+      content.push({ ...call, arguments: args });
+    }
+    if (changed) return {message:{...message, content}};
+  });
+
+  // Decide at the batch boundary so sibling calls share the same admission
+  // rules, regardless of completion order. A rejected launch can be corrected.
+  pi.on("turn_end", ({toolResults}) => {
+    if (turn && toolResults.some(backgroundReceipt)) turn.submitted = true;
+  });
+  pi.on("before_provider_request", ({payload}) => {
+    if (!turn) return;
+    const {wait,submitted,notice,checked} = turn;
+    return visibleTools(payload, name => name !== wait && !(name === "subagent" && (submitted || notice || checked)));
+  });
+  pi.on("agent_settled", () => { turn = undefined; });
 
   // The two user-level role directories are shared by unrelated projects.
   // A failed launch must not turn a retry into a persistent configuration edit.
@@ -26,6 +114,22 @@ export function delegation(pi: ExtensionAPI) {
       failedDelegation = true;
   });
   pi.on("tool_call", (e, ctx) => {
+    if (turn) {
+      // A provider may still emit a hidden call. Terminate a batch made up
+      // solely of blocked requests without paying for another polling turn.
+      const stop = {block:true, terminate:true, reason:"本轮不再派发或等待。用 /subagents 查看进度，任务结束时会自动通知。"};
+      if (e.toolName === turn.wait) {
+        if (turn.checked || turn.notice || !("nonBlocking" in e.input && e.input.nonBlocking === true)) return stop;
+        turn.checked = true;
+      }
+      if (e.toolName === "subagent") {
+        const action = e.input.action;
+        if (action === "status" || action === "debug.run") {
+          if (turn.submitted || turn.notice || turn.checked) return stop;
+          turn.checked = true;
+        } else if ((turn.submitted || turn.notice) && (!action || action === "null" || action === "resume")) return stop;
+      }
+    }
     if (!failedDelegation || (e.toolName !== "write" && e.toolName !== "edit")) return;
     if (typeof e.input.path !== "string" || !/\.md$/i.test(e.input.path)) return;
     const path = e.input.path.replace(/^@/,"").replace(/^~(?=[\\/])/, () => homedir());

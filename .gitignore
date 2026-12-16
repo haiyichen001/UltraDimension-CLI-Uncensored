@@ -23,6 +23,7 @@ config.dpapi
 **/ud/*.json.*
 **/ud/providers/
 **/ud/memory/
+**/ud/errors/
 **/agent/settings.json
 **/agent/settings.json.*
 **/agent/sessions/

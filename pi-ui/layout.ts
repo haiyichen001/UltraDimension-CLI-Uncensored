@@ -196,7 +196,6 @@ export interface SessionInfo {
   provider: string;
   thinking: string;
   context: number | undefined;
-  web: boolean;
   ud: boolean;
 }
 export function welcome(info: SessionInfo, width: number, rows: number, resumed: boolean): string[] {
@@ -218,11 +217,10 @@ export function welcome(info: SessionInfo, width: number, rows: number, resumed:
   const frame = (s: string) => edge("│") + truncateToWidth(s, inner, "…", true) + edge("│");
   const top = edge("╭── ") + title + edge(" " + "─".repeat(inner - visibleWidth(title) - 4) + "╮");
   const capacity = info.context ? info.context.toLocaleString("en-US") + " tokens" : "—";
-  const web = info.web ? color("● 已开启", [92, 217, 183]) : soft("○ 已关闭");
   const field = (key: string, value: string) => soft(key) + " ".repeat(12 - visibleWidth(key)) + value;
   const commands = [
     ["/model", "切换模型"], ["/settings", "偏好设置"],
-    ...(info.ud ? [["/ud", "任务模式"]] : []), ...(info.web ? [["/web", "联网工具"]] : []),
+    ...(info.ud ? [["/ud", "任务模式"]] : []), ["/btw", "随口问"],
   ];
   const shortcut = ([key, text]: string[], size: number) => accent(key.padEnd(size)) + "  " + soft(text);
   const commandRows: string[] = [];
@@ -234,7 +232,6 @@ export function welcome(info: SessionInfo, width: number, rows: number, resumed:
     field("模型服务", bright(info.provider)),
     field("推理强度", accent(info.thinking)),
     field("上下文", bright(capacity)),
-    field("联网工具", web),
   ];
   const content: string[] = [];
   if (wide) {

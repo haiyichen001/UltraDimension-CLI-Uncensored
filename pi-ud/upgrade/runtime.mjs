@@ -74,7 +74,7 @@ if ($args.Count -eq 1 -and $args[0] -cin @('--version','-v')) {
   ${versionCommand}
   exit $LASTEXITCODE
 }
-$localCommand = $args[0] -cin @('login','logout','models','use','doctor','--help','-h')
+$localCommand = $args[0] -cin @('login','logout','models','use','doctor','errors','--help','-h')
 if ($localCommand -and $MyInvocation.ExpectingInput) {
   $OutputEncoding = [Text.UTF8Encoding]::new($false)
   $ExecutionContext.SessionState.PSVariable.GetValue('input') | & node $refreshFile @args

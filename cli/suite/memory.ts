@@ -32,7 +32,7 @@ export function memory(pi:ExtensionAPI) {
       action:Type.Union(["add","search","replace","remove"].map(v=>Type.Literal(v))),
       category:Type.Union(["memory","user","failure"].map(v=>Type.Literal(v))),
       text:Type.String({minLength:1,maxLength:2000,description:"条目、原文或检索词"}),
-      replacement:Type.Optional(Type.String({minLength:1,maxLength:2000})),
+      replacement:Type.Optional(Type.String({minLength:1,maxLength:2000, description:"replace 时必填。先 search 核对完整原文，提供保留无关事实的完整新条目。"})),
     }),
     async execute(_,p,signal,_update,ctx) {
       if(!ctx.sessionManager.getSessionFile()) throw Error("当前会话未启用持久记忆");

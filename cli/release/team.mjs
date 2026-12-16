@@ -73,7 +73,7 @@ export async function buildTeam(root) {
     }],
     ["src/extension/index.js", (_, replace) => {
       replace("placement: fleetViewPlacement, onWorkflowCoverageChange:",
-        'placement: fleetViewPlacement, onFocus: active => pi.events.emit("ud:agent-list", active), onWorkflowCoverageChange:');
+        'placement: fleetViewPlacement, onFocus: active => pi.events.emit("ud:agent-list", active), onDock: visible => pi.events.emit("ud:agent-dock", visible), onWorkflowCoverageChange:');
       // Keep the background panel compact by default. Respect an explicit opt-out.
       replace("config.asyncWidgetCollapsed === true", "config.asyncWidgetCollapsed !== false");
       replace('args.agent || "?"',
@@ -134,6 +134,16 @@ export async function buildTeam(root) {
         'fit(this.theme.fg("dim", !this.promptAuditOpen && selected?.kind === "foreground-active" ? inspectorHints(this.keybindings, innerWidth, position) : footer), innerWidth)');
     }],
     ["src/tui/fleet-status.js", (_, replace) => {
+      // Visibility, folding and keyboard focus are independent. Only focus
+      // should disable the editor hints or let arrows navigate the roster.
+      replace("    widgetRegistered = false;", `    dockVisible = false;
+    get widgetRegistered() { return this.dockVisible; }
+    set widgetRegistered(value) {
+        if (value === this.dockVisible) return;
+        this.dockVisible = value;
+        this.onDock?.(value);
+    }
+    folded = false;`);
       replace("    active = false;", `    focused = false;
     get active() { return this.focused; }
     set active(value) {
@@ -141,7 +151,28 @@ export async function buildTeam(root) {
         this.focused = value;
         this.onFocus?.(value);
     }`);
-      replace("this.placement = options.placement", "this.onFocus = options.onFocus; this.placement = options.placement");
+      replace("this.placement = options.placement", "this.onFocus = options.onFocus; this.onDock = options.onDock; this.placement = options.placement");
+      // The renderer and the workflow coverage check must use the same
+      // viewport, including the first frame following a terminal resize.
+      replace("    maxAgentRows;", "    get maxAgentRows() { return agentPageSize(this.tui?.terminal?.rows); }");
+      replace("this.maxAgentRows = options.maxAgentRows ?? MAX_AGENT_ROWS;", "");
+      replace("this.entries = collectFleetStatusEntries(this.state);", `this.entries = collectFleetStatusEntries(this.state);
+        if (!this.entries.length) this.folded = false;`);
+      replace("this.active && !this.inspectorOpen", "!this.folded && !this.inspectorOpen");
+      replace("if (!this.active)\n            this.clearWorkflowCoverage();", "if (this.folded)\n            this.clearWorkflowCoverage();");
+      replace("active: this.active,", "active: this.active, folded: this.folded, rows: this.maxAgentRows,");
+      replace("this.entries.map((entry) => this.active", "this.entries.map((entry) => !this.folded");
+      replace('if (!this.active) {\n            const activates', `if (matchesKey(data, "f4")) {
+            this.folded = !this.folded;
+            this.deactivate();
+            return { consume: true };
+        }
+        if (!this.active) {
+            const activates`);
+      replace("this.active = true;", "this.folded = false; this.active = true;");
+      replace("if (!this.active) {\n            this.clearWorkflowCoverage();", `if (this.folded || !this.entries.length) {
+            this.clearWorkflowCoverage();
+            if (this.entries.length) return [agentHeader(theme, width, this.entries.length, {folded:true, editing:!!this.ctx?.ui.getEditorText()})];`);
       // Use the short label the caller supplied. Descriptions also contain
       // internal workflow IDs and are unsuitable for the selection list.
       replace("agent: child.agent,", "agent: child.agent, displayLabel: agentLabel(child.taskLabel),");
@@ -153,21 +184,23 @@ export async function buildTeam(root) {
             return { data: data.slice(1) };
         }
         if (matchesKey(data, "escape")) {`);
-      replace("↑↓/jk select · enter inspect · esc back", "上下键 选择   Enter 查看   Esc 返回");
+      replace('const lines = [truncateToWidth(`  ${theme.fg("dim", "↑↓/jk select · enter inspect · esc back")}`, width), ""];',
+        'const lines = [];');
+      replace('lines.push(truncateToWidth(`  ${this.bullet(0, selectedIndex, theme)} main`, width));',
+        'if (this.active) lines.push(truncateToWidth(`  ${this.bullet(0, selectedIndex, theme)} 主会话`, width));');
+      replace('if (start > 0)\n            lines.push(rightAlign("", theme.fg("dim", `↑ ${start} more`), width));',
+        `const range = start || hiddenBelow ? (start + 1) + "–" + (start + visibleCount) + "/" + tree.length : "";
+        lines.unshift(agentHeader(theme, width, this.entries.length, {focused:this.active, range, editing:!!this.ctx?.ui.getEditorText()}));`);
+      replace('if (hiddenBelow > 0)\n            lines.push(rightAlign("", theme.fg("dim", `↓ ${hiddenBelow} more`), width));', "");
+      replace("const label = entry.displayLabel ?? entry.agent;", `if (!unclipped && !entry.surface && !entry.external && !entry.workflowWrapper)
+            return agentRow(entry, rosterIndex, rosterIndex === selectedIndex, theme, width, branch);
+        const label = entry.displayLabel ?? entry.agent;`);
       replace('theme.fg("accent", ">")', 'theme.fg("accent", "●")');
-      replace("this.bullet(0, selectedIndex, theme)} main", "this.bullet(0, selectedIndex, theme)} 主会话");
       replace("const agent = entry.modelThinking ? `${label} (${entry.modelThinking})` : label;",
         'const agent = rosterIndex + ". " + label;');
       replace("${entry.state}${checklist}", "${agentStatus(entry.state)}${checklist}");
       replace("entry.external ? formatFleetElapsed(elapsed)", "entry.external || !entry.tokens ? formatFleetElapsed(elapsed)");
-      // The transcript owns progress. Keep the native keyboard inspector and
-      // its full focused view, without a second set of counters in the footer.
-      replace('const detail = [showNativeSummary ? usage : undefined, "↓/← to inspect"].filter(Boolean).join(" · ");',
-        `if (!panes && !workEntries.some(entry => entry.external)) {
-                if (this.ctx?.ui.getEditorText()) return [];
-                return [truncateToWidth(" " + theme.fg("dim", "下方向键  查看子代理列表"), width)];
-            }
-            const detail = [showNativeSummary ? usage : undefined, "↓/← to inspect"].filter(Boolean).join(" · ");`);
+      replace('showNativeSummary ? usage : undefined, "↓/← to inspect"', "showNativeSummary ? usage : undefined");
     }],
     ["src/extension/doctor.js", (_, replace) => {
       replace("const configured = resolveMaxSubagentSpawnsPerRun(input.config.maxSubagentSpawnsPerRun);",
@@ -315,7 +348,7 @@ export async function resolveWorkflowChatProgress(input) {`);
           });
           adapters.delete(file);
           if (file.startsWith("src/tui/"))
-            source = 'import { answerText, agentLabel, agentStatus, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
+            source = 'import { answerText, agentLabel, agentStatus, agentPageSize, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
           source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;

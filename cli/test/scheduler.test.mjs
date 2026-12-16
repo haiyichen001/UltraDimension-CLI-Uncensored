@@ -3,10 +3,157 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerHooks } from "node:module";
+import { stripVTControlCharacters as plain } from "node:util";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { team } from "../lib/team.mjs";
+import { delegation } from "../suite/delegation.ts";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
 import { inheritSession, withParent } from "../suite/parent-session.mjs";
+
+test("interactive delegation backgrounds only managed launches and scopes waits to the submitting turn", () => {
+  const hooks = {};
+  const sourceInfo = {path:join(getAgentDir(),"extensions","ud-team","index.ts")};
+  const tools = [
+    {name:"subagent",sourceInfo,parameters:{}},
+    {name:"renamed_wait",sourceInfo,parameters:{properties:{id:{},all:{},nonBlocking:{}}}},
+  ];
+  let foreground = false;
+  delegation({
+    registerFlag:name=>assert.equal(name,"ud-foreground"),
+    getFlag:()=>foreground,
+    getActiveTools:()=>["subagent"],
+    getAllTools:()=>tools,
+    on:(name,handler)=>{hooks[name]=handler;},
+  });
+  const ctx = {mode:"tui"};
+  const start = (customType)=>hooks.before_agent_start({
+    systemPromptOptions:{selectedTools:["subagent"],sections:{}},
+    messageType:customType?"custom":"user",message:{customType},
+  },ctx);
+  const call = input=>hooks.tool_call({toolName:"subagent",input},ctx);
+  const launch = (args,overrides={})=>{
+    const call = {type:"toolCall",name:"subagent",arguments:args,...overrides};
+    const message = {role:"assistant",stopReason:"toolUse",content:[call]};
+    return hooks.message_end({message},ctx)?.message.content[0].arguments;
+  };
+  const wait = input=>hooks.tool_call({toolName:"renamed_wait",input},ctx);
+  const single = {agent:"reviewer",task:"check"};
+  start();
+  assert.deepEqual(launch(single),{...single,async:true});
+  assert.equal(wait({all:true}).block,true);
+  assert.equal(wait({id:"one",nonBlocking:true}),undefined);
+  assert.equal(hooks.tool_call({toolName:"bg_wait",input:{all:true}},ctx),undefined);
+  hooks.agent_settled();
+  assert.equal(wait({all:true}),undefined);
+  start();
+  const chain = {chain:[single,{...single,task:"verify"}],async:false};
+  assert.deepEqual(launch(chain),{...chain,async:true});
+  assert.equal(chain.async,false);
+  assert.equal(single.async,undefined);
+  hooks.turn_end({toolResults:[{toolName:"subagent",isError:true,details:{}}]});
+  assert.equal(call(single),undefined);
+  hooks.turn_end({toolResults:[{toolName:"subagent",details:{mode:"management",asyncId:"one"}}]});
+  assert.equal(call(single),undefined);
+  hooks.turn_end({toolResults:[{toolName:"subagent",details:{mode:"workflow",asyncId:"one"}}]});
+  assert.equal(call({...single,task:"another"}).terminate,true);
+  assert.equal(call({action:"status"}).terminate,true);
+  assert.equal(call({action:"stop",id:"one"}),undefined);
+  start("subagent-notify");
+  assert.equal(call(single).terminate,true);
+  hooks.message_end({message:{role:"user"}},ctx);
+  assert.equal(call(single),undefined);
+  assert.equal(call({action:"status"}),undefined);
+  assert.equal(call({action:"status",id:"one"}).terminate,true);
+  start();
+  for (const action of ["stop","status","list","resume"])
+    assert.equal(launch({action,id:"one",...single}),undefined);
+  assert.equal(launch({...single,async:"invalid"}),undefined);
+  assert.equal(launch(single,{argumentsError:"invalid"}),undefined);
+  assert.equal(launch(single,{namespace:"external"}),undefined);
+  for (const mode of ["print","json","sdk"]) {
+    ctx.mode=mode;
+    start();
+    assert.equal(launch(single),undefined);
+  }
+  ctx.mode="tui";
+  foreground=true;
+  start();
+  assert.equal(launch({...single,async:false}),undefined);
+  foreground=false;
+  tools[0].sourceInfo={path:join(getAgentDir(),"extensions","other","index.ts")};
+  start();
+  assert.equal(launch(single),undefined);
+  assert.equal(wait({all:true}),undefined);
+});
+
+test("the shipped fleet widget shows 20 agents, folds independently of focus and follows selection", async t => {
+  // Inspect the actual adapted class without exposing a test API in the CLI.
+  const runtime = new URL("../team-runtime.mjs", import.meta.url).href;
+  const hook = registerHooks({load(url, ctx, next) {
+    const loaded = next(url, ctx);
+    return url === runtime ? {...loaded, source:loaded.source + "\nexport { SubagentFleetStatus };"} : loaded;
+  }});
+  const { SubagentFleetStatus } = await import(runtime).finally(() => hook.deregister());
+  const activeChildren = new Map();
+  const state = {foregroundControls:new Map([["batch",{runId:"batch", activeChildren}]]), asyncJobs:new Map()};
+  const start = Date.now();
+  for (let i=0;i<20;i++) activeChildren.set(i,{
+    agent:"reviewer", index:i, taskLabel:"检查任务"+i, tokens:205500, window:34400, startedAt:start-273000+i,
+  });
+  const noop = () => {};
+  let draft = "", widget, key, inspected;
+  const tui = {terminal:{rows:35}, requestRender:noop,
+    focusedComponent:{render:noop, invalidate:noop, handleInput:noop, getText:noop, setText:noop}};
+  const ui = {
+    getEditorText:() => draft,
+    onTerminalInput(fn) { key = fn; return noop; },
+    setWidget(_, create, options) {
+      if (create) assert.equal(options.placement, "belowEditor");
+      widget = create?.(tui, {fg:(_,s) => s});
+    },
+  };
+  const visible = [], focus = [];
+  const fleet = new SubagentFleetStatus(state, id => { inspected = id; },
+    {onDock:value => visible.push(value), onFocus:value => focus.push(value)});
+  t.after(() => fleet.dispose());
+  fleet.setContext({hasUI:true, ui});
+  const render = () => widget.render(110).map(plain);
+  const down = "\x1b[B", f4 = "\x1bOS";
+  assert.equal(render().length,21);
+  assert.match(render()[0],/下方向键.*F4 收起/);
+  assert.match(render()[20],/20\. 检查任务19.*↓ 34\.4k window · 205\.5k spent$/);
+  assert.deepEqual(visible,[true]);
+  assert.deepEqual(focus,[]);
+  draft = "中文草稿";
+  assert.equal(key(down),undefined);
+  assert.doesNotMatch(render()[0],/方向键/);
+  assert.deepEqual(key(f4),{consume:true});
+  assert.equal(render().length,1);
+  assert.match(render()[0],/20.*F4 展开/);
+  assert.equal(draft,"中文草稿");
+  draft = "";
+  tui.terminal.rows = 18;
+  key(down);
+  for (let i=0;i<20;i++) key(down);
+  assert.match(render()[0],/13–20\/20.*Esc 返回/);
+  assert.match(render().at(-1),/● .*20\. 检查任务19/);
+  key("\r");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inspected,"foreground-active:batch:19");
+  assert.deepEqual(key("\x1b中"),{data:"中"});
+  assert.deepEqual(focus,[true,false]);
+  key(f4);
+  activeChildren.clear();
+  fleet.refresh();
+  assert.equal(widget,undefined);
+  assert.equal(key(f4),undefined);
+  activeChildren.set(0,{agent:"reviewer",index:0,startedAt:start});
+  fleet.refresh();
+  assert.equal(render().length,2);
+  assert.equal(visible.at(-1),true);
+});
 
 test("webresearch respects parent permissions and existing user roles", () => {
   const base={name:"researcher",source:"builtin",systemPrompt:"Research"};

@@ -29,6 +29,8 @@ const transport = async (input,init={}) => {
   const event=(type,fields={})=>chunks.push("event: "+type+"\ndata: "+JSON.stringify({type,...fields})+"\n\n");
   const data=obj=>chunks.push("data: "+JSON.stringify(obj)+"\n\n");
   if (url.pathname.endsWith("/chat/completions")) {
+    if (process.env.UD_TEST_OVERFLOW)
+      return Response.json({error:{message:process.env.UD_TEST_OVERFLOW,type:"invalid_request_error"}},{status:400});
     data({id:"msg",object:"chat.completion.chunk",choices:[{index:0,delta:{role:"assistant",content:process.env.UD_TEST_REPLY??"SAMPLE_OK"},finish_reason:"stop"}]});
     chunks.push("data: [DONE]\n\n");
   } else if (url.pathname.endsWith("/messages")) {

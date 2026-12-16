@@ -49,13 +49,17 @@ test("Windows 启动器分开处理 UTF-8 字节流和 PowerShell 对象管道",
   const {prefix}=sandbox(t);
   const script=join(prefix,"ud.ps1");
   const refresh=join(prefix,"refresh.mjs");
-  writeFileSync(refresh,'if(process.argv.includes("login"))process.stdin.pipe(process.stdout);');
+  writeFileSync(refresh,'if(process.argv.includes("login"))process.stdin.pipe(process.stdout);if(process.argv.includes("errors"))console.log("local");');
   writeFileSync(script,powerShellLauncher(refresh,'node --version'));
   writeFileSync(join(prefix,"pi.ps1"),[
     'if ($MyInvocation.ExpectingInput) { $input | node -e "process.stdin.pipe(process.stdout)" }',
     'else { node -e "process.stdin.pipe(process.stdout)" }',
   ].join("\n"));
   const text="只输出下面两项之和，不加单位。18 + 24\n第二行";
+  const errors = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", script, "errors", "--json"],
+    { encoding:"utf8", input:"should not reach Pi", windowsHide:true, timeout:15000 });
+  assert.equal(errors.status, 0, errors.stderr);
+  assert.equal(errors.stdout.trim(), "local");
   for (const command of ["-p","login"]) {
     for (const pipe of [true,false]) {
       const args=pipe ? ["-Command","$env:UD_SAMPLE | & $env:UD_SHIM "+command] : ["-File",script,command];
