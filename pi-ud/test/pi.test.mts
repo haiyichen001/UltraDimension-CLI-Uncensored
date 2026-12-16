@@ -105,6 +105,25 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
+test("推理后正常停止却无正文时，只能沿用已取得的结果补答一次", () => {
+  const result=run(task,[],false,true,["@read","@empty","已核对 419。"]);
+  assert.equal(result.requests.length,3);
+  assert.equal(result.requests[2].tools,undefined);
+  assert.doesNotMatch(JSON.stringify(result.requests[2]),/UNFINISHED_REASONING/);
+  assert.equal(result.report.issues[0].code,"empty");
+  assert.equal(result.report.answered,1);
+  const repeated=run(question,[],false,false,["@empty","@empty"],"text",1);
+  assert.equal(repeated.requests.length,2);
+  assert.match(repeated.stderr,/没有返回正文/);
+});
+test("唯一启用的工具按声明名称进入 Pi 原生校验与执行", () => {
+  const { events, report } = run(task, [], false, true, ["@case", "结果为 419。"]);
+  const results = events.filter(e => e.type === "tool_execution_end");
+  assert.deepEqual(results.map(e => e.toolName), ["read"]);
+  assert.equal(results[0].isError, false);
+  assert.match(JSON.stringify(results[0].result), /Verified read token 419/);
+  assert.equal(report.count, 0);
+});
 test("同一请求内的 HTTP 限流重试按一次错误和一次最终回复统计", () => {
   const { report } = run(question, [], false, false, ["限流重试成功"]);
   assert.equal(report.count, 1);

@@ -206,11 +206,17 @@ test("Pi Web 事件及权限", { skip: !home }, async (t) => {
   });
   await t.test("明确禁止联网时本轮工具都不查询", async () => {
     start("检查代码，不要联网");
+    const payload={tools:["edit","web_search","docs_lookup","web_save"]};
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit"]);
     assert.ok(handlers.tool_call({ toolName: "docs_lookup" }).block);
     assert.ok(handlers.tool_call({ toolName: "web_search" }).block);
     await assert.rejects(tools.docs_lookup.execute("x", { topic: "Object.keys" }), /未开放/);
     start("如果不会就上网查");
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit","web_search","docs_lookup"]);
+    handlers.tool_call({toolName:"web_search",input:{}});
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["web_search","docs_lookup"]);
+    assert.ok(handlers.tool_call({toolName:"edit"}).block);
   });
   await t.test("明确联网却没查时最多补提醒一次", () => {
     start("请上网查发布日期");

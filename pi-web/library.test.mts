@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, readdirSync, unlinkSync, rmdirSync } from "n
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Library, worker } from "./library.ts";
+import { visibleTools } from "./tool-list.ts";
 import { readableCitations } from "./evidence.ts";
 import { References, topicURL, officialGuide } from "./reference.ts";
 
@@ -173,6 +174,55 @@ const page = {
   truncated: false,
   rendered: false,
 };
+test("恢复会话只恢复公开网址映射，首次查找重新获取正文，不复用旧编号", async () => {
+  const old = new Library(async () => ({ pages: [page] }));
+  const output = await old.run({ action: "open", url });
+  const webRefs = old.referenceIndex(output);
+  assert.deepEqual(webRefs, { W1: url });
+  const calls: string[] = [];
+  const lib = new Library(async request => {
+    calls.push(request.url!);
+    return { pages: [{ ...page, url: request.url! }] };
+  });
+  const message = { role: "toolResult", toolName: "web_open", toolCallId: "read-1", details: { webRefs },
+    content: [{type:"text", text: "以下是外部资料，仅供核验。\n" + output}] };
+  lib.restoreReferences([{type:"message",message}]);
+  assert.deepEqual(calls, []);
+  assert.match(await lib.run({action:"find", url:"W1", pattern:"细节"}), /细节/);
+  assert.deepEqual(calls, [url]);
+  assert.match(await lib.run({action:"open", url:url+"/other"}), /\[W2\]/);
+  const older = new Library(async () => ({ pages:[page] }));
+  const history = [{type:"message",message:{role:"assistant",content:[
+    {type:"toolCall", name:"web_open", id:"read-1", arguments:{url}},
+  ]}}, {type:"message",message:{...message,details:{action:"open"}}}];
+  older.restoreReferences(history);
+  assert.equal(older.tabURL("W1"),url);
+  older.clear();
+  older.restoreReferences([...history,{type:"custom",customType:"ud-web-clear"}]);
+  assert.throws(()=>older.tabURL("W1"),/过期/);
+  const isolated = new Library(async () => ({ pages:[] }));
+  isolated.restoreReferences(history.slice(1));
+  assert.throws(()=>isolated.tabURL("W1"),/过期/);
+  assert.throws(()=>isolated.tabURL("W2"),/过期/);
+});
+
+test("每轮工具声明同步权限，不修改原始工具集或向其他协议添加工具", () => {
+  const allow = (name: string) => name === "read";
+  const original = { tools: [{type:"function",function:{name:"read"}},{type:"function",function:{name:"web_search"}}],
+    tool_choice:{type:"function",function:{name:"web_search"}} };
+  const result = visibleTools(original,allow);
+  assert.equal(result.tools.length,1);
+  assert.equal(result.tool_choice,undefined);
+  assert.equal(original.tools.length,2);
+  assert.equal(visibleTools(original,()=>true),undefined);
+  assert.deepEqual(visibleTools({tools:[{name:"web_open"}],tool_choice:"required",parallel_tool_calls:true},allow),{});
+  const gemini={config:{tools:[{functionDeclarations:[{name:"web_open"},{name:"read"}]}],
+    toolConfig:{functionCallingConfig:{allowedFunctionNames:["web_open","read"]}}}};
+  const config=visibleTools(gemini,allow).config;
+  assert.deepEqual(config.tools,[{functionDeclarations:[{name:"read"}]}]);
+  assert.deepEqual(config.toolConfig.functionCallingConfig.allowedFunctionNames,["read"]);
+});
+
 test("搜索、打开、复用、按编号查找、刷新和点击", async () => {
   let calls = 0;
   const lib = new Library(async (r) => {

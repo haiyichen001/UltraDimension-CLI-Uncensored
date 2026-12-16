@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.17.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.17.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.17.1.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.17.1.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -64,7 +64,7 @@ ud logout --provider lab
 
 - `ud models` 查看配置过的模型，星号代表默认项。`ud use` 决定新会话默认值，`--model` 只影响当次启动。会话中可用 `/model` 切换，用 `/ud status` 查看协议和能力。底层内置服务仍可用 `ud --list-models` 查看。
 - 登录时读取模型清单。如果网关没有清单，使用 `ud login --provider lab --api chat --base-url https://example.invalid/v1 --manual --model model-id`。手动登记不验证连接。再次登记可添加其他 ID。已有手动模型和暂时未列出的旧模型会保留。
-- 服务商只返回 ID 时参考内置模型目录。未知模型默认文本输入、推理关闭、工具自动、32,768 上下文和 8,192 输出上限。配合 `--model ID` 可用 `--context-window 65536 --max-output 4096 --vision on --tools off --reasoning xhigh` 指定能力。推理可选 `off`、`on` 或 `xhigh`，工具和视觉可选 `on` 或 `off`。输出上限不超过窗口的四分之一。模型不支持首选推理档位时，运行时会选择可用档位。
+- 服务商只返回 ID 时参考内置模型目录。未知模型默认文本输入、推理关闭、工具自动，单次输出预算默认 8,192。窗口未知时，UD 不写入猜测的容量，运行时由 Pi 选择默认值。配合 `--model ID` 可用 `--context-window N` 和 `--max-output N` 分别指定窗口与输出上限。已知窗口时，输出预算不超过窗口的四分之一。可选 `--vision on|off`、`--tools on|off`、`--reasoning on|off|xhigh`。模型不支持首选推理档位时，运行时会选择可用档位。
 - 远程服务要求 HTTPS。本机回环服务允许 HTTP，免认证接口可用 `--no-key`。自动化可用 `--key-stdin` 从标准输入读取密钥。每个名称绑定独立的服务地址、协议和凭据。更换地址前注销该服务，或换一个名称。`ud logout` 默认注销当前服务，其他服务的配置保留。
 - 选用远程模型会把对话和必要的工具结果发送给所选服务商。专用评测保持独立的目标校验，不会自动把评测题发送到新接入的服务。
 
@@ -93,6 +93,14 @@ ud logout --provider lab
 交互模式下，UD 在首次有效提问、之后每隔四个有效回合或明确转题时，使用当前模型并行请求一次短摘要，可能产生少量费用。请求只包含上一个标题和清理过的提问节选，最多 900 字符，不含回答、工具或附件。模型超时或标题超长时保留本地结果。设置 `UD_TITLE_MODE=local` 仅在本地提取，设为 `off` 关闭自动命名。`--offline`、`--no-session` 只用本地提取。
 
 UD 按所选模型的上下文窗口设置压缩预算，保留用户的手动设置。输入 `/ud context` 查看用量和压缩阈值。自动发现的模型清单在联网启动时每 24 小时复查，失败后等待 15 分钟再重试。`--offline` 跳过这项检查。
+
+对于 `ud login` 管理的本地或远程模型，服务端清单和用户指定上限取较小值。若请求返回 HTTP 400 并明确给出更小的上下文上限，当前请求仍由 Pi 处理压缩与恢复。下次启动或运行 `ud doctor` 时，UD 用该观测值重新计算窗口、输出和压缩预算。首条输入已超限且无法压缩时，`ud -p` 会报错并以非零状态退出。
+
+容量记录位于配置目录的 `ud/limits/`，文件名由服务名、模型、协议与地址取摘要生成。文件只含观测时间、原窗口和观测上限。观测仅在 24 小时内有效。重新登录、修改窗口或拿到更新的服务端窗口会使旧观测失效。设置 `UD_DIAGNOSTICS=0`、`--no-session` 或 `--ud-eval` 时不写入新观测。`ud errors clear` 只清除诊断日志。
+
+主会话和子任务按当前权限筛选工具声明，执行前继续校验。工具名仅在大小写差异且唯一匹配已启用工具时统一。完整的 JSON 数组和对象按声明还原，残缺的参数不执行。Windows 下 Python 管道默认使用 UTF-8，显式设置的编码优先。
+
+恢复会话时，UD 仅恢复能确认来源的公开网页编号。需要正文时重新读取，仍须满足联网和网址限制。浏览器快照、用户摘录和带敏感参数的网址不会恢复为可联网读取的引用。`/web clear` 同时阻止后续恢复已清空的编号。
 
 Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows)。已有 Python 环境可在主解释器环境安装 `uiautomation=2.0.29`。遇到需要登录或真人验证的网页，在普通浏览器中完成验证，选中正文标签并保持窗口未最小化，在 UD 中输入 `/web tab 最终HTTPS网址`。也可以让模型在终端中请求一次读取授权。快照只包含已加载的可访问文字，模型查阅时会将返回内容发给推理服务。请勿授权含有私密信息的页面。
 

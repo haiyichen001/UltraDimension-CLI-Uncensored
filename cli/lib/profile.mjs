@@ -212,6 +212,8 @@ export async function login(args) {
   p.config = {...p.config,name:id,api,baseUrl,models:p.config?.models??[]};
   (p.models.providers ??= {})[id] = p.config;
   await mergeCatalog(p,rows,pick);
+  // A new login may target a different deployment behind the same endpoint.
+  p.state.loginAt = Date.now();
   p.settings.defaultModel = pick;
   p.settings.defaultProvider = id;
   p.auth[id] = {type:"api_key",key};
@@ -225,7 +227,19 @@ export function mayRefresh(args) {
     !args.some(a => /^(?:--offline|--ud-eval|--list-models|--agent-dir|--help|-h|--version|-v|--pi-help|--provider|--model)(?:=|$)/.test(a));
 }
 
-export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, log) {
+// Load all managed models before Pi builds its registry, including models
+// selected with flags, on resume, or switched to during a session. Only the
+// default provider participates in the usual online discovery.
+export async function syncLaunch(args, options) {
+  const current = read("settings.json").defaultProvider;
+  await syncContext(mayRefresh(args), current, false, options);
+  if (!existsSync(join(agent, "ud", "limits"))) return;
+  for (const id of Object.keys(read("models.json").providers ?? {})) {
+    if (id !== current) await syncContext(false, id, false, options);
+  }
+}
+
+export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, {log, observedWindow} = {}) {
   if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) return;
   const p = profile(id);
   if (!p.state.baseUrl) {
@@ -262,6 +276,21 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
     if (!rows?.some(row=>row.id===name)) {
       state.failedAt = Date.now();
       if (last) last.failedAt = state.failedAt;
+    }
+  }
+  if (observedWindow) {
+    for (const model of config.models) {
+      const contexts = state.contexts ??= {};
+      const holder = { context: contexts[model.id] };
+      const prior = holder.context;
+      const defaults = prior?.observedBase ?? { contextWindow: model.contextWindow, maxTokens: model.maxTokens };
+      const contextWindow = prior?.window === model.contextWindow ? defaults.contextWindow : model.contextWindow;
+      const limit = observedWindow(agent, { ...model, contextWindow, provider: id,
+        baseUrl: model.baseUrl ?? config.baseUrl, api: model.api ?? config.api },
+        Math.max(state.loginAt ?? 0, prior?.windowUpdatedAt ?? 0));
+      if (!prior?.observedBase && !limit) continue;
+      applyModelContext(id, model, settings, holder, undefined, defaults, state.overrides?.[model.id], limit);
+      contexts[model.id] = holder.context;
     }
   }
   saveProfile(p);
@@ -301,15 +330,16 @@ export function signedIn() {
   return active;
 }
 
-export async function diagnostics() {
+export async function diagnostics(options) {
   const auth = signedIn();
-  const limits = await syncContext(false);
+  const limits = await syncContext(false, undefined, false, options);
   const config = read(runtime);
   const settings = read("settings.json");
   return [
     "Thinking " + (settings.defaultThinkingLevel ?? "自动"),
     ...(settings.defaultModel ? ["默认模型 " + settings.defaultProvider + "/" + settings.defaultModel] : []),
-    ...(limits ? ["上下文 " + limits.contextWindow + " tokens · 单次输出上限 " + limits.maxTokens] : []),
+    ...(limits ? ["上下文 " + (limits.contextWindow ? limits.contextWindow + " tokens" : "未知（使用 Pi 默认值）") +
+      " · 单次输出上限 " + limits.maxTokens] : []),
     ...Object.entries(read("ud/components.json")).map(([name,version])=>name.replace(/^pi-/, "")+" "+version),
     "默认服务 " + (auth ? "已配置" : "未配置，运行 ud login"),
     "UD Web " + (config.python ? existsSync(config.python) ? "已配置" : "缺少解释器" : "可选，运行 ud web install")

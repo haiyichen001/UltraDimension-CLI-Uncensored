@@ -3,6 +3,7 @@
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { diagnostics, errorCommand } from "./errors.mjs";
+import { observedWindow } from "./runtime.mjs";
 
 const args = process.argv.slice(2);
 const custom = process.env.PI_CODING_AGENT_DIR && resolve(process.env.PI_CODING_AGENT_DIR);
@@ -38,9 +39,10 @@ UD CLI 开源仓库  ${profile.pkg.repository.url}
     } else {
       profile.migrateProviderState();
       if (args[0] === "doctor")
-        console.log(["UltraDimension " + profile.pkg.version, "Node " + process.version, ...await profile.diagnostics()].join("\n"));
+        console.log(["UltraDimension " + profile.pkg.version, "Node " + process.version, ...await profile.diagnostics({observedWindow})].join("\n"));
       else if (command) await profile.modelCommand(args);
-      else if (!custom && profile.mayRefresh(args)) await profile.syncContext(true, undefined, false, log);
+      else if (!args.some(a => /^--(?:agent-dir|ud-eval)(?:=|$)/.test(a)))
+        await profile.syncLaunch(custom ? ["--offline"] : args, {log, observedWindow});
     }
   } catch(error) {
     if (args[0] !== "errors") log.record(command && args[0] !== "doctor" ? "models" : "cli", error);

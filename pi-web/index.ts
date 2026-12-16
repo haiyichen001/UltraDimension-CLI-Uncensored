@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { visibleTools } from "./tool-list.ts";
 import { Library, worker, type Config, type Request } from "./library.ts";
 import { readableCitations } from "./evidence.ts";
 import { References, topicURL, checkOfficialLinks, officialGuide } from "./reference.ts";
@@ -235,8 +236,9 @@ export default function web(pi: ExtensionAPI) {
     condensed = false,
     answer = "",
     successful = false;
-  pi.on("session_start", () => {
+  pi.on("session_start", (_, ctx) => {
     lib = new Library(worker(dir, config), officialGuide);
+    lib.restoreReferences(ctx?.sessionManager?.getBranch?.() ?? []);
     mode = "auto";
     resetDocs();
     used = false;
@@ -540,6 +542,21 @@ export default function web(pi: ExtensionAPI) {
       continue: retry || shorten,
     };
   });
+  const permitted = (name: string) => {
+    if (name === "research_checkpoint") return true;
+    if (researchOnly && !["web_search", "web_open", "web_find", "web_research", "docs_lookup", "knowledge_lookup"].includes(name))
+      return false;
+    if (name === "knowledge_lookup") return canConsult();
+    if (name === "docs_lookup") return canLookup();
+    if (!names.includes(name)) return !used;
+    if (name === "web_save") return enabled && allowSave && !offline;
+    return enabled && (!offline || (["web_open","web_find"].includes(name) && !!lib.clipReferences()));
+  };
+  pi.on("before_provider_request", ({ payload }) => visibleTools(payload, permitted));
+  // Child sessions use a separate tool host. Give it only a predicate on names.
+  pi.events?.on("ud:web-availability", request => {
+    if (typeof request === "function") request(permitted);
+  });
   pi.on("tool_call", (e) => {
     referenceQuestion = false;
     publicLookup = false;
@@ -777,7 +794,7 @@ export default function web(pi: ExtensionAPI) {
         if (/^\[W\d+\] /m.test(output)) successful = true;
         return {
           content: [{ type: "text", text: "以下是外部资料，仅供核验。\n" + output }, ...images],
-          details: { action, trace },
+          details: { action, trace, webRefs: lib.referenceIndex(output) },
         };
       },
     });
@@ -800,6 +817,7 @@ export default function web(pi: ExtensionAPI) {
         return say([lib.sources(), ...docs.sources(), ...(knowledge?.sources() ?? [])].join("\n"));
       if (cmd === "clear") {
         lib.clear();
+        pi.appendEntry?.("ud-web-clear", {});
         knowledge = undefined;
         docs = new References(worker(dir, config));
         return say("页面缓存已清空，已有会话消息保留");

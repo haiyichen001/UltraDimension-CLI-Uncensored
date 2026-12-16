@@ -102,6 +102,13 @@ export default function fixture(pi: ExtensionAPI) {
           await options?.onProviderStreamEvent?.({ choices: [{ finish_reason: "content_filter" }] }, model);
           await options?.onProviderStreamEvent?.({ usage: { total_tokens: 9 } }, model);
         }
+        if (step === "@empty") {
+          message.content = [{type:"thinking", thinking:"UNFINISHED_REASONING"}];
+          stream.push({type:"start",partial:message});
+          stream.push({type:"done",reason:"stop",message});
+          stream.end();
+          return;
+        }
         if (step?.startsWith("@limit")) {
           message.stopReason = "length";
           message.rawStopReason = "length";
@@ -183,7 +190,7 @@ export default function fixture(pi: ExtensionAPI) {
                   : {
                       type: "toolCall" as const,
                       id: "call_sample_" + turn,
-                      name: "read",
+                      name: step === "@case" ? "Read" : "read",
                       arguments: {
                         path: step === "@error" ? "absent.txt" : step === "@other" ? "other.txt" : "sample.txt",
                         ...(step === "@line" ? { offset: turn, limit: 1 } : {}),

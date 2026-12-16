@@ -10,6 +10,7 @@ import {
 import { appendFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isContextOverflow } from "@earendil-works/pi-ai";
 import { spawn } from "node:child_process";
 import { Work, workInstructions, testFailureText, localReference } from "./work.ts";
 import { incompleteOutput, reduceReasoning } from "./output.ts";
@@ -22,6 +23,7 @@ import { registerVerify } from "./verify-tool.ts";
 import { registerPatch } from "./patch.ts";
 import { directApi, registerDirect } from "./direct.ts";
 import { diagnostics, errorReport, formatReport, modelTag, observeFatalErrors } from "./errors.mjs";
+import { learnWindow, toolContract } from "./runtime.mjs";
 import {
   provider,
   isUdModel,
@@ -72,6 +74,7 @@ type Turn = {
   startEntry: string | null;
   compactions: number;
   compactFailure?: string;
+  overflow?: boolean;
   requestErrors: number;
   responseStatus?: number;
   verdict?: Verdict;
@@ -151,6 +154,10 @@ function toolsDisabled(model: ExtensionContext["model"]) {
 }
 
 export default async function init(pi: ExtensionAPI) {
+  // Git Bash pipes on Windows otherwise inherit the legacy console code page.
+  // Restrict the default to Python's standard streams and respect user choices.
+  if (process.platform === "win32" && process.env.PYTHONUTF8 === undefined)
+    process.env.PYTHONIOENCODING ??= "utf-8";
   await registerDirect(pi, getAgentDir(), getPackageDir());
   const browserIssue = registerBrowser(pi, getAgentDir());
   const reprobeIssue = registerReprobe(pi);
@@ -346,7 +353,7 @@ export default async function init(pi: ExtensionAPI) {
       if (m.role === "custom" && m.customType === "ud-output-recovery")
         return i > latest && !all.slice(i + 1).some(next => next.role === "assistant");
       if (m.role === "assistant" && !m.content.length &&
-          (m.stopReason === "length" || m.stopReason === "toolUse")) return false;
+          (m.stopReason === "length" || m.stopReason === "toolUse" || m.stopReason === "stop")) return false;
       if (i < latest) return m.role !== "custom" || !["ud-continue", "ud-paused", "pi-knowledge"].includes(m.customType);
       if (!work.local || work.interrupted || !autoContinue) return true;
       const next = all[i + 1];
@@ -729,6 +736,8 @@ export default async function init(pi: ExtensionAPI) {
     if (toolResults.length) run?.loop?.record(message.content.filter(b => b.type === "toolCall"), toolResults);
     return recoverOutput(event, ctx);
   });
+  // Compare repeated failures before projecting guidance onto the last result.
+  toolContract(pi);
   pi.on("message_end", ({ message }, ctx) => {
     if (!run) return;
     // Steering messages can start a new objective inside a running agent.
@@ -753,6 +762,7 @@ export default async function init(pi: ExtensionAPI) {
     }
     if (message.role !== "assistant") return;
     run.pendingOutput = undefined;
+    run.overflow = message.stopReason === "error" && isContextOverflow(message);
     run.tokens += message.usage?.totalTokens ?? 0;
     const text = message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
     const verdict = run.verdict ?? verdictOf({ rawStopReason: message.rawStopReason }, message.provider, run.responseStatus);
@@ -774,6 +784,7 @@ export default async function init(pi: ExtensionAPI) {
       run.last = assess("", message.stopReason);
       if (message.stopReason === "error") {
         report(ctx, "model", message.errorMessage, { status: run.responseStatus });
+        if (canLog(ctx)) learnWindow(getAgentDir(), ctx.model, message, run.responseStatus);
         run.requestErrors++;
         run.lastRequestError = failureKind(message.errorMessage);
         run.last.reason = run.lastRequestError;
@@ -784,7 +795,8 @@ export default async function init(pi: ExtensionAPI) {
     const calls = message.content.filter(b => b.type === "toolCall");
     const issue = incompleteOutput(message);
     if (issue && run.work && !run.reviewed && !pi.getActiveTools().includes("experiment") && !process.env.PI_SUBAGENT_CHILD) {
-      report(ctx, "model", undefined, { reason: issue.label === "truncated" ? "truncated" : "invalid" });
+      const empty = issue.label === "error" && !calls.length;
+      report(ctx, "model", undefined, { reason: issue.label === "truncated" ? "truncated" : empty ? "empty" : "invalid" });
       run.last = issue;
       run.phase = issue.reason;
       // An incomplete batch is indivisible, even if some arguments happen
@@ -792,9 +804,10 @@ export default async function init(pi: ExtensionAPI) {
       const content = message.content.filter(b => b.type === "text");
       const pause = run.work.outputPause(autoContinue);
       if (!pause) {
+        if (empty) run.work.textOnly = true;
         run.pendingOutput = {
           issue, text: text.trim(), tools: calls.length > 0,
-          thinking: issue.label === "truncated" && !text.trim() && !calls.length &&
+          thinking: !text.trim() && !calls.length &&
             ((message.usage.reasoning ?? 0) > 0 || message.content.some(b => b.type === "thinking")),
         };
         if (!calls.length) return { message: { ...message, content } };
@@ -944,6 +957,14 @@ export default async function init(pi: ExtensionAPI) {
             ? "已暂停"
             : labels[t.last.label];
     t.first ??= t.last;
+    // Pi omits an overflowing attempt before preparing compaction. On a
+    // short history there may be nothing to compact and no assistant message
+    // left for print mode to inspect. Never report an empty success to a pipe.
+    if (ctx.mode === "print" && t.last.label === "error" && t.overflow &&
+        ctx.sessionManager.buildSessionProjection().messages.at(-1)?.role !== "assistant") {
+      process.stderr.write("UD 上下文超限，未能自动恢复。请缩短输入或选择更大窗口的模型。\n");
+      process.exitCode ||= 1;
+    }
     if (t.hasDiagnostics) {
       const label = t.last.label;
       log.settle(t.id, label === "aborted" ? "cancelled" : label === "answer" ? "answered" :

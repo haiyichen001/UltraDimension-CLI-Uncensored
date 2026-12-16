@@ -333,6 +333,7 @@ function find(e: Entry, r: Request, misses: Set<string>) {
 export class Library {
   private entries = new Map<string, Entry>();
   private next = 1;
+  private restored = new Map<string, string>();
   // Page bodies are bounded. Keep the lighter citation record for the whole
   // session so evicting a large page doesn't invalidate W1 in a long task.
   private records = new Map<
@@ -539,6 +540,7 @@ export class Library {
   }
   clear() {
     this.entries.clear();
+    this.restored.clear();
     this.records.clear();
     this.failures.clear();
     this.pending.clear();
@@ -546,6 +548,61 @@ export class Library {
     this.latest = [];
     this.lastSearch = [];
     this.epoch++;
+  }
+  // Recover identifiers, never page bodies or evidence. An online open/find
+  // must pass the ordinary URL checks and read the source again.
+  referenceIndex(output: string) {
+    const refs: Record<string, string> = {};
+    for (const [, id] of output.matchAll(/^\[(W\d{1,8})\] /gm)) {
+      const entry = this.records.get(id);
+      if (!entry || entry.page?.browserTab || entry.page?.userCopy) continue;
+      try { refs[id] = this.tabURL(entry.url); } catch { /* do not persist sensitive URLs */ }
+    }
+    return refs;
+  }
+  restoreReferences(branch: readonly { type: string; customType?: string; message?: unknown }[]) {
+    const urls = new Map<string, string>();
+    const remember = (id: string, url: unknown) => {
+      if (!/^W[1-9]\d{0,7}$/.test(id)) return;
+      this.next = Math.max(this.next, Number(id.slice(1)) + 1);
+      if (typeof url !== "string" || !URL.canParse(url)) return;
+      try {
+        const value = this.tabURL(url);
+        if (this.restored.has(id) && this.restored.get(id) !== value) this.restored.set(id, "");
+        else this.restored.set(id, value);
+      } catch { /* ineligible for restoration */ }
+    };
+    for (const entry of branch) {
+      if (entry.type === "custom" && entry.customType === "ud-web-clear") {
+        this.restored.clear();
+        urls.clear();
+      }
+      if (entry.type !== "message") continue;
+      const m = entry.message as {role?: string; toolName?: string; toolCallId?: string; isError?: boolean;
+        content?: {type:string; text?:string; name?:string; id?:string; arguments?:{tab?:unknown;url?:unknown}}[];
+        details?: {webRefs?: Record<string, unknown>}};
+      if (!Array.isArray(m?.content)) continue;
+      if (m.role === "assistant") {
+        for (const call of m.content) {
+          if (call?.type === "toolCall" && call.id && ["web_open","web_find"].includes(call.name ?? "") &&
+              !call.arguments?.tab && typeof call.arguments?.url === "string")
+            urls.set(call.id, call.arguments.url);
+        }
+      }
+      if (m.role !== "toolResult" || !m.toolName?.startsWith("web_") || m.isError) continue;
+      const text = m.content.find(c => c?.type === "text")?.text;
+      if (typeof text !== "string") continue;
+      for (const [, id] of text.matchAll(/^\[(W\d{1,8})\] /gm)) remember(id, undefined);
+      if (m.details?.webRefs) {
+        for (const [id, url] of Object.entries(m.details.webRefs)) remember(id, url);
+      } else {
+        // Legacy sessions have no structured index. Only bind the leading
+        // result to its own original direct URL, never to text in the page.
+        const first = /^以下是外部资料，仅供核验。\n\[(W\d+)\] [^\n]*\n([^\n]+)\n([^\n]*)/.exec(text);
+        if (first && m.toolCallId && first[2] === urls.get(m.toolCallId) && /读取时间/.test(first[3]) &&
+            !/快照|摘录/.test(first[3])) remember(first[1], first[2]);
+      }
+    }
   }
   references() {
     const active = (ids: string[]) => ids.filter((id) => this.entries.has(id)).join(", ");
@@ -652,7 +709,9 @@ export class Library {
     if (!entry && record?.page?.browserTab) throw Error("浏览器快照已移出缓存，请重新使用 /web tab。");
     if (!entry && record && !m[2])
       return { entry: { id, url: record.url, title: record.title } as Entry, url: record.url };
-    if (!entry) throw Error("编号已过期或不存在，请提供网页地址");
+    const restored = this.restored.get(id);
+    if (!entry && !m[2] && restored) return { entry: { id, url: restored, title: "" } as Entry, url: restored };
+    if (!entry) throw Error("编号已过期或不存在，请使用经核对的完整网页地址重新读取，不要猜测编号");
     if (!m[2]) return { entry, url: entry.url };
     const link = entry.page?.links[Number(m[2]) - 1];
     if (!link) throw Error("链接编号不存在");

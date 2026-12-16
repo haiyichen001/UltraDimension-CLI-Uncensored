@@ -127,6 +127,7 @@ test("Pi native compaction uses the selected model budget and honors user settin
   assert.equal(shouldCompact(24577,model.contextWindow,policy()),true);
   assert.equal(SettingsManager.inMemory(settings).getCompactionSettings({provider:"another",id:"test"}).reserveTokens,16384);
   assert.equal(endpointLimits({context_length:-1,max_tokens:12,contextWindow:1.1}).contextWindow,undefined);
+  assert.equal(endpointLimits({n_ctx:"48000",context_length:"64000",context_window:"unknown"}).contextWindow,48000);
   sync({id:"test",context_length:1_048_576,top_provider:{context_length:131072},max_output_tokens:8192});
   assert.equal(model.contextWindow,131072);
   assert.equal(model.maxTokens,8192);
@@ -169,7 +170,9 @@ test("login verifies destination and catalog, Pi RPC loads UD and xhigh, logout 
   const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   const state = replies.find(r=>r.command==="get_state").data;
   assert.equal(state.model.provider,"ud-custom");
-  assert.equal(state.model.contextWindow,32768);
+  assert.equal(read("models.json").providers["ud-custom"].models[0].contextWindow,undefined);
+  assert.match(run(["doctor"]),/上下文 未知/);
+  assert.ok(Number.isSafeInteger(state.model.contextWindow) && state.model.contextWindow > 0);
   assert.equal(state.model.maxTokens,8192);
   assert.equal(state.thinkingLevel,"xhigh");
   const commands=replies.find(r=>r.command==="get_commands").data.commands.map(c=>c.name);

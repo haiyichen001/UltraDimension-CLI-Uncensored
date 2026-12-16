@@ -17,6 +17,9 @@ export function incompleteOutput(message: AssistantMessage): Assessment | undefi
   if ((message.stopReason === "toolUse" || message.stopReason === "stop") &&
       message.content.some(b => b.type === "toolCall" && b.argumentsError !== undefined))
     return { label: "error", reason: "模型返回的工具参数不是完整有效的 JSON" };
+  if (message.stopReason === "stop" && message.content.every(b =>
+      b.type === "thinking" || (b.type === "text" && !b.text.trim())))
+    return { label: "error", reason: "模型停止生成但没有返回正文" };
 }
 
 // Only adjust an effort field Pi already emitted, for this one request.

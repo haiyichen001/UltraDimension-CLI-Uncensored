@@ -179,6 +179,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.17.1 · Context limits and session recovery</summary>
+
+UD combines model metadata, user settings and explicit provider overflow limits. When capacity is unknown, `ud doctor` says so. Temporary limits are specific to a provider, endpoint, protocol and model. They expire after a day or when you sign in again or receive updated limits.
+
+Parent and delegated requests omit unavailable tools while execution checks stay in place. Resumed sessions can reopen eligible public sources by reference. With continuation enabled, a reasoning-only response can trigger one text-only answer based on existing results.
+
+</details>
+
+<details>
 <summary>3.17.0 · Local error diagnostics</summary>
 
 Run `ud errors --days 7` to inspect startup, model, tool and task failures. Use `ud errors --json` for all groups and version counts. Repeated failures within a turn count as one affected run. Match the model tag with `/ud status`. Reports cover up to 30 UTC days. Each daily journal holds up to 512 KiB. UD prunes expired journals on the next write.

@@ -10,7 +10,8 @@ const scopes = {
   compact: "上下文压缩", tool: "工具", web: "联网", agent: "任务", ui: "终端界面",
 };
 const tools = new Set(("read edit write bash powershell grep find ls browser_local re_probe re_pcap re_patch " +
-  "web_search web_open web_find web_research web_save knowledge_lookup docs_lookup subagent ud_memory other").split(" "));
+  "web_search web_open web_find web_research web_save knowledge_lookup docs_lookup subagent ud_memory " +
+  "task_plan task_evidence task_decompose other").split(" "));
 const protocols = new Set(["openai-completions","openai-responses","anthropic-messages","google-generative-ai",
   "ud-ssh-completions","other"]);
 const reasons = {
@@ -22,10 +23,20 @@ const reasons = {
   tools: "工具调用不兼容", vision: "图片输入不兼容", reasoning: "推理参数不兼容",
   protocol: "协议或参数不兼容", http: "请求失败", invalid: "参数校验失败", edit: "编辑匹配失败",
   command: "命令执行失败", syntax: "语法错误", type: "类型错误", reference: "引用错误", btw: "随口问未返回回答",
+  encoding: "字符编码错误", policy: "工具权限限制", stale: "网页编号失效", agent: "委派角色不存在",
+  evidence: "任务验收未通过", retention: "记忆保留校验", cancelled: "命令中止", range: "读取范围越界",
   loop: "工具重复调用", truncated: "输出截断", empty: "缺少有效回复", service: "审核服务异常",
   exit: "异常退出", other: "其他错误",
 };
 const patterns = [
+  ["policy", /读取网页后的同一轮|这次补充核实只允许|联网已关闭|本轮未开放|只接受公开 HTTPS|拒绝访问本机|已被主会话停用/],
+  ["stale", /编号已过期或不存在/],
+  ["agent", /Unknown agent\b/i],
+  ["retention", /refusing replace/i],
+  ["evidence", /semantic (?:check|validation|gate)|quality gate/i],
+  ["encoding", /Unicode(?:En|De)codeError|ERR_ENCODING_INVALID_ENCODED_DATA/i],
+  ["range", /\boffset \d+ is beyond end of file/i],
+  ["cancelled", /^Command aborted/i],
   ["architecture", /ERR_DLOPEN_FAILED|bad cpu type|wrong elf class|not a valid win32|unsupported (?:arch|platform)|不支持.{0,8}(?:架构|平台)|架构不匹配/i],
   ["dependency", /MODULE_NOT_FOUND|Cannot find (?:package|module)|ModuleNotFoundError|缺少 UD 运行时|未安装|缺少依赖/i],
   ["permission", /EACCES|EPERM|permission denied|access is denied|拒绝访问|权限不足/i],
@@ -36,17 +47,17 @@ const patterns = [
   ["certificate", /certificate|CERT_HAS_EXPIRED|SELF_SIGNED_CERT|证书/i],
   ["dns", /ENOTFOUND|EAI_AGAIN|name resolution/i],
   ["refused", /ECONNREFUSED|connection refused/i],
-  ["reset", /ECONNRESET|EPIPE|UND_ERR_SOCKET|connection (?:reset|closed)|断流/i],
+  ["reset", /ECONNRESET|EPIPE|UND_ERR_SOCKET|connection (?:reset|closed)|(?:stream|missing).{0,64}finish_reason|断流/i],
   ["timeout", /ETIMEDOUT|TIMEOUT|timed out|超时/i],
   ["network", /fetch failed|connection error|network error|ENETUNREACH|网络异常/i],
   ["context", /context[_ ](?:length|window)|too many tokens|上下文超限/i],
   ["unavailable", /model[_ ]not[_ ]found|model .{0,64}(?:not exist|unavailable)|未找到模型|没有所选模型|没有可用对话模型/i],
-  ["tools", /(?:tools?|function[ _-]?call).{0,50}(?:not support|unsupported|invalid)|(?:not support|unsupported|unknown).{0,50}(?:tools?|function[ _-]?call)|不支持工具/i],
+  ["tools", /^tool .{1,80} not found|(?:tools?|function[ _-]?call).{0,50}(?:not support|unsupported|invalid)|(?:not support|unsupported|unknown).{0,50}(?:tools?|function[ _-]?call)|不支持工具/i],
   ["vision", /(?:image|vision|multimodal).{0,50}(?:not support|unsupported)|(?:not support|unsupported).{0,50}(?:image|vision)|不支持图片/i],
   ["reasoning", /reasoning[_ ](?:effort|level)|thinking[_ ](?:level|budget)|不支持推理/i],
   ["protocol", /unsupported[_ ]parameter|invalid_request_error|unexpected (?:field|parameter)|无法解析模型清单|模型清单不是有效|协议与登录记录不符/i],
-  ["edit", /could not find the exact text|oldText|no changes made|找不到原文/i],
   ["invalid", /validation failed|invalid (?:argument|input)|参数校验/i],
+  ["edit", /could not find the exact text|oldText|no changes made|找不到原文/i],
   ["command", /command exited|exit (?:code|status)|退出码/i],
   ["config", /配置|凭据|UD_HOME/],
   ["syntax", /SyntaxError/],
@@ -96,7 +107,7 @@ const day = (now, daysAgo = 0) => new Date(now - daysAgo * 86400000).toISOString
 const directory = agent => join(agent, "ud", "errors");
 const journal = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const version = /^\d{1,4}\.\d{1,4}\.\d{1,6}$/;
+const version = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-(?:alpha|beta|rc|local)\.\d{1,4})?$/;
 const outcomes = new Set(["answered", "stopped", "cancelled", "unknown"]);
 const osVersion = release().match(/^\d{1,5}(?:\.\d{1,6}){0,3}/)?.[0] ?? "unknown";
 const system = process.platform + "-" + process.arch + " " + osVersion + " Node " + process.versions.node;

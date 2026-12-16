@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { childOutput, learnWindow, toolContract } from "../../pi-ud/runtime.mjs";
+import { visibleTools } from "../../pi-web/tool-list.ts";
 
 // One snapshot per dispatch. A batch can outlive the turn and two Pi hosts can
 // share this module, so there must not be a process-wide "current" parent.
@@ -88,6 +90,19 @@ export function parentHooks(input, plan, hooks, extensionPaths) {
     forwarded.push(tool);
   }
   return [...hooks, {name:"ud:parent-tools", factory(api) {
+    toolContract(api);
+    childOutput(api, () => pi.getFlag("ud-continue") !== "off" && !pi.getFlag("ud-eval"));
+    api.on("message_end", ({ message }, child) => {
+      if (message.role === "assistant" && message.stopReason === "error" &&
+          ctx.sessionManager.getSessionFile() && !pi.getFlag("ud-eval"))
+        learnWindow(getAgentDir(), child.model, message);
+    });
+    api.on("before_provider_request", ({ payload }) => {
+      let policy;
+      pi.events?.emit("ud:web-availability", allowed => { policy = allowed; });
+      if (policy) return visibleTools(payload, name =>
+        ["contact_supervisor", "subagent_supervisor", "bg_wait"].includes(name) || policy(name));
+    });
     // With --no-session there is no file to fork. Provide prior turns at
     // request time only, without writing them to the child's session log.
     if (parent.memory?.length && input.udContext === "fork") {

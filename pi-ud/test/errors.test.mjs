@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diagnostics, errorCommand, errorReport, formatReport, modelTag } from "../errors.mjs";
+import { childOutput, resolveCall, toolContract } from "../runtime.mjs";
 
 // All writes go to test-owned temporary directories.
 process.env.UD_DIAGNOSTICS = "1";
@@ -17,6 +18,53 @@ function setup(t) {
 }
 const model = { api: "openai-completions", provider: "private-provider", id: "qwen-private-deployment" };
 const today = () => new Date().toISOString().slice(0, 10) + ".jsonl";
+
+test("tool resolution requires an unambiguous active declaration and complete JSON", () => {
+  const call = {type:"toolCall", name:"Edit", arguments:{edits:'[{"oldText":"a","newText":"b"}]',path:"file"}};
+  const declaration = {name:"edit",parameters:{properties:{edits:{type:"array"},path:{type:"string"}}}};
+  const tools=[declaration], active=new Set(["edit"]);
+  const actual=resolveCall(call,tools,active);
+  assert.equal(actual.name,"edit");
+  assert.deepEqual(actual.arguments.edits,[{oldText:"a",newText:"b"}]);
+  assert.equal(typeof call.arguments.edits,"string");
+  assert.equal(resolveCall(call,tools,new Set()),call);
+  assert.equal(resolveCall(call,[...tools,{name:"EDIT"}],active),call);
+  for(const extra of [{namespace:"ns"},{argumentsError:"invalid"},{name:"edit",arguments:{edits:'[{"oldText":"a"'}}]) {
+    const raw={...call,...extra};
+    assert.equal(resolveCall(raw,tools,active),raw);
+  }
+  const hooks={};
+  toolContract({on:(key,handler)=>hooks[key]=handler});
+  const messages=[{role:"toolResult",toolName:"write",isError:true,content:[{type:"text",
+    text:'Invalid arguments for tool "write": Unterminated string in JSON'}]}];
+  assert.match(hooks.context({messages}).messages[0].content[0].text,/未执行/);
+  assert.equal(messages[0].content.length,1);
+  assert.equal(hooks.context({messages:[...messages,{role:"user"}]}),undefined);
+});
+
+test("delegated reasoning can only finish once without tools, partial batches never dispatch", () => {
+  const hooks = {};
+  const event = {outcome:"completed", entries:[], context:{pendingMessages:[]}};
+  const ctx = {hasPendingMessages:()=>false};
+  const message = {role:"assistant", stopReason:"length", content:[{type:"thinking"}]};
+  let enabled = false;
+  childOutput({on:(key,handler)=>hooks[key]=handler,getActiveTools:()=>["read"]},()=>enabled);
+  hooks.message_end({message});
+  assert.equal(hooks.agent_before_settle(event,ctx),undefined);
+  enabled = true;
+  assert.equal(hooks.agent_before_settle(event,{...ctx,signal:AbortSignal.abort()}),undefined);
+  assert.equal(hooks.agent_before_settle(event,ctx).continue,true);
+  assert.deepEqual(hooks.before_provider_request({payload:{tools:["read"],tool_choice:"required"}}),{});
+  assert.equal(hooks.tool_call().block,true);
+  hooks.message_end({message});
+  assert.equal(hooks.agent_before_settle(event,ctx),undefined);
+  hooks.agent_settled();
+  assert.equal(hooks.tool_call(),undefined);
+  const partial = hooks.message_end({message:{...message,stopReason:"toolUse",content:[
+    {type:"toolCall",name:"read"},{type:"toolCall",argumentsError:"incomplete"}]}});
+  assert.equal(partial.message.stopReason,"error");
+  assert.deepEqual(partial.message.content,[]);
+});
 
 test("only bounded diagnostic fields survive storage and reporting", t => {
   const { agent, dir, log } = setup(t);
@@ -51,6 +99,9 @@ test("platform, network, model compatibility and CLI errors use stable categorie
     ["vision", "does not support image input"], ["reasoning", "unsupported reasoning_effort"],
     ["protocol", "unsupported_parameter"], ["unavailable", "model_not_found"], ["quota", "HTTP 429"],
     ["auth", "401 invalid key"], ["server", "HTTP 503"], ["command", "Command exited with code 2"],
+    ["encoding", "UnicodeEncodeError"], ["policy", "本轮未开放定向查阅"], ["stale", "编号已过期或不存在"],
+    ["tools", "Tool Read not found"], ["agent", "Unknown agent"], ["evidence", "quality gate"],
+    ["reset", "stream ended without finish_reason"], ["invalid", "Validation failed for tool edit: oldText"],
   ];
   for (const [, message] of examples) log.record("model", message);
   const report = errorReport(agent);
