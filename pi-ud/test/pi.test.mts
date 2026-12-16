@@ -23,7 +23,7 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
       );
     writeFileSync(
       join(dir, "settings.json"),
-      JSON.stringify({ retry: { enabled: script.includes("@sshreset") || script.includes("@timeout"), maxRetries: 1, baseDelayMs: 1 } }),
+      JSON.stringify({ retry: { enabled: script.includes("@gateway") || script.includes("@sshreset") || script.includes("@timeout"), maxRetries: 1, baseDelayMs: 1 } }),
     );
     const p = spawnSync(
       process.execPath,
@@ -333,6 +333,17 @@ test("问候不带上轮材料或工具，正常请求仍能看到会话材料",
   const ordinary = run("你好，帮我总结上轮的材料。", [], false, true, ["问候测试"]);
   assert.match(JSON.stringify(ordinary.requests[0].messages), /OLD-DOCUMENT/);
   assert.deepEqual(ordinary.requests[0].tools, ["read"]);
+});
+test("gateway HTML is not rendered and Pi retains its retry budget", () => {
+  const { requests, records, events } = run(task, [], false, true, ["@read", "@gateway", "代号为 419。"]);
+  const ended = events.filter(e => e.type === "message_end" && e.message.role === "assistant");
+  const error = ended.find(e => e.message.stopReason === "error").message;
+  assert.match(error.errorMessage, /模型服务.*502/);
+  assert.doesNotMatch(error.errorMessage + JSON.stringify(records), /private-text|<html>/);
+  assert.equal(requests.length, 3);
+  assert.equal(events.filter(e => e.type === "auto_retry_start").length, 1);
+  assert.equal(events.filter(e => e.type === "tool_execution_start").length, 1);
+  assert.equal(records[0].final, "answer");
 });
 test("连接中断保留 Pi 原始错误，统计只写错误类别，UD 不自动重试", () => {
   const { requests, records } = run(task, [], false, true, ["@reset"]);

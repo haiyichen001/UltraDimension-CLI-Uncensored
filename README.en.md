@@ -176,6 +176,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.16.2 · Web research and local actions</summary>
+
+After reading untrusted web content, UD updates both the model's tool declarations and its instructions. A blocked local action leaves only a text summary available. A further tool attempt pauses the run. Send a new message to authorize the local task. For supported official API documentation, use `docs_lookup`.
+
+IPv4 and IPv6 are checked separately. Connections use only validated public addresses. Missing pages include guidance to find another source. HTML gateway errors retain the HTTP status and Pi's retry policy.
+
+</details>
+
+<details>
 <summary>3.16.1 · Resume after an incomplete response</summary>
 
 If a response reaches its output limit or a tool call contains malformed JSON, UD keeps prior results and attempts one continuation per user request. No call from an incomplete batch runs. If reasoning leaves no visible answer, UD can lower the reasoning effort for that continuation alone. A second incomplete response pauses the task with an explanation.

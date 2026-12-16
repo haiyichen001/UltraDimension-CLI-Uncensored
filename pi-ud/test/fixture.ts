@@ -116,10 +116,12 @@ export default function fixture(pi: ExtensionAPI) {
           stream.end();
           return;
         }
-        if (step === "@reset" || step === "@sshreset" || step === "@timeout") {
+        if (step === "@reset" || step === "@sshreset" || step === "@timeout" || step === "@gateway") {
           message.stopReason = "error";
           message.errorMessage =
-            step === "@timeout"
+            step === "@gateway"
+              ? "502 <html><title>Bad Gateway</title><body>private-text</body></html>"
+              : step === "@timeout"
               ? "Request timed out. Connect Timeout Error private-text (UND_ERR_CONNECT_TIMEOUT)"
               : step === "@sshreset"
               ? sshFailure(255, "client_loop: send disconnect: Connection reset\n").message

@@ -138,6 +138,28 @@ class TestNetwork(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 clean_url(url)
 
+    def test_public_family_survives_unusable_other_family(self):
+        public = Mock(version=4, is_global=True, is_multicast=False, is_reserved=False,
+                      is_loopback=False, is_link_local=False, is_unspecified=False)
+        private = Mock(is_global=False)
+        answers = [(socket.AF_INET6, 0, 0, "", ("restricted", 0)),
+                   (socket.AF_INET, 0, 0, "", ("global", 0))]
+        with patch.object(socket, "getaddrinfo", return_value=answers) as lookup, \
+                patch.object(ipaddress, "ip_address", side_effect={"global": public, "restricted": private}.__getitem__):
+            self.assertEqual(public_ips("fixture"), [str(public)])
+            self.assertEqual(lookup.call_count, 1)
+            lookup.return_value = [answers[0]]
+            with self.assertRaisesRegex(WebError, "内网"):
+                public_ips("fixture")
+            lookup.return_value = answers + [(socket.AF_INET, 0, 0, "", ("restricted", 0))]
+            with self.assertRaisesRegex(WebError, "内网"):
+                public_ips("fixture")
+
+    def test_permanent_page_failure_explains_the_next_step(self):
+        for status in (404, 410):
+            with self.assertRaisesRegex(WebError, f"HTTP {status}.*重新查找"):
+                network.require_ok(response(status=status))
+
     def test_mixed_dns_rejected(self):
         public = Mock(
             version=4,

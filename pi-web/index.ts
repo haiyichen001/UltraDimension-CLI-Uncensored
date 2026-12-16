@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { visibleTools } from "./tool-list.ts";
 import { Library, worker, type Config, type Request } from "./library.ts";
 import { readableCitations } from "./evidence.ts";
 import { References, topicURL, checkOfficialLinks, officialGuide } from "./reference.ts";
@@ -221,6 +222,7 @@ export default function web(pi: ExtensionAPI) {
   const depth = () => mode === "auto" ? undefined : mode === "deep";
   let restore: string[] = [];
   let used = false;
+  let closing = false;
   let showLines = false;
   present = (text, streaming) => used
     ? lib.forReader(text, { streaming, showLines })
@@ -239,11 +241,11 @@ export default function web(pi: ExtensionAPI) {
     lib = new Library(worker(dir, config), officialGuide);
     mode = "auto";
     resetDocs();
-    used = false;
+    used = closing = false;
   });
   pi.on("before_agent_start", async (event, ctx) => {
     resetDocs();
-    used = false;
+    used = closing = false;
     tabAsked = false;
     promptURLs = new Set<string>();
     if (event.messageType === "user") {
@@ -407,6 +409,16 @@ export default function web(pi: ExtensionAPI) {
   });
   pi.on("message_end", (e, ctx) => {
     if (e.message.role === "assistant") {
+      const message = e.message;
+      if (message.stopReason === "toolUse" || message.stopReason === "stop") {
+        const calls = message.content.filter(b => b.type === "toolCall");
+        // Classify the complete proposal before Pi schedules parallel calls.
+        // A local write listed before a web read must not race the policy.
+        if (closing && calls.length)
+          return { message: { ...message, content: [], stopReason: "error" as const,
+            errorMessage: "UD 已暂停。本轮已查阅网页，再次请求的工具未执行。请在下一条消息中确认本地任务。" } };
+        if (calls.some(c => names.includes(c.name) && permitted(c.name))) used = true;
+      }
       clipped = e.message.stopReason === "length";
       answer = e.message.content
         .filter((c) => c.type === "text")
@@ -435,7 +447,7 @@ export default function web(pi: ExtensionAPI) {
     else if (ctx.hasUI || ctx.mode === "rpc") ctx.ui.notify(note, "info");
   });
   pi.on("agent_before_settle", (event, ctx) => {
-    if (!used && knowledge?.consulted) return;
+    if (closing || (!used && knowledge?.consulted)) return;
     // Prefer a pinned document. Other public technical questions may need a
     // search if the model explicitly stated a knowledge gap.
     const catalogue = referenceQuestion && canLookup();
@@ -540,31 +552,51 @@ export default function web(pi: ExtensionAPI) {
       continue: retry || shorten,
     };
   });
+  const checkpoint = () => pi.getAllTools?.().find(t => t.name === "research_checkpoint")?.sourceInfo?.path ===
+    join(getAgentDir(), "extensions", "ud-suite", "index.js");
+  const permitted = (name: string) => {
+    if (closing) return false;
+    if (name === "research_checkpoint" && checkpoint()) return true;
+    if (name === "knowledge_lookup") return canConsult();
+    if (name === "docs_lookup") return canLookup();
+    if (!names.includes(name)) return !used && !researchOnly;
+    if (researchOnly && (name === "web_save" || name === "web_crawl")) return false;
+    if (name === "web_save") return enabled && allowSave && !offline;
+    return enabled && (!offline || (["web_open", "web_find"].includes(name) && !!lib.clipReferences()));
+  };
+  // Project the same permissions into Pi's structured context and the final
+  // wire format. Never change the session's active tools or saved history.
+  pi.events?.on("ud:web-availability", request => {
+    if (typeof request === "function") request(permitted);
+  });
+  pi.on("context_with_system", ({ messages }) => {
+    if (!used && !researchOnly) return;
+    const available = pi.getActiveTools().filter(permitted);
+    for (const m of messages) {
+      if (m.role !== "system") continue;
+      if (m.toolsAdded) m.toolsAdded = m.toolsAdded.filter(t => permitted(t.name));
+      if (m.toolsRemoved) m.toolsRemoved = m.toolsRemoved.filter(t => permitted(t.name));
+      if (!m.sections) continue;
+      m.sections.tools = available.length
+        ? "本轮已进入资料查阅阶段，仅可使用以下工具。" + available.join("、") +
+          "。本轮不能操作本机。先给出查阅结果，说明尚未执行的操作，等待用户下一轮指示。"
+        : "本轮已停止工具调用。请根据已有资料直接回答，明确哪些操作未执行，不得声称已经修改或验证文件。";
+    }
+  });
+  pi.on("before_provider_request", ({ payload }) => visibleTools(payload, permitted));
   pi.on("tool_call", (e) => {
     referenceQuestion = false;
     publicLookup = false;
-    // Only UD's own checkpoint computes a verdict from supplied numbers
-    // without accessing files, the network, or the model.
-    if (
-      e.toolName === "research_checkpoint" &&
-      pi.getAllTools().find((tool) => tool.name === e.toolName)?.sourceInfo?.path ===
-        join(getAgentDir(), "extensions", "ud-suite", "index.js")
-    ) return;
-    if (
-      researchOnly &&
-      !["web_search", "web_open", "web_find", "web_research", "docs_lookup", "knowledge_lookup"].includes(
-        e.toolName,
-      )
-    )
-      return { block: true, reason: "这次补充核实只允许检索和阅读公开资料。" };
-    if (e.toolName === "knowledge_lookup") {
-      if (!canConsult()) return { block: true, reason: "本轮未开放定向查阅" };
-      return;
+    if (!permitted(e.toolName)) {
+      if (e.toolName === "knowledge_lookup") return { block: true, reason: "本轮未开放定向查阅" };
+      if (e.toolName === "docs_lookup") return { block: true, reason: "本轮未开放官方文档查询" };
+      if (researchOnly) return { block: true, reason: "这次补充核实只允许检索和阅读公开资料。" };
+      if (names.includes(e.toolName) && !closing)
+        return { block: true, reason: e.toolName === "web_save" ? "当前请求没有网页导出授权" : "联网已关闭" };
+      closing = true;
+      return { block: true, reason: "读取网页后的同一轮仅允许使用网页工具，避免外部资料触发本机操作。本次操作未执行，请直接总结并说明未完成的步骤。" };
     }
-    if (e.toolName === "docs_lookup") {
-      if (!canLookup()) return { block: true, reason: "本轮未开放官方文档查询" };
-      return;
-    }
+    if (e.toolName === "research_checkpoint") return;
     if (verifyFileSources && canLookup() && e.toolName === "write" && /\.md$/iu.test(String(e.input.path))) {
       const sources = docs.sources();
       if (sources.length && checkOfficialLinks(String(e.input.content), sources).conflict)
@@ -581,8 +613,6 @@ export default function web(pi: ExtensionAPI) {
       used = true;
       if (["web_research", "web_open", "web_find"].includes(e.toolName) ||
           (e.toolName === "web_search" && e.input?.verify !== false)) reading = true;
-    } else if (used) {
-      return { block: true, reason: "读取网页后的同一轮仅允许使用网页工具，避免外部资料触发本机操作。" };
     }
   });
   pi.on("tool_result", (e) => {
@@ -808,6 +838,8 @@ export default function web(pi: ExtensionAPI) {
         const active = pi.getActiveTools();
         restore = active.filter((t) => allTools.includes(t));
         enabled = false;
+        // An explicit user toggle may reopen research, never local tools.
+        closing = false;
         pi.setActiveTools(active.filter((t) => !allTools.includes(t)));
       } else if (cmd === "on" && !enabled) {
         enabled = true;

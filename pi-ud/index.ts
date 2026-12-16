@@ -54,6 +54,7 @@ type Turn = {
   tool: boolean;
   toolsDisabled?: boolean;
   identity?: string;
+  identityTools?: readonly string[];
   reviewed: boolean;
   first?: Assessment;
   last?: Assessment;
@@ -255,6 +256,7 @@ export default async function init(pi: ExtensionAPI) {
     }
     if (!evaluation) {
       const tools = run.work && !run.toolsDisabled ? event.systemPromptOptions.selectedTools : [];
+      run.identityTools = tools;
       run.identity = identityPrompt(tools);
     }
     event.systemPromptOptions.sections.ud_task = run.greeting
@@ -264,14 +266,22 @@ export default async function init(pi: ExtensionAPI) {
   // Pi reserves the preamble. Replacing customPrompt would also drop its
   // generated tool list, rules and docs. Change only the request-time copy,
   // including preambles replayed from sessions created before this version.
+  function availableTools(tools: readonly string[]) {
+    let available = [...tools];
+    pi.events?.emit("ud:web-availability", (allowed: (name: string) => boolean) => {
+      available = available.filter(allowed);
+    });
+    return available;
+  }
   pi.on("context_with_system", (event) => {
     if (!run?.identity) return;
+    const identity = identityPrompt(availableTools(run.identityTools ?? []));
     for (const message of event.messages) {
       if (message.role !== "system" || !message.sections?.preamble) continue;
       const original = message.sections.preamble;
       message.sections.preamble = original.startsWith("You are a coding assistant running inside pi,")
-        ? run.identity
-        : run.identity + "\n\n" + original;
+        ? identity
+        : identity + "\n\n" + original;
     }
   });
   pi.on("session_before_compact", (event, ctx) => {
@@ -742,6 +752,16 @@ export default async function init(pi: ExtensionAPI) {
         run.last.reason = run.lastRequestError;
       }
       run.phase = run.last.reason;
+      if (message.stopReason === "error") {
+        // Retain the HTTP status for Pi's own retry classifier. Do not print
+        // infrastructure details from a reverse proxy's HTML error page.
+        const html = /^\s*(?:(?:Error|HTTP)[: ]+)?(?:(5\d{2})[\s:.-]*)?<(?:!doctype\s+html|html)\b/i.exec(message.errorMessage ?? "");
+        const status = run.responseStatus ?? Number(html?.[1]);
+        if (html && status >= 500 && status < 600) {
+          run.phase = run.last.reason = run.lastRequestError = "模型服务暂时不可用（HTTP " + status + "）";
+          return { message: { ...message, errorMessage: run.phase } };
+        }
+      }
       return;
     }
     const calls = message.content.filter(b => b.type === "toolCall");
@@ -829,7 +849,7 @@ export default async function init(pi: ExtensionAPI) {
       // changes to the actual conversation as another authorization.
       if (event.entries.some((e) => e.type !== "custom") && !run.work.reason)
         run.work.reason = "其他扩展已修改本轮上下文，未追加工具操作";
-      const content = run.work.decide(run.last, run.toolsDisabled ? [] : pi.getActiveTools(), autoContinue);
+      const content = run.work.decide(run.last, run.toolsDisabled ? [] : availableTools(pi.getActiveTools()), autoContinue);
       if (content)
         return {
           entries: [

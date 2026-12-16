@@ -107,7 +107,23 @@ def clean_url(value):
 
 
 def public_ips(host):
-    return checked_ips(info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
+    # Treat A and AAAA as separate route sets. Reject the entire affected
+    # family on mixed trust. Only validated numeric addresses reach the
+    # connection pool, including when using a proxy or following a redirect.
+    families = {}
+    for family, _, _, _, address in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
+        families.setdefault(family, []).append(address[0])
+    allowed = []
+    for family, values in families.items():
+        try:
+            checked = checked_ips(values)
+        except WebError:
+            continue
+        if family in (socket.AF_INET, socket.AF_INET6):
+            allowed.extend(checked)
+    if not allowed:
+        raise WebError("拒绝访问本机、内网或保留地址" if families else "未解析到公网地址")
+    return sorted(allowed, key=lambda address: ":" in address)
 
 
 def checked_ips(values):
@@ -346,6 +362,8 @@ def request(
 def require_ok(r):
     if r.status == 429:
         raise Throttled(r.headers.get("retry-after", ""))
+    if r.status in (404, 410):
+        raise WebError(f"HTTP {r.status}，网页不存在或已移除。请从已核实的链接重新查找，不要重复请求原地址。")
     if r.status < 200 or r.status >= 300:
         raise WebError(f"HTTP {r.status}，未读到正文")
     return r

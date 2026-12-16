@@ -55,7 +55,9 @@ const transport=async (input,init)=>{
   const calls=tool && Array.isArray(action[0]) ? action : [action];
   const history=JSON.stringify(body.messages);
   const markers=["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD","BROKEN_ARGUMENTS"].filter(token=>history.includes(token));
+  const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
   appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,markers,
+    editListed:/^- edit:/m.test(system),editEnabled:system.includes("编辑文件已启用"),
     model:body.model,effort:body.reasoning_effort,limit:body.max_tokens??body.max_completion_tokens,
     reply:tool?calls[0][0]:action})+"\n");
   if (child && typeof action==="string" && action.startsWith("CHILD_") && process.env.UD_TEST_BARRIER) {

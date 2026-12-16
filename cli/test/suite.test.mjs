@@ -696,6 +696,48 @@ test("non-persistent sessions exclude project memories",()=>{
   assert.ok(r[0].error);
   assert.match(text(r[0]),/未启用持久记忆/);
 });
+test("web permissions reach the next prompt and block a changed retry before dispatch",()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  writeFileSync(config,JSON.stringify({python:join(root,"unused")}));
+  delete env.PI_OFFLINE;
+  const cwd=join(root,"permissions");
+  mkdirSync(cwd);
+  const file=join(cwd,"sample.txt");
+  writeFileSync(file,"original");
+  const args=["-p","--mode","json","--no-context-files","--no-mcp","--no-skills"];
+  const edit=value=>["edit",{path:"sample.txt",edits:[{oldText:"original",newText:value}]}];
+  const lookup=["web_open",{url:"W9999"}];
+  try {
+    const events=lines(run([...args,"核对资料和本地文件 sample.txt。"],
+      [lookup,edit("first"),edit("different"),"unexpected"],cwd));
+    const requests=trace();
+    assert.equal(requests[0].names.includes("edit"),true);
+    assert.equal(requests[0].editListed,true);
+    assert.equal(requests[1].names.includes("edit"),false);
+    assert.equal(requests[1].editListed,false);
+    assert.equal(requests[1].editEnabled,false);
+    assert.equal(requests[1].names.includes("web_find"),true);
+    assert.equal(requests[2].names.length,0);
+    assert.equal(requests.length,3);
+    assert.equal(readFileSync(file,"utf8"),"original");
+    assert.equal(events.filter(e=>e.type==="tool_execution_start"&&e.toolName==="edit").length,1);
+    const last=events.findLast(e=>e.type==="message_end"&&e.message.role==="assistant").message;
+    assert.equal(last.stopReason,"error");
+    assert.match(last.errorMessage,/UD 已暂停.*未执行/);
+    run([...args,"--continue","把本地文件 sample.txt 里的 original 改为 approved。"],[edit("approved"),"已修改。"],cwd);
+    assert.equal(trace()[0].names.includes("edit"),true);
+    assert.equal(trace()[0].editListed,true);
+    assert.equal(readFileSync(file,"utf8"),"approved");
+    for (const batch of [[edit("unexpected"),lookup],[lookup,edit("unexpected")]]) {
+      writeFileSync(file,"original");
+      run([...args,"核对资料和本地文件 sample.txt。"],[batch,"未修改。"],cwd);
+      assert.equal(readFileSync(file,"utf8"),"original");
+    }
+  } finally {
+    env.PI_OFFLINE="1";
+    rmSync(config,{force:true});
+  }
+});
 test("Pi Web permits UD's pure checkpoint but still blocks machine tools in the same turn",()=>{
   const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
   writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
@@ -707,7 +749,8 @@ test("Pi Web permits UD's pure checkpoint but still blocks machine tools in the 
         sub_questions:[{question:"样本",answered:false,confidence:0,source_count:0,best_source_tier:3}]}],
       ["re_pcap",{path:"batch.txt"}],["re_verify",{before:"batch.txt",after:"batch.txt"}],
       ["read",{path:"batch.txt"}],["re_probe",{path:"batch.txt"}],["re_patch",{path:"batch.txt"}],["ud_memory",{action:"search",category:"memory",text:"test"}]];
-    const raw=run(["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","只核对一次来源，不要补查。"],actions);
+    const raw=run(["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","只核对一次来源，不要补查。"],
+      [...actions.slice(0,2),actions.slice(2)]);
     const r=checkResults(lines(raw),actions);
     assert.match(text(r[0]),/编号已过期或不存在/);
     assert.match(text(r[1]),/CONTINUE/);
