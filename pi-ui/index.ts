@@ -8,6 +8,7 @@ import {
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
 import { answerText, renderReply } from "./reply.ts";
+import { registerBtw } from "./btw.ts";
 
 function sessionInfo(pi: ExtensionAPI, ctx: ExtensionContext, ud: boolean): SessionInfo {
   const model = ctx.model;
@@ -27,6 +28,7 @@ function windowSize(size?: number) {
 }
 
 export default function ui(pi: ExtensionAPI) {
+  const btw = registerBtw(pi);
   let listFocused = false;
   let onReview: ((id: unknown) => void) | undefined;
   pi.events?.on("ud:web-review", id => onReview?.(id));
@@ -58,8 +60,9 @@ export default function ui(pi: ExtensionAPI) {
     clock = undefined;
     run = undefined;
   }
-  pi.on("session_shutdown", () => { onReview = undefined; titles.reset(); resetRun(); tools.reset(); });
+  pi.on("session_shutdown", () => { btw.reset(); onReview = undefined; titles.reset(); resetRun(); tools.reset(); });
   pi.on("session_start", (event, ctx) => {
+    btw.reset();
     resetRun();
     listFocused = false;
     if (ctx.mode !== "tui") return;
@@ -109,6 +112,9 @@ export default function ui(pi: ExtensionAPI) {
 
     ctx.ui.setEditorComponent((tui, theme, keys) => {
       class BrandEditor extends CustomEditor {
+        addToHistory(text: string) {
+          if (!/^\/btw(?:\s|$)/.test(text.trimStart())) super.addToHistory(text);
+        }
         setAutocompleteProvider(provider: AutocompleteProvider) {
           super.setAutocompleteProvider(commandMenu(provider));
         }
@@ -136,12 +142,18 @@ export default function ui(pi: ExtensionAPI) {
             : "Thinking blocks: " + (current ? "hidden" : "visible"));
         }
         render(width: number) {
+          // The overlay owns the keyboard. In particular, Escape here must
+          // never be advertised as cancelling the main task.
+          if (btw.isOpen()) {
+            const border = this.borderColor("─".repeat(width));
+            return [border, run ? ctx.ui.theme.fg("dim", clip(" 主任务继续运行", width)) : "", border];
+          }
           const lines = super.render(width);
           if (listFocused || this.getText() || this.isShowingAutocomplete() || lines.length !== 3) return lines;
-          const hint = run ? " 输入补充要求" : " 输入消息，按 / 查看命令";
+          const hint = run ? " 输入补充要求，或用 /btw 随口问" : " 输入消息，按 / 查看命令";
           // Leave the terminal cursor marker and the editable buffer intact.
           lines[1] = lines[1].replace(/ +$/, spaces => {
-            const text = spaces.length >= visibleWidth(hint) ? hint : run ? "" : " 输入消息";
+            const text = spaces.length >= visibleWidth(hint) ? hint : run ? " /btw 随口问" : " 输入消息";
             if (!text || spaces.length < visibleWidth(text)) return spaces;
             return ctx.ui.theme.fg("dim", text) + spaces.slice(visibleWidth(text));
           });

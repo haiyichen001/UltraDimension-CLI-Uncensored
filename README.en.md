@@ -109,6 +109,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `Esc` | Close the current menu or go back one level. In the editor, interrupt a running task and keep your draft. |
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
+| `/btw question` | Ask a quick question while the main task continues. Press `Esc` to cancel or dismiss, or run `/btw` to reopen |
 | `/tasks` | See tasks and remaining steps |
 | `/ud repo` | Show UD’s own GitHub URL regardless of the current project |
 | `/ud analyze` | Inspect tool calls, errors, and why the last turn ended |
@@ -175,6 +176,13 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.16.0 · Side questions</summary>
+
+Try `/btw What is a canary release?` while UD works. The current model uses recent conversation text for a short answer without tools. Questions and answers stay out of the main session. Ask another `/btw` question to follow up. The last five exchanges live in memory only. Use `[` and `]` to browse them or `X` to clear them.
+
+</details>
+
+<details>
 <summary>3.15.4 · Named web citations</summary>
 
 Answers link to articles and documents by title. The terminal folds away the draft during an automatic citation check. Use `/web evidence` to see the source names, URLs and matching lines from the current turn, or ask for line numbers in the answer.

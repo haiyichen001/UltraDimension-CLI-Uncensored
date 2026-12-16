@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 const root = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 const dir = join("extensions", "pi-ui");
-const files = ["layout.ts", "tools.ts", "agents.ts", "reply.ts", "title.ts", "title-LICENSE.txt", "index.ts", "package.json"];
+const files = ["layout.ts", "tools.ts", "agents.ts", "reply.ts", "title.ts", "title-LICENSE.txt", "btw.ts", "index.ts", "package.json"];
 const theme = "ultradimension.json";
 const read = file => readFileSync(file, "utf8").replace(/^\uFEFF/, "");
 const settingsFile = join(root, "settings.json");

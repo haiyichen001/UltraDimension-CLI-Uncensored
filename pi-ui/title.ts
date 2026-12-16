@@ -9,7 +9,7 @@ import { answerText } from "./reply.ts";
 
 const marker = "ud-auto-title";
 const brand = "超维方程 · UltraDimension";
-function textOf(content: unknown) {
+export function textOf(content: unknown) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.filter(part => part?.type === "text" && typeof part.text === "string")

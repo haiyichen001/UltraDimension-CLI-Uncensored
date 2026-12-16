@@ -24,10 +24,133 @@ const { answerText } = await import("./reply.ts");
 const { default: ui } = await import("./index.ts");
 function loadUI(overrides = {}) {
   const handlers = {};
-  ui({on(name, handler) { handlers[name] = handler; }, registerToolRenderer() {}, registerMarkdownTransformer() {}, ...overrides});
+  ui({on(name, handler) { handlers[name] = handler; }, registerCommand() {}, registerToolRenderer() {}, registerMarkdownTransformer() {}, ...overrides});
   return handlers;
 }
 const info = { model: "中文模型", provider: "lab", thinking: "xhigh", context: 65536, web: true, ud: true };
+
+// Use the real command and overlay, but never contact a model in the test suite.
+function sideQuestion(stream, branch = []) {
+  const calls = [], prompts = [], frames = [];
+  const tui = { terminal: { rows: 24 }, requestRender() { frames.push(view()); } };
+  const theme = { fg: (_, s) => s, bold: s => s };
+  let cmd, panel;
+  const handlers = loadUI({registerCommand(name, value) { if (name === "btw") cmd = value; }});
+  const ctx = {
+    mode: "tui", model: {id:"lab"}, sessionManager: {getBranch:() => branch},
+    modelRegistry: {streamSimple(model, prompt, options) {
+      calls.push({model, prompt, options});
+      return stream(options.signal, calls.length);
+    }},
+    ui: {
+      input: async () => prompts.shift(),
+      custom(factory, options) {
+        assert.equal(options.overlay, true);
+        return new Promise(resolve => {
+          panel = factory(tui, theme, {}, () => { panel.dispose(); resolve(); });
+        });
+      },
+    },
+  };
+  const view = (w = 72) => panel.render(w).map(plain).join("\n");
+  const press = key => panel.handleInput(key);
+  return { run: q => cmd.handler(q,ctx), calls, prompts, frames, tui, handlers, view, press };
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const reply = text => ({type:"done", reason:"stop", message:{content:[{type:"text",text}]}});
+
+test("/btw streams only visible text and never submits a turn or exposes tools", async () => {
+  const message = (role, content) => ({type:"message", message:{role,content,stopReason:"stop"}});
+  const branch = [message("user","当前计划"), message("assistant","错误草稿"),
+    {type:"custom_message",customType:"web-check",content:"内部指令"},
+    message("toolResult","工具数据"), message("assistant",[{type:"thinking", thinking:"隐藏推理"},
+      {type:"text",text:"<think>隐藏思考</think>已整理清单"}])];
+  const app = sideQuestion(async function* () {
+    yield {type:"thinking_delta",delta:"隐藏推理"};
+    for (const delta of ["<thi","nk>隐藏思考","</think>","简短回答"]) yield {type:"text_delta",delta};
+    yield reply("<think>隐藏思考</think>简短回答");
+  }, branch);
+  const task = app.run("接下来做什么");
+  await tick();
+  const {prompt, options} = app.calls[0];
+  const body = JSON.stringify(prompt);
+  assert.match(body,/当前计划.*已整理清单.*接下来做什么/);
+  assert.doesNotMatch(body,/隐藏|内部指令|错误草稿|工具数据/);
+  assert.equal(prompt.tools, undefined);
+  assert.equal(options.cacheRetention, "none");
+  assert.doesNotMatch(app.frames.join(""),/隐藏|<thi/);
+  assert.match(app.view(),/简短回答/);
+  app.press("\x1b");
+  await task;
+  assert.equal(branch.length,5);
+  const again = app.run("");
+  assert.match(app.view(),/简短回答/);
+  assert.equal(app.calls.length,1);
+  app.press("\r");
+  await again;
+});
+
+test("/btw cancellation and session changes discard late replies and provider errors", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = sideQuestion(async function* (_, i) {
+    if (i === 1) { await gate; yield reply("迟到的结果"); }
+    else throw Error("私有连接信息");
+  });
+  const first = app.run("取消问题");
+  assert.match(app.view(), /Esc 取消/);
+  app.press("\x1b");
+  await first;
+  assert.equal(app.calls[0].options.signal.aborted,true);
+  const second = app.run("新问题");
+  release();
+  await tick();
+  assert.doesNotMatch(app.frames.join("") + app.view(),/迟到的结果|私有连接信息/);
+  assert.match(app.view(),/稍后再试/);
+  assert.doesNotMatch(JSON.stringify(app.calls[1].prompt),/取消问题/);
+  app.handlers.session_shutdown();
+  await second;
+  await app.run("");
+  assert.equal(app.calls.length,2);
+});
+
+test("/btw keeps five temporary exchanges, supports scrolling, recall and clearing", async () => {
+  const app = sideQuestion(async function* (_, i) {
+    yield reply("回答" + i + "\n" + "中英文 ABC ".repeat(32) + "\n结束");
+  });
+  app.prompts.push("提问1");
+  for (let i = 1; i <= 6; i++) {
+    const task = app.run(i === 1 ? "" : "提问" + i);
+    await tick();
+    assert.match(app.view(),new RegExp("回答" + i));
+    app.press("\r");
+    await task;
+  }
+  const recall = app.run("");
+  assert.match(app.view(),/5\/5/);
+  app.press("[");
+  assert.match(app.view(),/回答5/);
+  app.press("]");
+  for (const [width,rows] of [[10,7],[22,12],[38,16],[68,22]]) {
+    app.tui.terminal.rows = rows;
+    const lines = app.view(width).split("\n");
+    assert.ok(lines.length <= rows - 2);
+    assert.ok(lines.every(line => visibleWidth(line) <= width));
+  }
+  app.tui.terminal.rows = 13;
+  assert.match(app.view(),/滚动/);
+  for (let i = 0; i < 30; i++) app.press("\x1b[B");
+  assert.match(app.view(),/结束/);
+  app.press("x");
+  await recall;
+  await app.run("");
+  assert.equal(app.calls.length,6);
+  const fresh = app.run("新的问题");
+  assert.doesNotMatch(app.calls.at(-1).prompt.messages[0].content, /提问\d|回答6/);
+  app.press("\x1b");
+  await fresh;
+});
 
 test("reasoning envelopes never flash while streaming and code examples are literal", () => {
   for (const tag of ["think", "Thinking", "analysis", "REASONING"]) {
@@ -702,6 +825,12 @@ test("editor hints follow Pi's live expansion state, configured keys and restore
   handlers.session_start({reason:"startup"},ctx);
   assert.match(plain(editor.render(80)[1]),/输入消息，按 \/ 查看命令/);
   assert.equal(editor.getText(),"");
+  editor.addToHistory("上个任务");
+  editor.addToHistory("/btw 这不应写入输入历史");
+  editor.handleInput("\x1b[A");
+  assert.equal(editor.getText(), "上个任务");
+  editor.handleInput("\x1b[B");
+  assert.equal(editor.getText(), "");
   assert.equal(visibleWidth(editor.render(80)[1]),80);
   let escapes = 0;
   editor.onEscape=()=>escapes++;

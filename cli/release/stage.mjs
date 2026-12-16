@@ -10,7 +10,7 @@ const tmp = mkdtempSync(join(root, ".stage-"));
 // Explicit allowlist, never traverse an installed profile or the workspace.
 const sources = {
   "pi-ud": shipped(),
-  "pi-ui": "package.json index.ts layout.ts tools.ts agents.ts reply.ts title.ts title-LICENSE.txt ultradimension.json".split(" "),
+  "pi-ui": "package.json index.ts layout.ts tools.ts agents.ts reply.ts title.ts title-LICENSE.txt btw.ts ultradimension.json".split(" "),
   "pi-web": "package.json index.ts knowledge.ts library.ts evidence.ts reference.ts network.py retrieval.py passages.py media.py frame.py ocr.ps1 extract.py pdf_text.py render.py research.py worker.py tab.py knowledge.py knowledge-sources.yaml".split(" "),
 };
 for (const [dir, names] of Object.entries(sources)) {
