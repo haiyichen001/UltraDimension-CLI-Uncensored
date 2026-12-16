@@ -1,7 +1,8 @@
 // Local, network-free OpenAI transport. Pi and every extension run normally.
 import { appendFileSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-const actions=JSON.parse(process.env.UD_TEST_ACTIONS);
+const actions=JSON.parse(process.env.UD_TEST_ACTIONS_FILE
+  ? readFileSync(process.env.UD_TEST_ACTIONS_FILE,"utf8") : process.env.UD_TEST_ACTIONS);
 // Pin resource samples only for these offline scheduling fixtures. A Web
 // batch needs distinct coverage for simultaneous and queued admissions.
 if (process.env.UD_TEST_BARRIER || process.env.UD_TEST_PARALLEL_WEB) {
@@ -68,7 +69,8 @@ const transport=async (input,init)=>{
     function:{name,arguments:JSON.stringify(args)}}))} : {role:"assistant",content:action};
   const chunk=(delta,reason)=>"data: "+JSON.stringify({id:"chatcmpl-ud-"+serial,object:"chat.completion.chunk",
     model:body.model,created:1,choices:[{index:0,delta,finish_reason:reason}]})+"\n\n";
-  return new Response(chunk(delta,null)+chunk({},tool?"tool_calls":"stop")+"data: [DONE]\n\n",
+  const finish=tool?"tool_calls":child && last.includes("TEST_LIMIT_OUTPUT")?"length":"stop";
+  return new Response(chunk(delta,null)+chunk({},finish)+"data: [DONE]\n\n",
     {headers:{"content-type":"text/event-stream"}});
 };
 // Pi installs its own undici globals at startup. Keep this override in the

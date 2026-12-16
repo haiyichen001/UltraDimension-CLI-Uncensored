@@ -18,22 +18,27 @@ type Result = Task & {
 type Child = { childId: string; agent?: string; state?: string; activity?: Activity };
 type Details = {
   asyncId?: string; results?: Result[];
+  admission?: "rejected";
   workflowChildren?: { children?: Child[]; workflowState?: string };
   completions?: { success?: boolean; state?: string; results?: Result[] }[];
 };
-type Status = "排队中" | "执行中" | "已完成" | "已提交" | "已停止" | "失败" | "未通过" | "已暂停" | "未完成";
-type Row = { agent: string; title: string; status: Status; activity?: Activity; output?: string; error?: string };
+type Status = "排队中" | "执行中" | "已完成" | "已提交" | "已停止" | "失败" | "未通过" | "已暂停" | "未完成" | "未启动" | "超时" | "输出截断";
+type Row = { agent: string; title: string; status: Status; activity?: Activity; output?: string; error?: string; unstarted?: number };
 type Slot = { args: Call; rows?: Row[] };
 type Binding = { group: Slot[]; slot: Slot };
 
 const text = (s: unknown) => typeof s === "string" ? answerText(stripVTControlCharacters(s)).trim() : "";
 const list = <T>(items?: T[]) => Array.isArray(items) ? items.filter(item => item && typeof item === "object") : [];
-const problem = (s: Status) => ["失败", "未通过", "已停止", "已暂停", "未完成"].includes(s);
+const problem = (s: Status) => ["失败", "未通过", "已停止", "已暂停", "未完成", "未启动", "超时", "输出截断"].includes(s);
 
 function status(result: Result | undefined, state: string | undefined, fallback: Status): Status {
   if (result?.interrupted || state === "paused") return "已暂停";
   if (result?.stopped || /^(aborted|cancelled|stopped|interrupted)$/.test(state ?? "")) return "已停止";
-  if (result?.success === false || (result?.exitCode != null && result.exitCode !== 0) || state === "failed") return "失败";
+  if (result?.success === false || (result?.exitCode != null && result.exitCode !== 0) || state === "failed") {
+    if (/^Subagent timed out after \d+ms\./i.test(result?.error ?? "")) return "超时";
+    if (/^Response was truncated: the model reached its maximum output length\./i.test(result?.error ?? "")) return "输出截断";
+    return "失败";
+  }
   if (state === "blocked" || state === "rejected" || result?.acceptance?.status === "rejected") return "未通过";
   if (state === "partial" || result?.acceptance?.status === "partial") return "未完成";
   if (result?.detached) return "已提交";
@@ -52,6 +57,14 @@ function rowsFor(args: Call, details: Details | undefined, partial: boolean, fai
       const key = "step-" + (i + 1);
       return step.parallel ? list(step.parallel).map((task, j) => ({ task, key: key + "-" + (j + 1) })) : [{ task: step, key }];
     });
+  // Old sessions only retained the thrown text. New versions distinguish
+  // input rejection from failures after a child has actually started.
+  const legacyLimit = /^(tasks|chain) input exceeds (\d+) bytes\.$/.exec(content);
+  if (failed && !partial && tasks.length && !children.length && !results.length && !details?.asyncId &&
+      (details?.admission === "rejected" || legacyLimit)) {
+    const error = legacyLimit ? "本批任务超过当时的 " + legacyLimit[2] + " 字节上限。\n" + content : content;
+    return [{agent:"", title:"", status:"未启动", unstarted:tasks.length, error}];
+  }
   const grouped = tasks.length || children.length || results.length > 1;
   const submitted = !partial && !failed && !!details?.asyncId && !results.length;
   const childByKey = new Map(children.map(child => [child.childId, child]));
@@ -102,6 +115,11 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
   const hint = !expanded && shortcut ? dim(keyLabel(shortcut) + " 详情") : "";
   const withHint = (s: string) => hint && visibleWidth(s) + visibleWidth(hint) + 3 <= width ?
     split(s, hint, width) : clip(s, width);
+  if (rows.length === 1 && rows[0].unstarted) {
+    const reason = rows[0].error || "任务参数未通过检查。";
+    return [withHint(header + "  " + tone("未启动") + muted(" " + rows[0].unstarted + " 项")),
+      ...wrap(expanded ? reason : reason.split("\n")[0].slice(0,180), true).slice(0,expanded ? undefined : 3)];
+  }
   if (many) {
     const title = header + muted("  " + summary);
     if (focused && !expanded && !trouble.length && !submitted && done < rows.length) return [clip(title, width)];
@@ -208,14 +226,14 @@ export const waitRenderer: ToolRenderers = {
     const errors = completed.filter(item => item.success === false || problem(status(undefined, item.state, "已完成")) ||
       list(item.results).some(result => problem(status(result, undefined, "已完成"))));
     const issue = ctx.isError || errors.length > 0;
-    const label = ctx.isError ? "等待失败" : issue ? errors.length + " 项需处理" :
+    const label = ctx.isError && !errors.length ? "等待失败" : issue ? errors.length + " 项需处理" :
       completed.length ? completed.length + " 项已完成" : "等待结束";
     return {
       invalidate() {},
       render(width) {
         if (options.isPartial) return [];
         const lines = [clip(" " + theme.fg(issue ? "error" : "muted", "后台任务  " + label), width)];
-        if (options.expanded && !ctx.isError && completed.length && completed.every(item => list(item.results).length)) {
+        if (options.expanded && completed.length && completed.every(item => list(item.results).length)) {
           for (const [i, item] of completed.entries()) {
             for (const [j, result] of list(item.results).entries()) {
               const state = status(result, undefined, result.success ? "已完成" : "未完成");

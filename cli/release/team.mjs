@@ -2,6 +2,10 @@ import { build } from "esbuild";
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
+// Structured fan-out is one submission, but its children have independent
+// prompts. Keep a finite envelope for the complete, serialized plan.
+const structuredBytes = 256 * 1024;
+
 // Reuse the upstream request builder and approval descriptor for foreground
 // and background runs. Never construct a second, less detailed approval.
 function wireResearchApprovals(source, replace) {
@@ -76,10 +80,20 @@ export async function buildTeam(root) {
         'args.agent || (Array.isArray(args.tasks) ? "并行任务 × " + args.tasks.length : Array.isArray(args.chain) ? "任务链 · " + args.chain.length + " 步" : "任务")');
       replace('theme.fg("warning", "[async]")', 'theme.fg("warning", "[后台]")', 2);
     }],
+    ["src/extension/tool-result.js", (_, replace) => {
+      // Pi 1.10 honors isError directly. Throwing instead strips details
+      // from failed calls, including completed siblings and background receipts.
+      replace("if (result.isError !== true)",
+        "if (result.isError !== true || result.details != null)");
+    }],
     ["src/extension/schemas.js", (_, replace) => {
       // Only tasks[] accepts labels in the structured script builder.
       replace('items: StructuredTask, description: "Parallel children',
         'items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: { type: "string", minLength: 1, maxLength: 80 } } }, description: "Parallel children');
+      for (const prefix of ["Parallel children;", "Sequential steps:"]) {
+        replace('description: "' + prefix,
+          'description: "UTF-8 limits: 16 KiB per string, ' + structuredBytes / 1024 + ' KiB per batch. ' + prefix);
+      }
     }],
     ["src/tui/subagent-messages.js", (_, replace) => {
       replace("new Markdown(safeTerminalText(view.body),", "new Markdown(answerText(safeTerminalText(view.body)),");
@@ -245,6 +259,10 @@ export async function resolveWorkflowChatProgress(input) {`);
       replace(source.slice(from,to), `        return dispatch(deps, id, requestParams, signal,
             () => execute(id, requestParams, signal, onUpdate, ctx).then(withAggregatedToolUsage),
             () => duplicateSubagentCallResult(requestParams));`);
+      // A rejected plan has no child results. Do not count imaginary failures.
+      replace("return errorResult(resolved.error);",
+        `return Promise.resolve({ isError: true, content: [{ type: "text", text: resolved.error }],
+                  details: { mode: "workflow", results: [], admission: "rejected" } });`);
       replace("...withoutStructuredInput, workflowScript: resolved.resource.script",
         "...withoutStructuredInput, async: publicParams.async ?? deps.asyncByDefault, workflowScript: resolved.resource.script");
       replace("await runWorkflowScript({",
@@ -256,8 +274,18 @@ export async function resolveWorkflowChatProgress(input) {`);
       replace("await launchSemaphore.acquire();", "await launchSemaphore.acquire(childSignal);");
     }],
     ["src/workflows/workflow-resources.js", (_, replace) => {
-      // Only the data-only task lists scale. Preserve the payload byte budget,
-      // item validation and all limits on arbitrary workflow arguments.
+      // Keep upstream string, nesting, object and raw workflow args limits.
+      // Only the plain tasks/chain envelope gets its own budget. Check before
+      // script generation so a rejected plan cannot launch a partial batch.
+      replace('if (jsonByteLength({ [kind]: steps, task }) > MAX_ARGS_BYTES)\n' +
+        '            return { ok: false, error: `${kind} input exceeds ${MAX_ARGS_BYTES} bytes.` };',
+        `const bytes = jsonByteLength({ [kind]: steps, task });
+        if (bytes > ${structuredBytes})
+            return { ok: false, error: kind + " 共 " + bytes + " 字节，超过 ${structuredBytes} 字节。"
+                + (kind === "tasks" ? "请保留所有任务并分批提交。" : "请缩短重复说明，保留步骤顺序和依赖。") };`);
+      replace('throw new Error(`${path} exceeds ${MAX_STRING_BYTES} bytes.`);',
+        `throw new Error(path.startsWith("workflow args") ? path + " exceeds " + MAX_STRING_BYTES + " bytes." :
+                path + " 为 " + Buffer.byteLength(value, "utf8") + " 字节，超过 " + MAX_STRING_BYTES + " 字节。请缩短该字段，保留其他任务。");`);
       replace("if (value.length > MAX_ARGS_ITEMS)",
         'if (value.length > MAX_ARGS_ITEMS && path !== "tasks" && path !== "chain" && !/^chain\\[\\d+\\]\\.parallel$/.test(path))');
     }]

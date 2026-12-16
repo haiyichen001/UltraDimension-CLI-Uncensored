@@ -614,6 +614,43 @@ test("parallel workflow labels follow child IDs, keep rejected work visible and 
   assert.match(lines(component)[1],/任务8.*未通过/);
 });
 
+test("rejected batches show one actionable reason without inventing eight failed children",async t=>{
+  const {make,lines}=await agentUI(t);
+  const tasks=Array.from({length:8},()=>({agent:"worker",task:"PRIVATE"}));
+  for (const legacy of [true,false]) {
+    const c=make("reject-"+legacy,{tasks,async:true});
+    const reason=legacy?"tasks input exceeds 16384 bytes.":"tasks 共 280000 字节，超过 262144 字节。请保留所有任务并分批提交。";
+    c.updateResult({content:[{type:"text",text:reason}],isError:true,
+      details:legacy?undefined:{mode:"workflow",admission:"rejected",results:[]}});
+    const view=lines(c,42).join("");
+    assert.match(view,/未启动 8 项/);
+    assert.match(view,legacy?/16384/:/分批/);
+    assert.doesNotMatch(view,/失败|已完成|需处理/);
+    for(let width=1;width<=96;width++) lines(c,width);
+    c.setExpanded(true);
+    assert.ok(lines(c,100).join("").includes(reason));
+  }
+});
+
+test("mixed child failures keep successes and distinguish timeout from truncated output",async t=>{
+  const {make,lines}=await agentUI(t);
+  const c=make("mixed",{tasks:["甲","乙","丙"].map(label=>({agent:"worker",label}))});
+  c.updateResult({content:[],isError:true,details:{results:[
+    {workflowKey:"task-2",exitCode:1,error:"Subagent timed out after 30000ms."},
+    {workflowKey:"task-3",exitCode:1,error:"Response was truncated: the model reached its maximum output length."},
+    {workflowKey:"task-1",exitCode:0},
+  ]}});
+  const view=lines(c).join(" ");
+  assert.match(view,/已完成 1\/3.*2 项需处理/);
+  assert.match(view,/甲.*已完成.*乙.*超时.*丙.*输出截断/);
+  const wait=make("wait-mixed",{},"bg_wait");
+  wait.updateResult({content:[],isError:true,details:{completions:[{success:false,results:[
+    {agent:"reviewer",success:true},{agent:"worker",success:false,error:"Subagent timed out after 30000ms."},
+  ]}]}});
+  wait.setExpanded(true);
+  assert.match(lines(wait).join(" "),/1 项需处理.*reviewer.*已完成.*worker.*超时/);
+});
+
 test("chains, errors and background receipts distinguish queued, stopped, submitted and completed work", async t => {
   const {make,lines} = await agentUI(t);
   const chain = make("chain",{chain:[{agent:"a",task:"准备"},{parallel:[{agent:"b",task:"整理"},{agent:"c",task:"检查"}]}]});

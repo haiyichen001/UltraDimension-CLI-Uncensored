@@ -37,6 +37,7 @@ export function inheritSession(agents, defaultThinking, defaultGlobal) {
         !/\b(?:web_search|source_check|fetch_content|get_search_content)\b/.test(line)).join("\n") +
         "\nUse the available UD Web tools to search, open and verify original sources. If offline, disclose the limitation. Never invent citations.";
     }
+    systemPrompt += "\nStart with the files and ranges relevant to this task. Narrow broad searches before reading results. Report findings and what remains unverified concisely, without copying long logs or file contents unless requested.";
     return {...agent, thinking:defaultThinking ?? parent.thinking,
       defaultContext:"fork", systemPromptMode:"append", systemPrompt,
       inheritSkills:!process.argv.includes("--no-skills"),

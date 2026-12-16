@@ -18,7 +18,10 @@ Object.assign(env,{UD_HOME:join(root,"profile"),HOME:root,USERPROFILE:root,TEMP:
 test.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
 function run(args,actions=[],cwd=root) {
   writeFileSync(env.UD_TEST_TRACE,"");
-  const r=spawnSync(node,[entry,...args],{env:{...env,UD_TEST_ACTIONS:JSON.stringify(actions)},cwd,
+  // Large model replies can exceed the OS environment variable size limit.
+  const script=join(root,"fixture-actions.json");
+  writeFileSync(script,JSON.stringify(actions));
+  const r=spawnSync(node,[entry,...args],{env:{...env,UD_TEST_ACTIONS_FILE:script},cwd,
     encoding:"utf8",timeout:90000,maxBuffer:8*1024*1024,input:"fake-key\n"});
   assert.ifError(r.error);
   assert.equal(r.status,0,r.stderr.slice(-1200)+r.stdout.slice(-1000));
@@ -329,6 +332,77 @@ test("four background researchers reach the active Web tool and release the resu
     rmSync(config,{force:true});
   }
 });
+function batchEvents(input) {
+  const actions=[["subagent",input]];
+  if(input.async) actions.push(["bg_wait",{all:true,timeoutMs:30000}]);
+  const events=lines(run(["-p","--mode","json","--offline","--no-context-files","--no-mcp","--no-skills",
+    "--ud-continue","off","核对交接清单。"],actions));
+  const ends=events.filter(e=>e.type==="tool_execution_end");
+  return {batch:ends.find(e=>e.toolName==="subagent"), wait:ends.find(e=>e.toolName==="bg_wait"),
+    launches:ends.filter(e=>e.toolName==="subagent_launch"), replies:trace().map(t=>t.reply).filter(s=>s.startsWith("CHILD_"))};
+}
+
+test("structured batches keep all eight UTF-8 assignments and their final instructions",()=>{
+  const tasks=Array.from({length:8},(_,i)=>({agent:"worker",label:"清单 "+i,
+    task:"逐行核对库存数量。".repeat(79)+" RETURN_ITEM"+i}));
+  const bytes=()=>Buffer.byteLength(JSON.stringify({tasks}));
+  tasks[0].task="A".repeat(17720-bytes())+tasks[0].task;
+  assert.equal(bytes(),17720);
+  for (const async of [true,false]) {
+    const {batch,wait,launches,replies}=batchEvents({tasks,async});
+    assert.equal(batch.isError,false,text(batch.result).slice(0,160));
+    if(async) assert.equal(wait?.isError,false);
+    assert.equal(launches.length,tasks.length);
+    assert.ok(launches.every(e=>!e.isError));
+    assert.deepEqual(replies.sort(),tasks.map((_,i)=>"CHILD_ITEM"+i));
+  }
+});
+
+test("structured batches accept a complete 16 KiB field including multibyte text",()=>{
+  const marker=" RETURN_RED";
+  const task="数".repeat(5400)+"a".repeat(16384-16200-marker.length)+marker;
+  const {batch,replies}=batchEvents({tasks:[{agent:"worker",task}],async:false});
+  assert.equal(batch.isError,false,text(batch.result).slice(0,160));
+  assert.deepEqual(replies,["CHILD_RED"]);
+});
+
+test("structured batches preserve order and template expansion in long chains",()=>{
+  const chain=[{agent:"reviewer",task:"{task} "+"核对。".repeat(980)+" RETURN_RED"},
+    {agent:"reviewer",task:"{previous} "+"记录。".repeat(980)+" RETURN_BLUE"}];
+  const {batch,replies}=batchEvents({task:"收货",chain,async:false});
+  assert.equal(batch.isError,false,text(batch.result).slice(0,160));
+  assert.deepEqual(replies,["CHILD_RED","CHILD_BLUE"]);
+});
+
+test("structured batches keep completed siblings when a model hits its output limit",()=>{
+  const tasks=[{agent:"worker",task:"RETURN_RED"},{agent:"worker",task:"TEST_LIMIT_OUTPUT RETURN_BLUE"}];
+  const {batch,replies}=batchEvents({tasks,async:false});
+  assert.equal(batch.isError,true);
+  assert.deepEqual(replies.sort(),["CHILD_BLUE","CHILD_RED"]);
+  const results=batch.result.details.results;
+  assert.equal(results.length,2);
+  assert.equal(results.find(r=>r.workflowKey==="task-1").exitCode,0);
+  assert.match(results.find(r=>r.workflowKey==="task-2").error,/truncated/);
+});
+
+test("structured batches reject invalid input before any child runs",()=>{
+  const first={agent:"worker",task:"RETURN_RED"};
+  const large={agent:"worker",task:"数".repeat(5400)};
+  for (const [params,reason] of [
+    [{tasks:[first,{...first,task:"数".repeat(5462)}]},/tasks\[1\].task.*16384/],
+    [{chain:[first,{parallel:[{...first,task:"x".repeat(16385)}]}]},/chain\[1\].parallel\[0\].task.*16384/],
+    [{tasks:[first,...Array(17).fill(large)]},/262144.*分批/],
+  ]) {
+    const {batch,launches,replies}=batchEvents({...params,async:false});
+    assert.equal(batch.isError,true);
+    assert.equal(batch.result.details?.admission,"rejected");
+    assert.match(text(batch.result),reason);
+    assert.doesNotMatch(text(batch.result),/数数数|RETURN_RED/);
+    assert.equal(launches.length,0);
+    assert.deepEqual(replies,[]);
+  }
+});
+
 test("parallel researchers accept per-task labels in the public tool schema",()=>{
   const tasks=["RED","BLUE"].map(color=>({agent:"researcher",task:"RETURN_"+color,label:"核对 "+color}));
   const [result]=prompt([["subagent",{tasks,async:false}]]);
