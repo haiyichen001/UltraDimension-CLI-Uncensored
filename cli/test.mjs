@@ -58,7 +58,12 @@ test("bootstrap, preservation and offline update checks", () => {
   assert.equal(read("settings.json").theme,"ultradimension");
   assert.equal(read("settings.json").hideThinkingBlock,true);
   assert.ok(existsSync(join(agent,"themes/ultradimension.json")));
-  assert.ok(existsSync(join(agent,"extensions/ultradimension/net.py")));
+  const installed = name => existsSync(join(agent,"extensions/ultradimension",name));
+  for (const name of ["net.py","kernel.json","moderation-signals.ts","pcap-tool.ts","verify-tool.ts","tool-loop.ts"])
+    assert.ok(installed(name),name);
+  for (const name of ["cases.json","bench.mts","handoff.ts","install.mjs","test","endpoint.ts"])
+    assert.ok(!installed(name),name);
+  assert.ok(existsSync(join(agent,"ud/file-compatibility/SKILL.md")));
   writeFileSync(join(agent,"settings.json"),JSON.stringify({...read("settings.json"),custom:42,hideThinkingBlock:false}));
   run(["doctor"]);
   assert.equal(read("settings.json").custom,42);

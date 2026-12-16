@@ -59,7 +59,7 @@ test("Mach-O64 小端 arm64", () => {
   b.writeUInt32LE(10, 16);
   const r = probeFile(sample("c.macho", b));
   assert.match(r.text, /Mach-O64小端/);
-  assert.match(r.text, /arm64/);
+  assert.match(r.text, /ARM64/);
   assert.match(r.text, /命令数 10/);
 });
 

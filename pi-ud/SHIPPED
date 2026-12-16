@@ -1,0 +1,36 @@
+# pi-ud 发行清单：cli/release/stage.mjs 与 pi-ud/install.mjs 共用，改这里即可同时生效。
+# 只列运行期需要的文件；开发期工具（bench/score/verify/pi-run/cases/endpoint/handoff）不进包。
+package.json
+browser.py
+browser.ts
+core.ts
+direct.ts
+index.ts
+work.ts
+test-runs.ts
+tool-loop.ts
+moderation-signals.ts
+brain-index.py
+re-triage.py
+re-sample.py
+binary.py
+net.py
+probe.ts
+probe-window.ts
+reprobe.ts
+reprobe-tool.ts
+arsenal-bin.ts
+re.ts
+re-pe.ts
+re-elf.ts
+patch.ts
+patch-tool.ts
+patch-io.ts
+patch-core.ts
+patch-format.ts
+kernel.json
+kernel.ts
+pcap.ts
+pcap-tool.ts
+invariants.ts
+verify-tool.ts

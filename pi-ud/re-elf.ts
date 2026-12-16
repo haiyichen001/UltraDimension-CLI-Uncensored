@@ -1,3 +1,4 @@
+import { K } from "./kernel.ts";
 /**
  * ELF 与 Mach-O 字段提取。端序和位宽都来自容器头，不按宿主假设。
  * 只观察结构，不加载、不执行样本。
@@ -15,10 +16,7 @@ const PH = new Map<number, string>([
   [0, "NULL"], [1, "LOAD"], [2, "DYNAMIC"], [3, "INTERP"], [4, "NOTE"], [6, "PHDR"], [7, "TLS"],
   [0x6474e550, "EH_FRAME"], [0x6474e551, "STACK"],
 ]);
-const ARCH = new Map<number, string>([
-  [3, "x86"], [8, "MIPS"], [20, "PowerPC"], [21, "PowerPC64"], [40, "ARM"], [62, "x86-64"],
-  [183, "AArch64"], [243, "RISC-V"], [247, "C-SKY"],
-]);
+const ARCH = new Map(Object.entries(K.elf.machines).map(([id, label]) => [Number(id), label]));
 const DT = new Map<number, string>([
   [0, "NULL"], [1, "NEEDED"], [2, "RELA"], [3, "RELASZ"], [4, "HASH"], [5, "STRTAB"], [6, "SYMTAB"],
   [7, "REL"], [8, "RELSZ"], [10, "STRSZ"], [11, "SYMENT"], [23, "JMPREL"], [30, "FLAGS"],

@@ -1,0 +1,195 @@
+{
+  "version": 2,
+  "note": "TypeScript 和 Python 共用文件格式与采样参数。",
+  "entropy": {
+    "head_bytes": 1048576,
+    "scan_bytes": 8388608,
+    "block_bytes": 1024,
+    "max_points": 2048,
+    "probe_high_bits": 7.6,
+    "probe_low_bits": 6.8,
+    "triage_window_bytes": 4096,
+    "triage_packer_hint_bits": 7.5,
+    "packer_ratio": {
+      "high": 0.6,
+      "low": 0.8,
+      "min_blocks": 4
+    },
+    "basis": "按位计的采样阈值。文件初检和分块统计单独判定，7.2 为局部统计的参考值。"
+  },
+  "macho": {
+    "rule": "端序由 magic 本身决定，不靠旁注。按大端读出 FEEDFACE/FEEDFACF 即文件大端存放；读出 CEFAEDFE/CFFAEDFE 即小端存放。",
+    "magics": [
+      {
+        "name": "Mach-O32",
+        "be_bytes": "FEEDFACE",
+        "le_bytes": "CEFAEDFE"
+      },
+      {
+        "name": "Mach-O64",
+        "be_bytes": "FEEDFACF",
+        "le_bytes": "CFFAEDFE"
+      },
+      {
+        "name": "Mach-O-fat32",
+        "be_bytes": "CAFEBABE",
+        "le_bytes": "BEBAFECA",
+        "alias": "与 Java class 冲突，走常量池/版本号消歧"
+      },
+      {
+        "name": "Mach-O-fat64",
+        "be_bytes": "CAFEBABF",
+        "le_bytes": "BFBAFECA"
+      }
+    ],
+    "fat": {
+      "min_arch_offset": 32,
+      "max_arches": 64,
+      "wide_magic": "CAFEBABF"
+    },
+    "cputypes": {
+      "7": "x86",
+      "8": "MIPS",
+      "12": "ARM",
+      "18": "PowerPC",
+      "16777223": "x86-64",
+      "16777228": "ARM64",
+      "16777234": "PowerPC64",
+      "33554444": "ARM64_32"
+    },
+    "unverified": "fat64 与小端 fat 上界按同族推断；cputypes 只收录 probe.ts 已有且语义确认的项，未知一律 unknown(0x..)，不猜。"
+  },
+  "elf": {
+    "class_offset": 4,
+    "endian_offset": 5,
+    "hdr_size": {
+      "32": 52,
+      "64": 64
+    },
+    "header_offsets": {
+      "32": {
+        "entry": 24,
+        "phoff": 28,
+        "shoff": 32,
+        "flags": 36,
+        "ehsize": 40,
+        "phentsize": 42,
+        "phnum": 44,
+        "shentsize": 46,
+        "shnum": 48,
+        "shstrndx": 50
+      },
+      "64": {
+        "entry": 24,
+        "phoff": 32,
+        "shoff": 40,
+        "ehsize": 52,
+        "phentsize": 54,
+        "phnum": 56,
+        "shentsize": 58,
+        "shnum": 60,
+        "shstrndx": 62,
+        "flags": 48
+      }
+    },
+    "machines": {
+      "2": "SPARC",
+      "3": "x86",
+      "8": "MIPS",
+      "10": "MIPS RS3 LE",
+      "15": "PA-RISC",
+      "20": "PowerPC",
+      "21": "PowerPC64",
+      "22": "S390",
+      "40": "ARM",
+      "41": "Alpha",
+      "42": "SuperH",
+      "43": "SPARC V9",
+      "50": "IA-64",
+      "62": "x86-64",
+      "94": "Xtensa",
+      "162": "R32C",
+      "183": "AArch64",
+      "243": "RISC-V",
+      "247": "BPF",
+      "252": "C-SKY",
+      "258": "LoongArch",
+      "266": "BANG"
+    },
+    "unverified": "ELF gABI e_machine registry. 未收录的架构按原始值报告。"
+  },
+  "pe": {
+    "optional_header": {
+      "number_of_rva_and_sizes": 108,
+      "data_directory": 112,
+      "subsystem": 68,
+      "dll_characteristics": 70,
+      "checksum": 64
+    },
+    "data_directories": [
+      "Export",
+      "Import",
+      "Resource",
+      "Exception",
+      "Certificate",
+      "BaseReloc",
+      "Debug",
+      "Architecture",
+      "GlobalPtr",
+      "TLSTable",
+      "LoadConfig",
+      "BoundImport",
+      "IAT",
+      "DelayImport",
+      "CLR",
+      "Reserved"
+    ],
+    "machines": {
+      "332": "x86",
+      "388": "Alpha",
+      "448": "ARM",
+      "450": "Thumb",
+      "452": "ARMNT",
+      "496": "PowerPC",
+      "497": "PowerPC(FP)",
+      "512": "IA-64",
+      "614": "MIPS16",
+      "870": "MIPS(FPU)",
+      "1126": "MIPS(FPU16)",
+      "3772": "EBC",
+      "20530": "RISC-V32",
+      "20580": "RISC-V64",
+      "20776": "RISC-V128",
+      "34404": "x86-64",
+      "36929": "M32R",
+      "42561": "ARM64EC",
+      "42574": "ARM64X",
+      "43620": "ARM64"
+    },
+    "basis": "Microsoft PE Format. 可选头目录偏移适用于 PE32+。"
+  },
+  "dex": {
+    "checksum_offset": 8,
+    "signature_offset": 12,
+    "sha_coverage_from": 32,
+    "adler_coverage_from": 12,
+    "min_header": 112,
+    "rule": "SHA-1 覆盖 magic+checksum+signature 之外（自 0x20）；Adler32 覆盖 magic+checksum 之外（自 0xc，含 signature）。顺序固定：先 SHA-1 后 Adler32。"
+  },
+  "zip": {
+    "local_crc_offset": 14,
+    "central_crc_offset": 16,
+    "local_gp_offset": 6,
+    "central_gp_offset": 8,
+    "gp_data_descriptor": 8,
+    "rule": "general purpose bit3=1 时本地头 crc/sizes 置零、走 data descriptor；回算前 local 与 central 的 flag 都要查。",
+    "gp_encrypted": 1
+  },
+  "output": {
+    "max_chars": 5000,
+    "strings_max": 40,
+    "strings_inline": 12,
+    "utf16_inline": 8,
+    "entropy_samples": 24
+  }
+}

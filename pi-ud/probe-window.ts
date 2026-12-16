@@ -1,3 +1,4 @@
+import { K, numMap } from "./kernel.ts";
 import { createHash } from "node:crypto";
 // 本机结构分析核。只读字节、不联网、不写文件、不修改被分析对象。
 // 每个字段都来自窗口内实际读到的字节；窗口外的字段登记到 gaps，报告里如实标注未读取。
@@ -80,10 +81,7 @@ export class View {
 }
 
 // 公开约定的取值表。缺项按十六进制报告。
-const elfMachine: Record<number, string> = {
-  2: "SPARC", 3: "i386", 8: "MIPS", 20: "PowerPC", 21: "PowerPC64", 40: "ARM", 62: "x86-64", 183: "AArch64",
-  222: "RISC-V", 228: "LoongArch", 245: "NSC32000",
-};
+const elfMachine = numMap(K.elf.machines);
 const elfType: Record<number, string> = { 1: "REL", 2: "EXEC", 3: "PHDR", 4: "CORE" };
 const elfAbi: Record<number, string> = {
   0: "SystemV", 1: "HP-UX", 2: "NetBSD", 3: "Linux", 6: "Solaris", 7: "AIX", 9: "FreeBSD", 64: "ARM", 97: "OpenBSD",
@@ -96,16 +94,11 @@ const elfSegment: Record<number, string> = {
   0: "NULL", 1: "LOAD", 2: "DYNAMIC", 3: "INTERP", 4: "NOTE", 6: "PHDR", 7: "TLS", 0x6474e551: "GNU_STACK",
   0x6474e552: "GNU_RELRO",
 };
-const peMachine: Record<number, string> = {
-  0x14c: "i386", 0x1c0: "ARM", 0x1c4: "ARMNT", 0xaa64: "ARM64", 0x200: "IA-64", 0x8664: "x86-64", 0x366: "MIPSFPU",
-  0xc0ee: "SH3", 0x520: "ALPHA", 0x1f0: "POWERPC",
-};
+const peMachine = numMap(K.pe.machines);
 const peSubsystem: Record<number, string> = {
   1: "NATIVE", 2: "WINDOWS_GUI", 3: "WINDOWS_CUI", 7: "POSIX_CUI", 9: "WINDOWS_CE_GUI", 10: "EFI_APPLICATION",
 };
-const machoCpu: Record<number, string> = {
-  7: "i386", 12: "ARM", 18: "PowerPC", 0x01000007: "x86-64", 0x0100000c: "ARM64", 0x01000012: "PowerPC64",
-};
+const machoCpu = numMap(K.macho.cputypes);
 const machoFile: Record<number, string> = {
   1: "OBJECT", 2: "EXECUTE", 3: "DYLIB", 4: "BUNDLE", 6: "DYLINKER", 8: "DSYM", 11: "KEXT",
 };

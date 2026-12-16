@@ -709,9 +709,13 @@ def net(box, limit=40, packets=PACKET_LIMIT):
     """pcap 与 pcapng 的协议分层摘要。只统计，不导出报文本体。"""
     out = dict(kind="capture", partial=[], http=[], dns=[], tls=[], arp=0,
                conv={}, proto={}, bytelen=0)
-    le, linktype, count = True, 1, 0
+    linktype, count = 1, 0
     if box.d[:4] == b"\x0a\x0d\x0d\x0a":
-        flavour, shb = "pcapng", box.u(8, 4)
+        shb = box.u(8, 4)
+        if len(box.d) < 28 or shb not in (0x1A2B3C4D, 0x4D3C2B1A):
+            out.update(flavour="pcapng", packets=0)
+            out["partial"].append("pcapng 节头不完整或字节序无效")
+            return _capture_tail(out, packets)
         le, at = shb == 0x1A2B3C4D, 0
         while at + 8 <= len(box.d) and count < packets:
             kind, size = box.u(at, 4, le), box.u(at + 4, 4, le)
@@ -732,21 +736,28 @@ def net(box, limit=40, packets=PACKET_LIMIT):
         out["flavour"], out["linktype"] = "pcapng", LINKTYPE.get(linktype, "0x%x" % linktype)
         out["packets"] = count
         return _capture_tail(out, packets)
-    le = box.d[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1")
+    magic = PCAP_MAGIC.get(box.d[:4])
+    if not magic or len(box.d) < 24:
+        out.update(flavour="pcap" if magic else "unknown", packets=0)
+        out["partial"].append("pcap 文件头不完整" if magic else "无法识别抓包格式")
+        return _capture_tail(out, packets)
+    order, out["resolution"] = magic.split("-")
+    le = order == "le"
     at = 24
     out["flavour"] = "pcap"
-    out["resolution"] = "ns" if box.d[:4] in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d") else "us"
     out["version"] = "%d.%d" % (box.u(4, 2, le) or 0, box.u(6, 2, le) or 0)
     out["snaplen"], linktype = box.u(16, 4, le), box.u(20, 4, le)
     out["linktype"] = LINKTYPE.get(linktype, "0x%x" % linktype if linktype is not None else None)
     while at + 16 <= len(box.d) and count < packets:
         cap = box.u(at + 8, 4, le)
-        if _packet(box, at + 16, cap or 0, linktype, le, out, limit):
-            count += 1
-        at += 16 + (cap or 0)
+        if at + 16 + cap > len(box.d):
+            break
+        _packet(box, at + 16, cap, linktype, le, out, limit)
+        count += 1
+        at += 16 + cap
     out["packets"] = count
-    if count >= packets:
-        out["partial"].append("报文数按 %d 截断" % packets)
+    if at < len(box.d):
+        out["partial"].append("报文数按 %d 截断" % packets if count >= packets else "记录在偏移 %d 处不完整" % at)
     return _capture_tail(out, packets)
 
 

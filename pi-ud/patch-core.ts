@@ -3,6 +3,7 @@
 // 侦察层回答「这个文件现在是什么」，本层回答「改这些字节之后它还解不解得开」。
 import { createHash } from "node:crypto";
 import { rd, wr, hx, span, text, identify, type Kind } from "./patch-format.ts";
+import { K } from "./kernel.ts";
 
 export type { Kind };
 export { identify, rd, wr, hx, span, text };
@@ -219,7 +220,8 @@ export function applyOps(b: Buffer, ops: Op[]): { out: Buffer; log: Row[]; error
 }
 
 /** 按格式回算派生字段。PE CheckSum / DEX Adler32+SHA-1 / ZIP 条目 CRC32。 */
-export function repair(b: Buffer): { out: Buffer; rows: string[] } {
+export function repair(b: Buffer) {
+  const spans: { offset: number; length: number }[] = [];
   const out = Buffer.from(b);
   const rows: string[] = [];
   const kind = identify(out).kind;
@@ -230,38 +232,47 @@ export function repair(b: Buffer): { out: Buffer; rows: string[] } {
       const before = rd(out, at, 4, true);
       const v = peChecksum(out, at);
       wr(out, at, v, 4, true);
+      spans.push({ offset: at, length: 4 });
       rows.push(`PE CheckSum 0x${hx(before, 4)}→0x${hx(v, 4)} @0x${at.toString(16)}`);
     } else rows.push("PE 头损坏，未回算 CheckSum");
   } else if (kind === "dex") {
-    // 顺序固定：先清零、再算 SHA-1 签名、最后算 Adler32，否则校验和不覆盖真实签名。
-    wr(out, 8, 0, 4, true);
-    for (let i = 12; i < 32; i++) out[i] = 0;
-    sha1(out, 32, out.length).copy(out, 12);
-    const sum = adler32(out, 12, out.length);
-    wr(out, 8, sum, 4, true);
-    rows.push(`DEX Adler32 0x${hx(sum, 4)} @0x8，SHA-1 @0xc 已重算`);
+    if (out.length < K.dex.min_header) {
+      rows.push(`DEX 不足 ${K.dex.min_header}B，截断，未回算`);
+    } else {
+      // 顺序固定：先清零、再算 SHA-1 签名、最后算 Adler32，否则校验和不覆盖真实签名。偏移来自内核。
+      wr(out, K.dex.checksum_offset, 0, 4, true);
+      for (let i = K.dex.signature_offset; i < K.dex.sha_coverage_from; i++) out[i] = 0;
+      sha1(out, K.dex.sha_coverage_from, out.length).copy(out, K.dex.signature_offset);
+      const sum = adler32(out, K.dex.adler_coverage_from, out.length);
+      wr(out, K.dex.checksum_offset, sum, 4, true);
+      spans.push({ offset: K.dex.checksum_offset, length: K.dex.sha_coverage_from - K.dex.checksum_offset });
+      rows.push(`DEX Adler32 0x${hx(sum, 4)} @0x8，SHA-1 @0xc 已重算`);
+    }
   } else if (kind === "zip") {
     const { cd, items } = zipIndex(out);
-    if (cd < 0) return { out, rows: ["中央目录无效，跳过回算"] };
+    if (cd < 0) return { out, rows: ["中央目录无效，跳过回算"], spans };
     let fixed = 0;
     for (const it of items) {
       if (it.data < 0 || it.dataEnd > out.length) continue;
-      // ZIP 的 CRC 覆盖解压后的字节。不能用压缩流或加密数据的散列覆盖它。
-      if (it.method !== 0 || (rd(out, it.local + 6, 2, true) & 9)) {
+      // ZIP 的 CRC 覆盖解压后的字节。不能用压缩流或加密数据的散列覆盖它。local 与 central 的 flag 都要查。
+      const gpMask = K.zip.gp_data_descriptor | K.zip.gp_encrypted;
+      if (it.method !== 0 || (rd(out, it.local + K.zip.local_gp_offset, 2, true) & gpMask) || (rd(out, it.central + K.zip.central_gp_offset, 2, true) & gpMask)) {
         if (rows.length < 24) rows.push("跳过压缩、加密或带数据描述符的 ZIP 条目");
         continue;
       }
       const now = crc32(out, it.data, it.dataEnd);
-      if (now === it.crc && now === rd(out, it.local + 14, 4, true)) continue;
-      wr(out, it.central + 16, now, 4, true);
-      wr(out, it.local + 14, now, 4, true);
+      if (now === it.crc && now === rd(out, it.local + K.zip.local_crc_offset, 4, true)) continue;
+      for (const offset of [it.central + K.zip.central_crc_offset, it.local + K.zip.local_crc_offset]) {
+        wr(out, offset, now, 4, true);
+        spans.push({ offset, length: 4 });
+      }
       if (rows.length < 24) rows.push(`CRC32 ${it.name.slice(0, 40)} 0x${hx(it.crc, 4)}→0x${hx(now, 4)}`);
       fixed++;
     }
     if (!fixed && !rows.length) rows.push("ZIP 条目 CRC32 未变");
   } else if (kind === "elf") rows.push("ELF 无文件级校验和，仅做结构校验");
   else rows.push(identify(out).sub + " 无派生字段需回算");
-  return { out, rows };
+  return { out, rows, spans };
 }
 
 export function derive(a: Buffer, b: Buffer): { runs: Row[]; same: boolean; truncated: boolean } {

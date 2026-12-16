@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { applyOps, derive, identify, repair, verify } from "./patch-core.ts";
+import { checkInvariants, snapshot } from "./invariants.ts";
 import { load, outputFile, report } from "./patch-io.ts";
 import type { Op, Row } from "./patch-core.ts";
 
@@ -42,12 +43,18 @@ export function patchWrite(args: PatchArgs, root: string): PatchResult {
       details: { written: false, ops: 0, errors: check.ok ? [] : check.rows },
     };
   }
-  const fixed = args.repair === false ? { out: staged.out, rows: [] as string[] } : repair(staged.out);
+  const fixed = args.repair === false ? { out: staged.out, rows: [] as string[], spans: [] } : repair(staged.out);
   const check = verify(fixed.out);
   const kind = identify(original).kind;
   if (kind !== "generic" && identify(fixed.out).kind !== kind) {
     check.ok = false;
     check.rows.unshift("改写后原文件格式丢失或改变");
+  }
+  const spans = staged.log.map(row => ({ offset: row.at, length: row.after.length / 2 })).concat(fixed.spans);
+  const inv = checkInvariants(snapshot("re_patch/before", original), snapshot("re_patch/after", fixed.out), spans);
+  if (!inv.ok) {
+    check.ok = false;
+    for (const c of inv.checks) if (c.status === "fail") check.rows.unshift(c.name + " " + c.detail);
   }
   if (!check.ok)
     return {
@@ -63,7 +70,7 @@ export function patchWrite(args: PatchArgs, root: string): PatchResult {
   writeFileSync(dest, fixed.out, { flag: "wx" });
   return {
     text: report(target, dest, original, fixed.out, staged.log, staged.errors, fixed.rows, check),
-    details: { written: true, dest, ops: staged.log.length, repairs: fixed.rows.length, format: kind, checked: check.checked },
+    details: { written: true, dest, ops: staged.log.length, repairs: fixed.spans.length, spans, format: kind, checked: check.checked },
   };
 }
 

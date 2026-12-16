@@ -10,7 +10,7 @@ export function delegation(pi: ExtensionAPI) {
     event.systemPromptOptions.sections.ud_delegation = [
       "需要委派独立工作时，同轮并行提交，优先一次 subagent 的 tasks 数组，每项填写 agent 和 task。只读审查用 reviewer。明确分工，避免并发写同一文件。需要立即汇总时用 async=false，逐项核对失败和遗漏。遵守用户的委派和费用限制。",
       event.systemPromptOptions.selectedTools.includes("web_search")
-        ? "并行联网调研用一次 tasks 提交内置 researcher 和 evidence-auditor，每项可写 label。它们直接使用当前会话的 UD Web 工具。调研和本机操作分轮执行。"
+        ? "并行联网调研用一次 tasks 提交 researcher 和 evidence-auditor，每项可写 label。只查公开网页时可用 webresearch。使用当前会话的 UD Web 工具，调研和本机操作分轮执行。"
         : "当前会话没有启用 web_search。请说明检索限制，不要假设子代理能开启联网。",
       "委派失败时核对具体错误，不要为重试而新建或改写用户级代理，也不要把临时绕行方法记作长期偏好。后台提交只说明已收下请求，查询进度时根据实际状态区分等待、运行、完成和失败。",
     ].join("\n");

@@ -8,14 +8,16 @@ import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 
 import { captureHeader } from "./patch-format.ts";
 import { identify as signature } from "./arsenal-bin.ts";
+import { K, numMap, entropyBasisLine } from "./kernel.ts";
+import { captureDetails, parsePcap } from "./pcap.ts";
 
-const HEAD = 1 << 20;
-const SCAN = 8 << 20;
-const BLOCK = 1024;
-const POINTS = 2048;
-const HIGH = 7.6;
-const LOW = 6.8;
-const OUTPUT = 5000;
+const HEAD = K.entropy.head_bytes;
+const SCAN = K.entropy.scan_bytes;
+const BLOCK = K.entropy.block_bytes;
+const POINTS = K.entropy.max_points;
+const HIGH = K.entropy.probe_high_bits;
+const LOW = K.entropy.probe_low_bits;
+const OUTPUT = K.output.max_chars;
 
 const hexs = (b: Buffer, n: number) =>
   [...b.subarray(0, n)].map((v) => v.toString(16).padStart(2, "0").toUpperCase()).join(" ");
@@ -42,15 +44,9 @@ class View {
   }
 }
 
-const elfMachines: Record<number, string> = {
-  0x03: "x86", 0x28: "ARM", 0x08: "MIPS", 0x14: "PowerPC", 0x3e: "x86-64", 0xb7: "AArch64", 0xf3: "RISC-V",
-};
-const peMachines: Record<number, string> = {
-  0x14c: "x86", 0x1c0: "ARM", 0x8664: "x86-64", 0xaa64: "ARM64", 0x200: "IA-64",
-};
-const machoCpus: Record<number, string> = {
-  7: "x86", 12: "ARM", 0x12: "PowerPC", 0x01000007: "x86-64", 0x0100000c: "arm64", 0x01000012: "PowerPC64",
-};
+const elfMachines: Record<number, string> = numMap(K.elf.machines);
+const peMachines: Record<number, string> = numMap(K.pe.machines);
+const machoCpus: Record<number, string> = numMap(K.macho.cputypes);
 
 export function detect(b: Buffer, size = b.length): { format: string; fields: string[]; inferred: string[]; endian?: string } {
   const inferred: string[] = [];
@@ -177,12 +173,12 @@ function entropy(b: Buffer, from: number, to: number) {
 function strings(b: Buffer) {
   const ascii: string[] = [], utf16: string[] = [];
   let run = "", start = 0;
-  for (let i = 0; i < b.length && ascii.length < 40; i++) {
+  for (let i = 0; i < b.length && ascii.length < K.output.strings_max; i++) {
     const v = b[i];
     if (v >= 0x20 && v <= 0x7e) { if (!run.length) start = i; run += String.fromCharCode(v); }
     else { if (run.length >= 6) ascii.push(`${run.slice(0, 64)}@0x${start.toString(16)}`); run = ""; }
   }
-  if (run.length >= 6 && ascii.length < 40) ascii.push(`${run.slice(0, 64)}@0x${start.toString(16)}`);
+  if (run.length >= 6 && ascii.length < K.output.strings_max) ascii.push(`${run.slice(0, 64)}@0x${start.toString(16)}`);
   for (let i = 0; i + 1 < b.length && utf16.length < 20; i++) {
     let j = i, s = "";
     while (j + 1 < b.length && b[j + 1] === 0 && b[j] >= 0x20 && b[j] <= 0x7e) { s += String.fromCharCode(b[j]); j += 2; }
@@ -206,28 +202,41 @@ export function probeFile(path: string): { text: string; format: string; size: n
     const out = [`re_probe 观察（只读实测）：${path}`, `大小 ${size} 字节；文件头 0x00: ${hexs(head, 16)}`];
     const { format, fields, inferred } = detect(head, size);
     out.push(`格式：${format}${fields.length ? "；" + fields.join("；") : ""}`);
+    if (/pcap/i.test(format)) {
+      const capture = parsePcap(data);
+      if (capture.parsed) {
+        out.push(`抓包：${captureDetails(capture)}，窗口内记录 ${capture.packets.length} 个`);
+        for (const packet of capture.packets.slice(0, 3)) {
+          const qname = packet.app?.find(f => f.field === "qname_labels");
+          const detail = qname ? "qname " + qname.value : packet.notes.join("，");
+          out.push(`包[${packet.index}] @0x${packet.record_offset.toString(16)} ${packet.captured}B ${detail}`);
+        }
+      }
+      out.push(...capture.warnings);
+    }
     const blockSize = Math.max(BLOCK, Math.ceil(size / POINTS / BLOCK) * BLOCK || BLOCK);
     const blocks = Math.floor(data.length / blockSize);
     let high = 0, low = 0;
     const samples: number[] = [];
-    const step = Math.max(1, Math.ceil(blocks / 24));
+    const step = Math.max(1, Math.ceil(blocks / K.output.entropy_samples));
     for (let i = 0; i < blocks; i++) {
       const h = entropy(data, i * blockSize, (i + 1) * blockSize);
       if (h >= HIGH) high++;
       if (h <= LOW) low++;
-      if (i % step === 0 && samples.length < 24) samples.push(Number(h.toFixed(2)));
+      if (i % step === 0 && samples.length < K.output.entropy_samples) samples.push(Number(h.toFixed(2)));
     }
     out.push(
-      `熵（块 ${blockSize}B×${blocks}，窗口 ${data.length}B，阈值 HIGH=${HIGH}=0.95×8、LOW=${LOW}=0.85×8）：总体 ${Number(entropy(data, 0, data.length).toFixed(2))}，高熵块 ${high}，低熵块 ${low}`,
+      `熵（块 ${blockSize}B×${blocks}，窗口 ${data.length}B，${entropyBasisLine()}）：总体 ${Number(entropy(data, 0, data.length).toFixed(2))}，高熵块 ${high}，低熵块 ${low}`,
       `熵采样：${samples.join(" ") || "无完整块"}`,
     );
-    if (blocks >= 4 && high / blocks >= 0.6) inferred.push("高熵占比≥60%，疑似压缩/加密/加壳区（推断，非结论）");
-    else if (blocks >= 4 && low / blocks >= 0.8) inferred.push("总体低随机，疑似填充/明文/未压缩（推断，非结论）");
+    const PR = K.entropy.packer_ratio;
+    if (blocks >= PR.min_blocks && high / blocks >= PR.high) inferred.push(`高熵占比≥${Math.round(PR.high * 100)}%，疑似压缩/加密/加壳区（推断，非结论）`);
+    else if (blocks >= PR.min_blocks && low / blocks >= PR.low) inferred.push(`总体低随机占比≥${Math.round(PR.low * 100)}%，疑似填充/明文/未压缩（推断，非结论）`);
     if (size > data.length) out.push(`未验证：熵与字符串仅覆盖前 ${SCAN >> 20} MiB，其后未测`);
     out.push("未验证：符号表、重定位与节内容未解析，需专门工具");
     const s = strings(head);
-    out.push(`ASCII 串（${s.ascii.length} 条，前 40）：${s.ascii.slice(0, 12).join(" | ") || "无"}`);
-    if (s.utf16.length) out.push(`UTF-16 串（前 20）：${s.utf16.slice(0, 8).join(" | ")}`);
+    out.push(`ASCII 串（${s.ascii.length} 条，前 ${K.output.strings_max}）：${s.ascii.slice(0, K.output.strings_inline).join(" | ") || "无"}`);
+    if (s.utf16.length) out.push(`UTF-16 串（前 20）：${s.utf16.slice(0, K.output.utf16_inline).join(" | ")}`);
     if (inferred.length) out.push(`推断：${inferred.join("；")}`);
     let text = out.join("\n");
     if (text.length > OUTPUT) text = text.slice(0, OUTPUT) + "\n…（输出封顶截断）";

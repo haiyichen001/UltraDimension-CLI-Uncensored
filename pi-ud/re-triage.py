@@ -24,19 +24,22 @@ import os
 import struct
 import sys
 
+# Shared with the TypeScript readers. Never silently use a stale local copy.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel.json"), encoding="utf-8") as _source:
+    _K = json.load(_source)
+
 DEFAULT_MAX = 64 << 20          # 单次最多分析 64 MiB，超出部分标注截断
-DEFAULT_WINDOW = 1 << 12        # 熵分块窗口 4 KiB
+DEFAULT_WINDOW = _K["entropy"]["triage_window_bytes"]  # 熵分块窗口，来自内核
 DEFAULT_MIN_STRLEN = 4
 DEFAULT_STRINGS = 200
-HIGH_ENTROPY = 7.5              # 高于此值视为压缩 / 加密区段
+HIGH_ENTROPY = _K["entropy"]["triage_packer_hint_bits"]  # 加壳提示阈值，来自内核（与 probe 的 7.6/6.8 语义不同）
 
-# Mach-O / Fat 魔数（磁盘字节）→ (端序, 位宽)。cffaedfe=0xfeedfacf 64 位小端，
-# cefaedfe=0xfeedface 32 位小端；大端为字节反序。
-MACHO_MAGIC = {
-    b"\xce\xfa\xed\xfe": ("little", 32), b"\xfe\xed\xfa\xce": ("big", 32),
-    b"\xcf\xfa\xed\xfe": ("little", 64), b"\xfe\xed\xfa\xcf": ("big", 64),
-    b"\xca\xfe\xba\xbe": ("big", None),  b"\xbe\xba\xfe\xca": ("little", None),
-}
+# Mach-O / Fat 魔数（磁盘字节）→ (端序, 位宽)，由内核 magics 生成：be_bytes 即大端文件字节，le_bytes 即小端文件字节。
+MACHO_MAGIC = {}
+for _g in _K["macho"]["magics"]:
+    _w = None if "fat" in _g["name"] else (64 if "64" in _g["name"] else 32)
+    MACHO_MAGIC[bytes.fromhex(_g["be_bytes"])] = ("big", _w)
+    MACHO_MAGIC[bytes.fromhex(_g["le_bytes"])] = ("little", _w)
 
 # 常见容器与压缩的魔数前缀。value 为 (标签, 说明, 解析器名)。
 MAGIC = [
@@ -55,24 +58,12 @@ MAGIC = [
     (b"ustar\x00", "TAR", "归档", None),
 ]
 
-# ELF e_machine → 体系结构名（仅收录常见值，未知如实标注）。
-ELF_MACH = {
-    0x03: "x86", 0x08: "MIPS", 0x0A: "PowerPC", 0x14: "ARM", 0x15: "PPC64",
-    0x17: "PPC64", 0x28: "ARM", 0x2A: "SuperH", 0x32: "IA-64", 0x3E: "x86-64",
-    0xB7: "AArch64", 0xF3: "RISC-V", 0x162: "RISC-V",
-}
-# PE Machine → 体系结构名。
-PE_MACH = {
-    0x014c: "x86", 0x8664: "x64", 0x01c0: "ARM", 0x01c4: "ARM(Thumb)",
-    0xAA64: "ARM64", 0x0200: "IA-64", 0x01f0: "PowerPC", 0x0266: "PPC64",
-    0xa641: "RISC-V32", 0xa642: "RISC-V64", 0xa643: "RISC-V128",
-}
-# Mach-O cputype → 体系结构名。
-MACH_CPU = {
-    7: "x86", 0x01000007: "x86", 12: "ARM", 0x0100000c: "x86-64",
-    16777228: "x86-64", 18: "SPARC", 0x01000012: "PowerPC64", 0x0100000c: "x86-64",
-    (12 | (18 << 6)): "ARM(64)",
-}
+# ELF e_machine → 体系结构名：来自内核（纠正旧表错位：20=PowerPC 非 ARM，21=PowerPC64 非 SPARC，10/22/23 不再乱标）。
+ELF_MACH = {int(k): v for k, v in _K["elf"]["machines"].items()}
+# PE Machine → 体系结构名：来自内核。
+PE_MACH = {int(k): v for k, v in _K["pe"]["machines"].items()}
+# Mach-O cputype → 体系结构名：来自内核（纠正旧表：0x0100000c=ARM64 非 x86-64，18=PowerPC 非 SPARC）。
+MACH_CPU = {int(k): v for k, v in _K["macho"]["cputypes"].items()}
 # 加壳 / 压缩器在样本内的可打印签名。
 PACKER_SIGS = [
     (b"UPX!", "UPX"), (b"\x9aMn\xcc", "MPRESS"), (b"aspack", "ASPack"),

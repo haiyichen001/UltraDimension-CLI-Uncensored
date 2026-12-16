@@ -1,3 +1,4 @@
+import { shipped } from "./shipped.mjs";
 import { readFileSync, existsSync, mkdirSync, copyFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
@@ -71,41 +72,7 @@ const transport = direct
     )
   : undefined;
 if (!args.includes("--config-only")) {
-  const files = [
-    "browser.ts",
-    "browser.py",
-    "brain-index.py",
-    "re-triage.py",
-    "re-sample.py",
-    "binary.py",
-    "net.py",
-    "probe.ts",
-    "probe-window.ts",
-    "reprobe.ts",
-    "reprobe-tool.ts",
-    "arsenal-bin.ts",
-    "re.ts",
-    "re-pe.ts",
-    "re-elf.ts",
-    "patch.ts",
-    "patch-tool.ts",
-    "patch-io.ts",
-    "patch-core.ts",
-    "patch-format.ts",
-    "direct.ts",
-    "endpoint.ts",
-    "work.ts",
-    "tool-loop.ts",
-    "test-runs.ts",
-    "core.ts",
-    "index.ts",
-    "bench.mts",
-    "cases.json",
-    "package.json",
-    "pi-run.mts",
-    "score.ts",
-    "verify.mts",
-  ];
+  const files = [...shipped(), "endpoint.ts", "bench.mts", "cases.json", "pi-run.mts", "score.ts", "verify.mts"];
   const contents = files.map((f) => readFileSync(join(import.meta.dirname, f), "utf8"));
   for (const [n, file] of files.entries()) save(join("extensions", "ultradimension", file), contents[n]);
   save(join("ud", "project.json"), JSON.stringify({ project }, null, 2) + "\n");

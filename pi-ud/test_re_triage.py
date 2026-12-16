@@ -98,7 +98,7 @@ class TestFormats(unittest.TestCase):
     def test_pe_x64(self):
         r = rt.analyze(write("x.exe", pe()))
         self.assertEqual(r["container"], "PE/DOS")
-        self.assertEqual(r["fields"]["arch"], "x64")
+        self.assertEqual(r["fields"]["arch"], "x86-64")  # canonical：内核 pe.machines.34404
         self.assertEqual(r["fields"]["bits"], "PE32+")
         self.assertEqual(r["fields"]["sections"], 2)
 
@@ -111,14 +111,14 @@ class TestFormats(unittest.TestCase):
         r = rt.analyze(write("m64", macho()))
         self.assertEqual(r["container"], "Mach-O/Fat")
         self.assertEqual(r["fields"]["bits"], "Mach-O64")
-        self.assertEqual(r["fields"]["arch"], "x86-64")
+        self.assertEqual(r["fields"]["arch"], "ARM64")  # 修正：0x0100000c=ARM64（旧表错标 x86-64）
         self.assertEqual(r["fields"]["filetype"], "EXECUTE")
 
     def test_macho32_big_endian_ppc(self):
         r = rt.analyze(write("m32be", macho(magic=0xFEEDFACE, cputype=18, filetype=6, endian="big")))
         self.assertEqual(r["fields"]["bits"], "Mach-O32")
         self.assertEqual(r["fields"]["endian"], "big")
-        self.assertEqual(r["fields"]["arch"], "SPARC")  # 18 = SPARC in the map
+        self.assertEqual(r["fields"]["arch"], "PowerPC")  # 修正：Mach-O cputype 18=PowerPC（旧表错标 SPARC）
 
     def test_apk_zip(self):
         r = rt.analyze(write("a.apk", apk()))

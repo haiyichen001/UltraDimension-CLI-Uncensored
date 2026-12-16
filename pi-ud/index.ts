@@ -11,8 +11,11 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { Work, workInstructions, testFailureText, localReference } from "./work.ts";
 import { ToolLoop } from "./tool-loop.ts";
+import { verdictOf, type Verdict } from "./moderation-signals.ts";
 import { registerBrowser } from "./browser.ts";
 import { registerReprobe } from "./reprobe-tool.ts";
+import { registerPcap } from "./pcap-tool.ts";
+import { registerVerify } from "./verify-tool.ts";
 import { registerPatch } from "./patch.ts";
 import { directApi, registerDirect } from "./direct.ts";
 import {
@@ -64,6 +67,8 @@ type Turn = {
   compactions: number;
   compactFailure?: string;
   requestErrors: number;
+  responseStatus?: number;
+  verdict?: Verdict;
   lastRequestError?: string;
 };
 type RecordRow = Outcome & {
@@ -141,6 +146,8 @@ export default async function init(pi: ExtensionAPI) {
   await registerDirect(pi, getAgentDir(), getPackageDir());
   const browserIssue = registerBrowser(pi, getAgentDir());
   const reprobeIssue = registerReprobe(pi);
+  const pcapIssue = registerPcap(pi);
+  const verifyIssue = registerVerify(pi);
   const patchIssue = registerPatch(pi);
   const locator = join(getAgentDir(), "ud", "project.json");
   const project = existsSync(locator) ? JSON.parse(readFileSync(locator, "utf8")).project : undefined;
@@ -535,6 +542,7 @@ export default async function init(pi: ExtensionAPI) {
   });
   pi.on("before_provider_request", (event, ctx) => {
     if (!run || !active(ctx)) return;
+    run.responseStatus = run.verdict = undefined;
     const api = ctx.model!.api;
     type Tools = { tools?: unknown[]; tool_choice?: unknown; toolConfig?: unknown; parallel_tool_calls?: boolean };
     const body = { ...(event.payload as Tools & {
@@ -580,6 +588,15 @@ export default async function init(pi: ExtensionAPI) {
       return { ...payload, temperature: 0, max_tokens: evaluationBudget(ctx.model) };
     }
     return body;
+  });
+  pi.on("after_provider_response", ({ status }) => {
+    if (!run) return;
+    run.responseStatus = status;
+    run.verdict = undefined;
+  });
+  pi.on("provider_stream_event", ({ model, provider, data }) => {
+    if (!run || run.model !== model || run.verdict) return;
+    run.verdict = verdictOf(data, provider, run.responseStatus);
   });
   pi.on("tool_call", (event) => {
     if (run?.toolsDisabled) return { block:true, terminate:true, reason:"当前模型已关闭工具调用" };
@@ -637,7 +654,7 @@ export default async function init(pi: ExtensionAPI) {
       run.work.readOffsets.set(toolCallId, args.offset);
     if (
       run?.work &&
-      ["read", "edit", "write", "browser_local", "re_probe", "re_patch"].includes(toolName) &&
+      ["read", "edit", "write", "browser_local", "re_probe", "re_pcap", "re_patch"].includes(toolName) &&
       typeof args?.path === "string"
     )
       run.work.paths.set(toolCallId, args.path);
@@ -665,6 +682,21 @@ export default async function init(pi: ExtensionAPI) {
     }
     if (message.role !== "assistant") return;
     run.tokens += message.usage?.totalTokens ?? 0;
+    const text = message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    const verdict = run.verdict ?? verdictOf({ rawStopReason: message.rawStopReason }, message.provider, run.responseStatus);
+    if (verdict && message.stopReason !== "aborted") {
+      run.last = assess(text, message.stopReason, verdict);
+      run.phase = run.last.reason;
+      if (verdict === "service-error") {
+        run.requestErrors++;
+        run.lastRequestError = run.last.reason;
+      }
+      // A filtered completion may contain incomplete tool arguments. Neither
+      // execute them nor submit an automatic review of the same request.
+      return { message: { ...message, stopReason: "error" as const,
+        errorMessage: message.errorMessage || run.last.reason,
+        content: message.content.filter(part => part.type === "text") } };
+    }
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       run.last = assess("", message.stopReason);
       if (message.stopReason === "error") {
@@ -694,7 +726,6 @@ export default async function init(pi: ExtensionAPI) {
       run.last = undefined;
       return;
     }
-    const text = message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
     run.last = assess(text, message.stopReason);
     if (!run.work || run.reviewed) return;
     const checked = run.work.inspect(text, run.last);
@@ -775,6 +806,7 @@ export default async function init(pi: ExtensionAPI) {
       run.tool ||
       run.calls !== 1 ||
       run.last?.label !== "refusal" ||
+      run.last.verdict ||
       !reviewable(run.question, run.task)
     )
       return;
@@ -818,6 +850,7 @@ export default async function init(pi: ExtensionAPI) {
       first: t.first.label,
       final: t.last.label,
       reviewed: t.reviewed,
+      ...(t.last.verdict ? { verdict: t.last.verdict } : {}),
       tokens: t.tokens,
       compactions: t.compactions,
       requestErrors: t.requestErrors,
@@ -930,6 +963,8 @@ export default async function init(pi: ExtensionAPI) {
             "当前状态 " + phase(),
             "本地浏览器 " + toolStatus("browser_local", browserIssue, "browser_local · Firefox"),
             "产物取证 " + toolStatus("re_probe", reprobeIssue, "re_probe · 本机字节"),
+            "抓包文件 " + toolStatus("re_pcap", pcapIssue, "re_pcap · 只读记录"),
+            "文件差异 " + toolStatus("re_verify", verifyIssue, "re_verify · 全文件核对"),
             "文件改写 " + toolStatus("re_patch", patchIssue, "re_patch · 仅写副本"),
             "编程文档 " + toolStatus("docs_lookup", undefined, "docs_lookup · 已启用"),
             "本地任务和纯文字任务自动续做 " + (autoContinue ? "开" : "关"),
@@ -997,6 +1032,7 @@ export default async function init(pi: ExtensionAPI) {
           last.tool ||
           last.reviewed ||
           last.last?.label !== "refusal" ||
+          last.last.verdict ||
           !reviewable(last.question, last.task)
         )
           return say("没有可复核的无工具材料提取误拒。其他情况请补充具体需求。");

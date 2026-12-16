@@ -172,6 +172,16 @@ The first command builds the fixture in memory. The second uses simulated tool e
 
 ## Release notes
 
+<details open>
+<summary>3.15.0 · Compare entire files and explain interrupted responses</summary>
+
+- Ask UD to compare two copies and allow only four changed bytes starting at offset 1024. `re_verify` checks the entire file. Without an allowed range, any difference fails the check. Both files must be under the working directory and at most 64 MiB each.
+- `re_pcap` reads up to 4,096 records within the first 16 MiB of an existing capture. It flags truncation and recognizes pcapng without decoding it. File inspection tools now share architecture definitions.
+- When Web is enabled, the built-in `webresearch` agent can check public sources and report to its parent. Existing custom agents take precedence. Local file access still requires a separate turn after browsing.
+- When the provider explicitly filters a response, UD reports any partial result and stops pending tool calls and automatic review. Connection errors and user cancellation remain distinct.
+
+</details>
+
 <details>
 <summary>New in 3.14.5 · Pause repeated tool calls with no progress</summary>
 

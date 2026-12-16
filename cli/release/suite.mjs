@@ -22,6 +22,7 @@ export async function buildSuite(root, output) {
   for (const path of ["autoresearch-create/SKILL.md","autoresearch-finalize/SKILL.md","autoresearch-finalize/finalize.sh"])
     put(dep("pi-autoresearch","skills",path),"ud/lab-skills/"+path);
   put(join(root,"suite/research.md"),"ud/research/SKILL.md");
+  put(join(root,"suite/re.md"),"ud/file-compatibility/SKILL.md");
 
   // Use only upstream's checkpoint. Its search and plugin loader would register
   // duplicate tools and read a different user's default Pi directory.

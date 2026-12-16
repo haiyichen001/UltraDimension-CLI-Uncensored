@@ -1,27 +1,11 @@
+import { K } from "./kernel.ts";
 /**
  * PE/COFF 字段提取。RVA 经节表换算，越界记为未解析，不猜测长度。
  * 只观察样本结构，不执行样本、不改写文件。
  */
 import { Reader, UNKNOWN, hex, entropy } from "./re.ts";
 
-const ARCH = new Map<number, string>([
-  [0x014c, "x86"],
-  [0x8664, "x86-64"],
-  [0x01c0, "ARM"],
-  [0x01c2, "ARM(NT)"],
-  [0x01c4, "ARM(Thumb)"],
-  [0xaa64, "ARM64"],
-  [0x0200, "IA-64"],
-  [0x01f0, "PowerPC"],
-  [0x01f1, "PowerPC(FP)"],
-  [0x0184, "Alpha"],
-  [0x0266, "MIPS16"],
-  [0x0366, "MIPS(FPU)"],
-  [0x0466, "MIPS(FPU16)"],
-  [0x5032, "RISC-V 32"],
-  [0x5064, "RISC-V 64"],
-  [0x5128, "RISC-V 128"],
-]);
+const ARCH = new Map(Object.entries(K.pe.machines).map(([id, label]) => [Number(id), label]));
 export const peArch = (v?: number) =>
   v === undefined ? UNKNOWN : (ARCH.get(v) ?? `Machine ${hex(v)}`);
 const SHELL = new Set(["UPX0", "UPX1", ".UPX0", ".UPX1", "MPRESS1", "MPRESS2", "PECompact2", "NsPack", "VMProtect"]);

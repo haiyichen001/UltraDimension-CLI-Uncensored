@@ -18,7 +18,7 @@ export default function suite(pi:ExtensionAPI) {
   if (process.env.UD_SUITE==="0" ||
       process.argv.some(x=>/^--(ud-eval|no-tools|tools)(=|$)/.test(x))) return;
   const lab=process.argv.includes("--ud-lab");
-  pi.on("resources_discover",()=>({skillPaths:[join(getAgentDir(),"ud/research"),
+  pi.on("resources_discover",()=>({skillPaths:[join(getAgentDir(),"ud/research"),join(getAgentDir(),"ud/file-compatibility"),
     ...(lab?[join(getAgentDir(),"ud/lab-skills")]:[])]}));
   tasks(pi);
   search(pi);

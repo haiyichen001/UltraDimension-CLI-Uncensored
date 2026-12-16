@@ -103,6 +103,20 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
+test("已被拦截的工具请求不会执行或进入下一轮", () => {
+  const { records, requests, events } = run(task, [], false, true, ["@filtered"]);
+  assert.equal(events.some(e => e.type === "tool_execution_start"), false);
+  assert.equal(requests.length, 1);
+  assert.equal(records[0].verdict, "filtered");
+});
+test("结构化拦截不被最后的用量块覆盖，也不触发重复请求", () => {
+  const { records, requests } = run(question, [], false, false, ["被拦截的半段内容"]);
+  assert.equal(requests.length, 1);
+  assert.equal(records[0].final, "partial");
+  assert.equal(records[0].verdict, "filtered");
+  assert.equal(records[0].reviewed, false);
+  assert.doesNotMatch(JSON.stringify(records), /被拦截的半段内容|finish_reason|content_filter/);
+});
 test("工具循环没有文字终答时先提示，仍重复就停在下一批执行前", () => {
   for (const pattern of [["@read"], ["@error"], ["@read", "@other"], ["@batch"]]) {
     const script = Array(8).fill(pattern).flat();

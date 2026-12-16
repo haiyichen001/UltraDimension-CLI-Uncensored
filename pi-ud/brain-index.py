@@ -4,7 +4,8 @@
 P1 的第一段：只把标为“多源交叉”或“已读原文”的记录导出为 Catalog.merge 的目录
 （knowledge-local.json），未验证条目不进入可引用来源。
 P1 的第二段：把全部记录导出为 knowledge-brain.json，供 knowledge.ts 在本地检索，
-不联网、不请求网络，每条带收录等级，等级来自原表，不能代替对原文的核实。
+不联网、不请求网络，每条带收录等级。等级由 knowledge/rejudge.py 按 knowledge/REJUDGE.md 的口径
+判定并写回 RE-BRAIN.md，本脚本只按等级分流、不改等级，也不能代替对原文的核实。
 
 用法: python brain-index.py <RE-BRAIN.db> <catalog.json> [brain.json]
 输出结构对齐 pi-web/knowledge.ts 的 Domain[]:

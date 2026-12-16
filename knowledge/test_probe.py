@@ -360,6 +360,12 @@ class TestSurface(Fixtures):
     def test_net_truncated_stops_clean(self):
         out = probe.net(probe.Bin(pcap_image()[:40]))
         self.assertEqual(out["packets"], 0)
+        self.assertTrue(out["partial"])
+        for data in [pcap_image()[:10], ng_image()[:15], zip_image()]:
+            result = probe.net(probe.Bin(data))
+            self.assertTrue(result["partial"])
+            self.assertNotIn("version", result)
+        self.assertEqual(result["flavour"], "unknown")
 
 
 class TestCommand(Fixtures):

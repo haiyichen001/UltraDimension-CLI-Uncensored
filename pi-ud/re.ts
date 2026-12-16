@@ -1,3 +1,4 @@
+import { K } from "./kernel.ts";
 /**
  * 离线工件探针。只读工作目录内的文件，按容器格式提取字段。
  * 不联网、不执行样本、不改写文件；每个值都带来源偏移，越界一律标为未解析。
@@ -101,17 +102,7 @@ const PCAP: Array<[Sig, string, boolean, string]> = [
   [[0xa1, 0xb2, 0x3c, 0x4d], "PCAP", false, "纳秒"],
   [[0x4d, 0x3c, 0xb2, 0xa1], "PCAP", true, "纳秒"],
 ];
-const CPU = new Map<number, string>([
-  [7, "x86"],
-  [0x01000007, "x86-64"],
-  [12, "ARM"],
-  [0x0100000c, "ARM64"],
-  [18, "PowerPC"],
-  [0x01000012, "PowerPC64"],
-  [10, "MIPS"],
-  [0x01000010, "MIPS64"],
-  [0x21, "X86_64h"],
-]);
+const CPU = new Map(Object.entries(K.macho.cputypes).map(([id, label]) => [Number(id), label]));
 export const cpuName = (v?: number) => (v === undefined ? UNKNOWN : (CPU.get(v) ?? `CPU ${hex(v)}`));
 
 /** 按魔数字节和紧随字段判别容器；证据不足时只说按头部分判别，不推断内层结构。 */

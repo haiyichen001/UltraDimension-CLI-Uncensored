@@ -1,6 +1,15 @@
-// UD 逆向引擎·结构与格式层。零依赖，只用 node 内置模块，可离线运行。
+// UD 逆向引擎·结构与格式层。只用 node 内置模块 + 本地 kernel 参数源，可离线运行。
 // 第一性原理：结论必须来自实际读到的字节。每个字段带 offset 与原始十六进制，
 // 便于区分「直接观察」和「推断」。读不到就记 missing，不猜。
+import { K, numMap } from "./kernel.ts";
+
+const machoMagic = (name: string) => {
+  const g = K.macho.magics.find((x) => x.name === name);
+  if (!g) throw new Error(`kernel.json 缺 Mach-O 魔数：${name}`);
+  return { be: parseInt(g.be_bytes, 16), le: parseInt(g.le_bytes, 16) };
+};
+const M32 = machoMagic("Mach-O32");
+const M64 = machoMagic("Mach-O64");
 
 /** 读 n 字节十六进制，按文件内字节序原样输出。 */
 export function hexAt(buf: Buffer, off: number, len: number): string {
@@ -266,11 +275,7 @@ const blank = (format: string): Parsed => ({
 
 const hex = (v: number) => (Number.isFinite(v) ? "0x" + v.toString(16) : "missing");
 
-const ELF_MACHINE: Record<number, string> = {
-  3: "x86", 8: "MIPS", 10: "PPC", 15: "PA-RISC", 20: "PPC", 21: "SPARC", 22: "SPARC32PLUS",
-  40: "ARM", 42: "SuperH", 62: "x86-64", 87: "PPC64", 103: "AArch64", 162: "C-SKY",
-  183: "AArch64", 228: "PPC64", 243: "RISC-V", 247: "LC3B?247", 0x1000003e: "x86-64(be)",
-};
+const ELF_MACHINE: Record<number, string> = numMap(K.elf.machines);
 const ELF_TYPE: Record<number, string> = { 0: "NONE", 1: "REL", 2: "EXEC", 3: "DYN", 4: "CORE" };
 const SHT: Record<number, string> = {
   0: "NULL", 1: "PROGBITS", 2: "SYMTAB", 3: "STRTAB", 4: "RELA", 6: "DYNAMIC", 7: "NOTE",
@@ -304,16 +309,17 @@ export function parseElf(buf: Buffer): Parsed {
     return p;
   }
   const et = g(16, 2);
+  const ho = K.elf.header_offsets[String(bits)];
   p.type = ELF_TYPE[et] ?? "type" + et;
   p.arch = ELF_MACHINE[g(18, 2)] ?? "machine" + g(18, 2);
-  p.entry = g(bits === 64 ? 24 : 28, w);
-  const phoff = g(bits === 64 ? 32 : 32, w);
-  const shoff = g(bits === 64 ? 40 : 36, w);
-  const phentsize = g(54, 2) || (bits === 64 ? 56 : 32);
-  const phnum = g(56, 2);
-  const shentsize = g(58, 2) || (bits === 64 ? 64 : 40);
-  const shnum = g(60, 2);
-  const shstrndx = g(62, 2);
+  p.entry = g(ho.entry, w);
+  const phoff = g(ho.phoff, w);
+  const shoff = g(ho.shoff, w);
+  const phentsize = g(ho.phentsize, 2) || (bits === 64 ? 56 : 32);
+  const phnum = g(ho.phnum, 2);
+  const shentsize = g(ho.shentsize, 2) || (bits === 64 ? 64 : 40);
+  const shnum = g(ho.shnum, 2);
+  const shstrndx = g(ho.shstrndx, 2);
   p.raw = {
     e_ident: hexAt(buf, 0, 16),
     e_type: hex(et) + "(" + p.type + ")",
@@ -321,7 +327,7 @@ export function parseElf(buf: Buffer): Parsed {
     e_entry: hex(p.entry),
     e_phoff: hex(phoff),
     e_shoff: hex(shoff),
-    e_flags: hex(g(bits === 64 ? 48 : 40, 4)),
+    e_flags: hex(g(ho.flags, 4)),
     e_phnum: String(phnum),
     e_shnum: String(shnum),
     e_shstrndx: String(shstrndx),
@@ -465,11 +471,7 @@ function cstr(buf: Buffer, off: number): string {
   return buf.subarray(off, z < 0 ? Math.min(buf.length, off + 256) : z).toString("latin1");
 }
 
-const PE_MACHINE: Record<number, string> = {
-  0x014c: "x86", 0x8664: "x86-64", 0x01c0: "ARM", 0x01c4: "ARM(v7)", 0xaa64: "ARM64",
-  0x01c2: "ARM64(EC)", 0x8086: "x86(兼容)", 0x200: "IA64", 0x9041: "M32R", 0xc0ee: "EBC", 0x0ebc: "RISC-V32",
-  0x5032: "RISC-V32(be)", 0x5064: "RISC-V64", 0x5128: "RISC-V128",
-};
+const PE_MACHINE = numMap(K.pe.machines);
 const PE_DIR = ["EXPORT", "IMPORT", "RESOURCE", "EXCEPTION", "CERT", "BASERELOC", "DEBUG", "ARCH", "GLOBALPTR", "TLS", "LOAD_CONFIG", "BOUND", "IAT", "COR20"];
 const PE_CHARS = [
   [0x0001, "RELOCS_STRIPPED"], [0x0020, "EXEC_IMAGE"], [0x0040, "LINENUMS"], [0x0080, "DEBUG_STRIPPED"],
@@ -684,10 +686,7 @@ function debugEntries(buf: Buffer, dir: { rva: number; size: number } | undefine
 
 // ---------------------------------------------------------------- Mach-O
 // 字段偏移取自 mach-o/loader.h，逐条核对：不认识的 load command 只记名，不猜字段。
-const CPU: Record<number, string> = {
-  7: "x86", 0x01000007: "x86-64", 12: "ARM", 0x0100000c: "ARM64", 18: "PowerPC", 0x01000012: "PowerPC64",
-  0x7000007: "x86(abi)", 0x70000007: "x86-64(abi)", 0x7000000c: "ARM64(abi)",
-};
+const CPU = numMap(K.macho.cputypes);
 const MTYPE: Record<number, string> = {
   1: "OBJECT", 2: "EXECUTE", 3: "FVMLIB", 4: "CORE", 5: "PRELOAD", 6: "DYLIB", 7: "DYLINKER", 8: "BUNDLE",
   9: "DYLIB_STUB", 10: "DSYM", 11: "KEXT", 12: "FILESET",
@@ -719,12 +718,13 @@ export function parseMacho(buf: Buffer): Parsed {
     return p;
   }
   const m = buf.readUInt32BE(0);
-  if (![0xfeedface, 0xfeedfacf, 0xcffaedfe, 0xcefaedfe].includes(m >>> 0)) {
+  if (![M32.be, M32.le, M64.be, M64.le].includes(m >>> 0)) {
     p.notes.push(`magic 0x${(m >>> 0).toString(16)} 非 Mach-O`);
     return p;
   }
-  const le = m === 0xfeedface || m === 0xfeedfacf;
-  const bits = m === 0xfeedfacf || m === 0xcffaedfe ? 64 : 32;
+  // 端序由 magic 本身决定（与 re-elf.ts/patch-format.ts 同源）：FEEDFACE/F 大端，CEFAEDFE/CFFAEDFE 小端。
+  const le = m === M32.le || m === M64.le;
+  const bits = m === M64.be || m === M64.le ? 64 : 32;
   const w = bits === 64 ? 8 : 4;
   p.bits = bits;
   p.format = `Mach-O${bits}`;

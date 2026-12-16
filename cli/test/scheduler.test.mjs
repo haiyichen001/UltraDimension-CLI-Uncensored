@@ -6,6 +6,29 @@ import { join } from "node:path";
 import { team } from "../lib/team.mjs";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
+import { inheritSession, withParent } from "../suite/parent-session.mjs";
+
+test("webresearch respects parent permissions and existing user roles", () => {
+  const base={name:"researcher",source:"builtin",systemPrompt:"Research"};
+  const user={name:"webresearch",source:"user",tools:["read"]};
+  const roles=(active, agents=[base])=>{
+    const pi={
+      getAllTools:()=>["read","web_open","web_search","bash"].map(name=>({name})),
+      getActiveTools:()=>active, getThinkingLevel:()=>"medium",
+    };
+    const ctx={sessionManager:{getSessionFile:()=>"fixture"}};
+    return withParent({pi,config:{}},ctx,{},()=>inheritSession(agents));
+  };
+  assert.equal(roles(["read"]).length,1);
+  const online=roles(["web_open","read","bash"]);
+  assert.deepEqual(online[1].tools,["web_open"]);
+  assert.equal(online[1].inheritGlobalContext,false);
+  assert.equal(online[1].inheritProjectContext,false);
+  const custom=roles(["web_open"],[base,user]);
+  assert.equal(custom.length,2);
+  assert.equal(custom[1],user);
+  assert.equal(inheritSession([base]).length,1);
+});
 
 test("reloading the managed team in one process picks up upgraded roles",async t=>{
   const root=mkdtempSync(join(tmpdir(),"ud-team-"));

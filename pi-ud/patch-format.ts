@@ -1,5 +1,17 @@
 // 字节层与格式识别。侦察层与改写层共用同一套偏移口径，避免两侧口径漂移。
-// 只读函数，不写盘、不联网、无依赖。
+// 只读函数，不写盘、不联网；Mach-O 魔数/cputype 取自 kernel.ts 唯一参数源。
+import { K } from "./kernel.ts";
+
+const machoMagic = (name: string) => {
+  const g = K.macho.magics.find((x) => x.name === name);
+  if (!g) throw new Error(`kernel.json 缺 Mach-O 魔数：${name}`);
+  return { be: parseInt(g.be_bytes, 16), le: parseInt(g.le_bytes, 16) };
+};
+const M32 = machoMagic("Mach-O32");
+const M64 = machoMagic("Mach-O64");
+const MF32 = machoMagic("Mach-O-fat32");
+const MACHO_CPU = new Set(Object.keys(K.macho.cputypes).map(Number));
+
 
 export type Kind = "elf" | "pe" | "macho" | "fat" | "zip" | "dex" | "class" | "wasm" | "pcap" | "pcapng" | "png" | "pdf" | "generic";
 export type Format = { kind: Kind; bits: 0 | 32 | 64; le: boolean; sub: string };
@@ -69,30 +81,30 @@ export function identify(b: Buffer): Format {
     return out;
   }
   const m = BE(b);
-  if (m === 0xfeedface || m === 0xfeedfacf) {
+  if (m === M32.be || m === M64.be) {
     out.kind = "macho";
-    out.bits = m === 0xfeedfacf ? 64 : 32;
+    out.bits = m === M64.be ? 64 : 32;
     out.le = false;
     out.sub = "Mach-O" + out.bits + " 大端";
     return out;
   }
-  if (m === 0xcefaedfa || m === 0xcffaedfe) {
+  if (m === M32.le || m === M64.le) {
     out.kind = "macho";
-    out.bits = m === 0xcffaedfe ? 64 : 32;
+    out.bits = m === M64.le ? 64 : 32;
     out.le = true;
     out.sub = "Mach-O" + out.bits + " 小端";
     return out;
   }
-  if (m === 0xcafebabe || m === 0xbebafeca) {
+  if (m === MF32.be || m === MF32.le) {
     // 0xcafebabe 同名两用：Mach-O 胖二进制在 8 放 cputype，Java class 在 8 放常量池计数+首标签。
-    const v = rd(b, 8, 4, m === 0xbebafeca);
-    const cputype = v === 7 || v === 12 || v === 18 || v === 0x01000007 || v === 0x0100000c || v === 0x01000012 || v === 0x0200000c;
+    const v = rd(b, 8, 4, m === MF32.le);
+    const cputype = MACHO_CPU.has(v >>> 0);
     const cphead = v >>> 16 >= 2 && ((v >>> 8) & 0xff) >= 0x01 && ((v >>> 8) & 0xff) <= 0x13;
     const major = rd(b, 6, 2, false);
-    const java = m === 0xcafebabe && major >= 45 && (v >>> 16) >= 1;
-    out.kind = m === 0xcafebabe && !cputype && (cphead || java) ? "class" : "fat";
+    const java = m === MF32.be && major >= 45 && (v >>> 16) >= 1;
+    out.kind = m === MF32.be && !cputype && (cphead || java) ? "class" : "fat";
     if (out.kind === "fat") {
-      out.le = m === 0xbebafeca;
+      out.le = m === MF32.le;
       out.sub = "通用二进制容器 " + rd(b, 4, 4, out.le) + " 架构";
       return out;
     }

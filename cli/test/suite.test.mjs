@@ -416,6 +416,25 @@ test("delegated search uses the requested directory and nested launch denials ar
   assert.match(text(results[1]),/nested launch denied/);
   assert.ok(!trace().some(t=>t.reply==="CHILD_RED"));
 });
+test("webresearch uses only public Web tools without installing a user agent",()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
+  delete env.PI_OFFLINE;
+  try {
+    const actions=[["subagent",{agent:"webresearch",task:"TEST_CALL_WEB",async:false}]];
+    const raw=run(["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","核对公开来源。"],actions);
+    const [result]=checkResults(lines(raw),actions);
+    assert.equal(result.error,false,text(result));
+    assert.match(text(result),/编号已过期或不存在/);
+    const child=trace().find(r=>r.reply==="web_open");
+    assert.ok(child?.names.includes("web_open"));
+    assert.deepEqual(child.names.filter(n=>!["web_search","web_open","web_find","web_research"].includes(n)),["contact_supervisor"]);
+    assert.equal(existsSync(join(env.UD_HOME,"agent/agents/webresearch.md")),false);
+  } finally {
+    env.PI_OFFLINE="1";
+    rmSync(config,{force:true});
+  }
+});
 test("delegated Web uses the actual parent library and its same-turn protection",()=>{
   const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
   writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
@@ -530,9 +549,31 @@ test("UD registers one local probe and keeps comparison and inspection read-only
   assert.equal(r[3].details.same,true);
   assert.equal(r[3].details.written,false);
 });
+test("bundled tools report precise pcap timestamps and changes far beyond the first page",()=>{
+  const capture=Buffer.alloc(40);
+  capture.writeUInt32LE(0xa1b23c4d);
+  capture.writeUInt16LE(2,4);
+  capture.writeUInt16LE(4,6);
+  capture.writeUInt32LE(2048,16);
+  capture.writeUInt32LE(1234,28);
+  writeFileSync(join(root,"empty.pcap"),capture);
+  const b=Buffer.alloc(8 * 1024 * 1024);
+  writeFileSync(join(root,"before.bin"),b);
+  b[b.length-1]=1;
+  writeFileSync(join(root,"after.bin"),b);
+  const args={before:"before.bin",after:"after.bin"};
+  const results=prompt([["re_pcap",{path:"empty.pcap"}],["re_verify",args],
+    ["re_verify",{...args,patched:String(b.length-1)}],["re_verify",{...args,patched:"0:9007199254740991"}]]);
+  assert.match(text(results[0]),/版本 2\.4/);
+  assert.match(text(results[0]),/ts 0\.000001234/);
+  assert.equal(results[1].error,true);
+  assert.match(text(results[1]),/0x7fffff/);
+  assert.equal(results[2].details.ok,true);
+  assert.equal(results[3].error,true);
+});
 test("restricted invocation excludes the suite",()=>{
   prompt([],{args:["--no-tools"]});
-  assert.ok(!trace()[0].names.some(n=>["task_plan","subagent","search_batch","grep","find","ls","verify","research_checkpoint","ud_memory","re_probe","re_patch"].includes(n)));
+  assert.ok(!trace()[0].names.some(n=>["task_plan","subagent","search_batch","grep","find","ls","verify","research_checkpoint","ud_memory","re_probe","re_patch","re_verify","re_pcap"].includes(n)));
 });
 test("non-persistent sessions exclude project memories",()=>{
   const r=prompt([["ud_memory",{action:"add",category:"memory",text:"do not save"}]],{args:["--no-session"]});
@@ -548,6 +589,7 @@ test("Pi Web permits UD's pure checkpoint but still blocks machine tools in the 
     const actions=[["web_open",{url:"W9999"}],
       ["research_checkpoint",{depth:"quick",round:1,total_sources:0,
         sub_questions:[{question:"样本",answered:false,confidence:0,source_count:0,best_source_tier:3}]}],
+      ["re_pcap",{path:"batch.txt"}],["re_verify",{before:"batch.txt",after:"batch.txt"}],
       ["read",{path:"batch.txt"}],["re_probe",{path:"batch.txt"}],["re_patch",{path:"batch.txt"}],["ud_memory",{action:"search",category:"memory",text:"test"}]];
     const raw=run(["-p","--mode","json","--no-context-files","--no-mcp","--ud-continue","off","只核对一次来源，不要补查。"],actions);
     const r=checkResults(lines(raw),actions);

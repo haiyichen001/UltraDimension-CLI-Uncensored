@@ -1,3 +1,4 @@
+import { shipped } from "../../pi-ud/shipped.mjs";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildSuite } from "./suite.mjs";
@@ -8,12 +9,12 @@ const assets = join(root, "assets");
 const tmp = mkdtempSync(join(root, ".stage-"));
 // Explicit allowlist, never traverse an installed profile or the workspace.
 const sources = {
-  "pi-ud": "package.json browser.py browser.ts core.ts direct.ts index.ts work.ts test-runs.ts tool-loop.ts brain-index.py re-triage.py re-sample.py binary.py net.py probe.ts probe-window.ts reprobe.ts reprobe-tool.ts arsenal-bin.ts re.ts re-pe.ts re-elf.ts patch.ts patch-tool.ts patch-io.ts patch-core.ts patch-format.ts",
-  "pi-ui": "package.json index.ts layout.ts tools.ts agents.ts reply.ts title.ts title-LICENSE.txt ultradimension.json",
-  "pi-web": "package.json index.ts knowledge.ts library.ts evidence.ts reference.ts network.py retrieval.py passages.py media.py frame.py ocr.ps1 extract.py pdf_text.py render.py research.py worker.py tab.py knowledge.py knowledge-sources.yaml",
+  "pi-ud": shipped(),
+  "pi-ui": "package.json index.ts layout.ts tools.ts agents.ts reply.ts title.ts title-LICENSE.txt ultradimension.json".split(" "),
+  "pi-web": "package.json index.ts knowledge.ts library.ts evidence.ts reference.ts network.py retrieval.py passages.py media.py frame.py ocr.ps1 extract.py pdf_text.py render.py research.py worker.py tab.py knowledge.py knowledge-sources.yaml".split(" "),
 };
 for (const [dir, names] of Object.entries(sources)) {
-  for (const name of names.split(" ")) {
+  for (const name of names) {
     const src = join(root, "..", dir, name);
     const dest = name === "ultradimension.json" ? join(tmp, "themes", name) :
       join(tmp, "extensions", dir === "pi-ud" ? "ultradimension" : dir, name);

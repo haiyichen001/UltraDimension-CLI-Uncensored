@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 export function researchApprovals({prepare, describe, approve, agents, cwd, eligible}) {
   const pending = new Map();
   const isResearch = ({key, params}) => {
-    if (!/^task-\d+$/.test(key) || !["researcher", "evidence-auditor"].includes(params.agent)) return false;
+    if (!/^task-\d+$/.test(key) || !["researcher", "evidence-auditor", "webresearch"].includes(params.agent)) return false;
     const role = agents.find(a => a.name === params.agent);
     return role?.source === "builtin" && !role.override && !role.runner && !role.machine && !role.launcher;
   };

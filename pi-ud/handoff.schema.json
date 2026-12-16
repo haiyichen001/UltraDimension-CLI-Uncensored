@@ -1,0 +1,49 @@
+{
+  "title": "UD 逆向外部分析器交接",
+  "description": "描述离线文件头检查的输入和输出。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "tool",
+    "argv",
+    "expects",
+    "scope",
+    "degrade"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "tool": {
+      "type": "string",
+      "enum": [
+        "objdump",
+        "readelf",
+        "otool",
+        "dumpbin"
+      ]
+    },
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "expects": {
+      "type": "string",
+      "enum": [
+        "text",
+        "json"
+      ]
+    },
+    "scope": {
+      "const": "structure"
+    },
+    "degrade": {
+      "type": "string",
+      "description": "工具缺失或未跑通时的降级说明；空串表示无降级"
+    }
+  }
+}

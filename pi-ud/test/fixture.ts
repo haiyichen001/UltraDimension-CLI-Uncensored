@@ -94,6 +94,10 @@ export default function fixture(pi: ExtensionAPI) {
         turn++;
         const hasTool = process.env.UD_FIXTURE_TOOL === "1";
         const step = script[turn - 1];
+        if (step === "被拦截的半段内容" || step === "@filtered") {
+          await options?.onProviderStreamEvent?.({ choices: [{ finish_reason: "content_filter" }] }, model);
+          await options?.onProviderStreamEvent?.({ usage: { total_tokens: 9 } }, model);
+        }
         if (step === "@reset" || step === "@sshreset" || step === "@timeout") {
           message.stopReason = "error";
           message.errorMessage =
