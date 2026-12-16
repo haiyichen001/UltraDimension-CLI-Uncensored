@@ -654,22 +654,63 @@ test("read batches keep the question visible and preserve expanded results, erro
   }
 });
 
-test("agent list takes over the running rows and releases them on return", async t => {
-  let focus;
+test("the default dock and keyboard focus do not duplicate running rows in the transcript", async t => {
+  let focus, dock;
   const {make, lines} = await agentUI(t,{events:{on(key,listener) {
     if (key==="ud:agent-list") focus=listener;
+    if (key==="ud:agent-dock") dock=listener;
   }}});
   const group = make("parallel",{tasks:["安装","配置"].map(label=>({agent:"reviewer",label}))});
   group.markExecutionStarted();
   assert.match(lines(group).join(" "),/安装.*配置/);
-  focus(true);
+  dock(true);
   assert.equal(lines(group).length,1);
   assert.match(lines(group)[0],/已完成 0\/2/);
+  group.setExpanded(true);
+  assert.match(lines(group).join(" "),/安装.*配置/);
+  group.setExpanded(false);
+  focus(true);
+  dock(false);
+  assert.equal(lines(group).length,1);
   focus(false);
   assert.match(lines(group).join(" "),/安装.*配置/);
   const {agentLabel} = await import("../cli/suite/team-display.mjs");
   assert.equal(agentLabel("\x1b[35m安装\x1b[0m<think>HIDDEN</think>\n要求"),"安装 要求");
   assert.equal(agentLabel(undefined),undefined);
+});
+
+test("agent rows protect both token counters before clipping long task names", async () => {
+  const {agentHeader,agentRow} = await import("../cli/suite/team-display.mjs");
+  const theme = {fg:(_,s) => s};
+  const entry = {state:"running",agent:"reviewer",displayLabel:"核对文档".repeat(40)+"<think>HIDDEN</think>",
+    startedAt:0,window:34400,tokens:205500};
+  const row = width => plain(agentRow(entry,20,true,theme,width,undefined,273000));
+  assert.match(row(105),/● .*▰.*20\. 核对文档.*273s · ↓ 34\.4k window · 205\.5k spent$/);
+  assert.match(row(59),/核对文档.*34\.4k.*205\.5k/);
+  assert.match(row(40),/↓ 34\.4k  累计 205\.5k$/);
+  for (let width=1;width<=160;width++) {
+    for (const line of [row(width),agentHeader(theme,width,20,{focused:true,range:"11–20/20"}),agentHeader(theme,width,20,{folded:true})]) {
+      assert.ok(visibleWidth(line)<=width,line);
+      assert.doesNotMatch(line,/HIDDEN|<think|➜|❯/);
+    }
+  }
+  const pending = plain(agentRow({...entry,window:undefined,tokens:0,state:"queued"},1,false,theme,90,undefined,0));
+  assert.match(pending,/排队中.*0 tokens$/);
+  assert.doesNotMatch(pending,/window|▰/);
+});
+
+test("successful plan calls stay compact and validation details are available on expansion", async t => {
+  const {make,lines}=await agentUI(t);
+  const plan = make("plan",{title:"检查依赖"},"task_plan");
+  plan.updateResult({content:[{type:"text",text:"Plan validation failed:\n- Plan step 2 failed semantic assessment: step contains multiple independent actions\nRecovery:\nretry_with: task_plan"}],isError:true});
+  assert.match(lines(plan).join(" "),/检查依赖.*第 2 步需要拆分.*Ctrl\+O 详情/);
+  assert.doesNotMatch(lines(plan).join(" "),/Recovery|retry_with/);
+  plan.setExpanded(true);
+  assert.match(lines(plan).join(" "),/Recovery:.*retry_with/);
+  const next = make("next",{title:"验证配置"},"task_plan");
+  next.updateResult({content:[{type:"text",text:"raw parameters"}]});
+  assert.match(lines(next).join(" "),/验证配置/);
+  assert.doesNotMatch(lines(next).join(" "),/raw parameters/);
 });
 
 test("agent details protect the return shortcut on narrow screens and use configured keys", async () => {

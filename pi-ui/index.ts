@@ -30,10 +30,12 @@ function windowSize(size?: number) {
 export default function ui(pi: ExtensionAPI) {
   const btw = registerBtw(pi);
   let listFocused = false;
+  let dockVisible = false;
   let onReview: ((id: unknown) => void) | undefined;
   pi.events?.on("ud:web-review", id => onReview?.(id));
   pi.events?.on("ud:agent-list", active => { listFocused = active === true; });
-  const tools = registerTools(pi, () => listFocused);
+  pi.events?.on("ud:agent-dock", visible => { dockVisible = visible === true; });
+  const tools = registerTools(pi, () => dockVisible || listFocused);
   pi.registerMarkdownTransformer(renderReply, { messageTypes: ["assistant", "assistant-thinking"] });
   pi.registerMessageRenderer?.("web-sources", (message, options) => {
     if (typeof message.content !== "string") return;
@@ -65,6 +67,7 @@ export default function ui(pi: ExtensionAPI) {
     btw.reset();
     resetRun();
     listFocused = false;
+    dockVisible = false;
     if (ctx.mode !== "tui") return;
     tools.reset();
     const branch = ctx.sessionManager.getBranch();

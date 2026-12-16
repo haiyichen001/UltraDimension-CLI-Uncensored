@@ -3,10 +3,79 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerHooks } from "node:module";
+import { stripVTControlCharacters as plain } from "node:util";
 import { team } from "../lib/team.mjs";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
 import { inheritSession, withParent } from "../suite/parent-session.mjs";
+
+test("the shipped fleet widget shows 20 agents, folds independently of focus and follows selection", async t => {
+  // Inspect the actual adapted class without exposing a test API in the CLI.
+  const runtime = new URL("../team-runtime.mjs", import.meta.url).href;
+  const hook = registerHooks({load(url, ctx, next) {
+    const loaded = next(url, ctx);
+    return url === runtime ? {...loaded, source:loaded.source + "\nexport { SubagentFleetStatus };"} : loaded;
+  }});
+  const { SubagentFleetStatus } = await import(runtime).finally(() => hook.deregister());
+  const activeChildren = new Map();
+  const state = {foregroundControls:new Map([["batch",{runId:"batch", activeChildren}]]), asyncJobs:new Map()};
+  const start = Date.now();
+  for (let i=0;i<20;i++) activeChildren.set(i,{
+    agent:"reviewer", index:i, taskLabel:"检查任务"+i, tokens:205500, window:34400, startedAt:start-273000+i,
+  });
+  const noop = () => {};
+  let draft = "", widget, key, inspected;
+  const tui = {terminal:{rows:35}, requestRender:noop,
+    focusedComponent:{render:noop, invalidate:noop, handleInput:noop, getText:noop, setText:noop}};
+  const ui = {
+    getEditorText:() => draft,
+    onTerminalInput(fn) { key = fn; return noop; },
+    setWidget(_, create, options) {
+      if (create) assert.equal(options.placement, "belowEditor");
+      widget = create?.(tui, {fg:(_,s) => s});
+    },
+  };
+  const visible = [], focus = [];
+  const fleet = new SubagentFleetStatus(state, id => { inspected = id; },
+    {onDock:value => visible.push(value), onFocus:value => focus.push(value)});
+  t.after(() => fleet.dispose());
+  fleet.setContext({hasUI:true, ui});
+  const render = () => widget.render(110).map(plain);
+  const down = "\x1b[B", f4 = "\x1bOS";
+  assert.equal(render().length,21);
+  assert.match(render()[0],/下方向键.*F4 收起/);
+  assert.match(render()[20],/20\. 检查任务19.*↓ 34\.4k window · 205\.5k spent$/);
+  assert.deepEqual(visible,[true]);
+  assert.deepEqual(focus,[]);
+  draft = "中文草稿";
+  assert.equal(key(down),undefined);
+  assert.doesNotMatch(render()[0],/方向键/);
+  assert.deepEqual(key(f4),{consume:true});
+  assert.equal(render().length,1);
+  assert.match(render()[0],/20.*F4 展开/);
+  assert.equal(draft,"中文草稿");
+  draft = "";
+  tui.terminal.rows = 18;
+  key(down);
+  for (let i=0;i<20;i++) key(down);
+  assert.match(render()[0],/13–20\/20.*Esc 返回/);
+  assert.match(render().at(-1),/● .*20\. 检查任务19/);
+  key("\r");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inspected,"foreground-active:batch:19");
+  assert.deepEqual(key("\x1b中"),{data:"中"});
+  assert.deepEqual(focus,[true,false]);
+  key(f4);
+  activeChildren.clear();
+  fleet.refresh();
+  assert.equal(widget,undefined);
+  assert.equal(key(f4),undefined);
+  activeChildren.set(0,{agent:"reviewer",index:0,startedAt:start});
+  fleet.refresh();
+  assert.equal(render().length,2);
+  assert.equal(visible.at(-1),true);
+});
 
 test("webresearch respects parent permissions and existing user roles", () => {
   const base={name:"researcher",source:"builtin",systemPrompt:"Research"};

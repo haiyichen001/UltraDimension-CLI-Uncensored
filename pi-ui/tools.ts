@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
-import { clean, clip } from "./layout.ts";
+import { clean, clip, keyLabel } from "./layout.ts";
 import { agentViews, waitRenderer } from "./agents.ts";
 
 const labels = new Map([
@@ -10,6 +10,7 @@ const labels = new Map([
   ["web_search", "搜索网页"], ["web_open", "打开网页"], ["web_find", "页内查找"],
   ["web_research", "调研"], ["web_crawl", "抓取"], ["web_save", "导出"],
   ["docs_lookup", "查文档"], ["knowledge_lookup", "查知识库"],
+  ["task_plan", "任务计划"],
 ]);
 
 function line(text: string) {
@@ -19,8 +20,8 @@ function line(text: string) {
 type ReadRow = { path: string; pending: boolean; separate: boolean; image?: boolean };
 type ReadGroup = { rows: ReadRow[]; row: ReadRow };
 
-export function registerTools(pi: ExtensionAPI, listFocused = () => false) {
-  const agents = agentViews(listFocused);
+export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
+  const agents = agentViews(listVisible);
   const reads = new Map<string, ReadGroup>();
   function track(content: Parameters<typeof agents.track>[0]) {
     agents.track(content);
@@ -45,7 +46,8 @@ export function registerTools(pi: ExtensionAPI, listFocused = () => false) {
       renderShell: "self",
       renderCall(args, theme, ctx) {
         const fields = args as Record<string, unknown> | undefined;
-        const target = fields?.command ?? fields?.pattern ?? fields?.path ?? fields?.query ?? fields?.url ?? fields?.topic;
+        const target = name === "task_plan" ? fields?.title :
+          fields?.command ?? fields?.pattern ?? fields?.path ?? fields?.query ?? fields?.url ?? fields?.topic;
         const path = typeof target === "string" ? clean(target) : "";
         let group: ReadGroup | undefined;
         if (name === "read" && ctx.state) {
@@ -96,6 +98,12 @@ export function registerTools(pi: ExtensionAPI, listFocused = () => false) {
         if (!options.expanded && !ctx.isError && !image) return { render: () => [], invalidate() {} };
         const output = result.content.map(part => part.type === "text" ? part.text : "[image]").join("\n");
         const text = stripVTControlCharacters(output) || (ctx.isError ? "执行失败" : "无输出");
+        if (name === "task_plan" && !options.expanded && ctx.isError && text.includes("Plan validation failed")) {
+          const steps = new Set([...text.matchAll(/Plan step (\d+) failed [^\n]*multiple independent/g)].map(m => m[1]));
+          const reason = steps.size ? "第 " + [...steps].join("、") + " 步需要拆分" : "计划未通过检查";
+          const key = keyLabel(ctx.keyText("app.tools.expand").split("/")[0]);
+          return line(" " + theme.fg("muted", reason) + (key ? theme.fg("dim", "  " + key + " 详情") : ""));
+        }
         return new Text(theme.fg(ctx.isError ? "error" : "toolOutput", text), 1, 0);
       },
     };
