@@ -2,6 +2,8 @@ import {
   DEFAULT_COMPACTION_SETTINGS,
   getAgentDir,
   getPackageDir,
+  type AgentBeforeSettleEvent,
+  type TurnEndEvent,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -10,6 +12,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { Work, workInstructions, testFailureText, localReference } from "./work.ts";
+import { incompleteOutput, reduceReasoning } from "./output.ts";
 import { ToolLoop } from "./tool-loop.ts";
 import { verdictOf, type Verdict } from "./moderation-signals.ts";
 import { registerBrowser } from "./browser.ts";
@@ -63,6 +66,8 @@ type Turn = {
   loop?: ToolLoop;
   deferTool?: string;
   greeting?: boolean;
+  pendingOutput?: { issue: Assessment; text: string; thinking: boolean; tools: boolean };
+  reduceThinking?: boolean;
   phase: string;
   startEntry: string | null;
   compactions: number;
@@ -336,6 +341,12 @@ export default async function init(pi: ExtensionAPI) {
     }
     const work = run.work;
     const messages = event.messages.filter((m, i, all) => {
+      // The instruction belongs to exactly one request. Keep it in the
+      // transcript without steering later turns or a resumed conversation.
+      if (m.role === "custom" && m.customType === "ud-output-recovery")
+        return i > latest && !all.slice(i + 1).some(next => next.role === "assistant");
+      if (m.role === "assistant" && !m.content.length &&
+          (m.stopReason === "length" || m.stopReason === "toolUse")) return false;
       if (i < latest) return m.role !== "custom" || !["ud-continue", "ud-paused", "pi-knowledge"].includes(m.customType);
       if (!work.local || work.interrupted || !autoContinue) return true;
       const next = all[i + 1];
@@ -572,8 +583,11 @@ export default async function init(pi: ExtensionAPI) {
     const api = ctx.model!.api;
     type Tools = { tools?: unknown[]; tool_choice?: unknown; toolConfig?: unknown; parallel_tool_calls?: boolean };
     const body = { ...(event.payload as Tools & {
+      reasoning_effort?: unknown; reasoning?: unknown;
       messages?: unknown[]; contents?: unknown[]; input?: unknown[]; config?: Tools;
     }) };
+    if (run.reduceThinking && ctx.model?.reasoning) reduceReasoning(body, ctx.model.thinkingLevelMap);
+    run.reduceThinking = false;
     const google = api === "google-generative-ai";
     const params = google && body.config ? (body.config = {...body.config}) : body;
     if (run.toolsDisabled || run.greeting || run.reviewed || run.question === reviewNote || run.work?.textOnly) {
@@ -689,9 +703,31 @@ export default async function init(pi: ExtensionAPI) {
     )
       run.work.paths.set(toolCallId, args.path);
   });
-  pi.on("turn_end", ({ message, toolResults }) => {
-    if (!run?.loop || message.role !== "assistant" || !toolResults.length) return;
-    run.loop.record(message.content.filter(b => b.type === "toolCall"), toolResults);
+  function recoverOutput(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
+    if (!run?.pendingOutput || !run.work) return;
+    const { issue, text, thinking, tools } = run.pendingOutput;
+    // Pi continues ordinary length stops at turn_end, before overflow recovery.
+    // A failed tool batch must first close its pending UI and finish the run.
+    if (tools !== (event.type === "agent_before_settle")) return;
+    run.pendingOutput = undefined;
+    if (event.outcome !== (tools ? "error" : "completed") || event.continue ||
+        event.context.pendingMessages.length || ctx.hasPendingMessages() ||
+        event.entries.some(e => e.type !== "custom") || run.work.outputPause(autoContinue)) return;
+    const content = run.work.recoverOutput(issue, text, ctx.mode !== "tui" || tools);
+    run.first ??= issue;
+    run.reduceThinking = thinking;
+    run.phase = issue.reason + "，正在续做";
+    if (ctx.mode === "tui") ctx.ui.notify(issue.reason + "。正在沿用已有结果续做一次。", "info");
+    return {
+      entries: [...event.entries, { type: "custom_message" as const, customType: "ud-output-recovery", content, display: false }],
+      continue: true,
+    };
+  }
+  pi.on("turn_end", (event, ctx) => {
+    const { message, toolResults } = event;
+    if (message.role !== "assistant") return;
+    if (toolResults.length) run?.loop?.record(message.content.filter(b => b.type === "toolCall"), toolResults);
+    return recoverOutput(event, ctx);
   });
   pi.on("message_end", ({ message }, ctx) => {
     if (!run) return;
@@ -716,6 +752,7 @@ export default async function init(pi: ExtensionAPI) {
       return;
     }
     if (message.role !== "assistant") return;
+    run.pendingOutput = undefined;
     run.tokens += message.usage?.totalTokens ?? 0;
     const text = message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
     const verdict = run.verdict ?? verdictOf({ rawStopReason: message.rawStopReason }, message.provider, run.responseStatus);
@@ -745,6 +782,30 @@ export default async function init(pi: ExtensionAPI) {
       return;
     }
     const calls = message.content.filter(b => b.type === "toolCall");
+    const issue = incompleteOutput(message);
+    if (issue && run.work && !run.reviewed && !pi.getActiveTools().includes("experiment") && !process.env.PI_SUBAGENT_CHILD) {
+      report(ctx, "model", undefined, { reason: issue.label === "truncated" ? "truncated" : "invalid" });
+      run.last = issue;
+      run.phase = issue.reason;
+      // An incomplete batch is indivisible, even if some arguments happen
+      // to parse. Only visible text is usable as a continuation prefix.
+      const content = message.content.filter(b => b.type === "text");
+      const pause = run.work.outputPause(autoContinue);
+      if (!pause) {
+        run.pendingOutput = {
+          issue, text: text.trim(), tools: calls.length > 0,
+          thinking: issue.label === "truncated" && !text.trim() && !calls.length &&
+            ((message.usage.reasoning ?? 0) > 0 || message.content.some(b => b.type === "thinking")),
+        };
+        if (!calls.length) return { message: { ...message, content } };
+        return { message: { ...message, content, stopReason: "error" as const, errorMessage: issue.reason + "。本批工具未执行。" } };
+      }
+      run.work.reason = issue.reason + "，" + pause;
+      // A terminal length below model.maxTokens would start Pi's separate
+      // compact-and-retry cycle. End explicitly, retaining rawStopReason.
+      return { message: { ...message, content, stopReason: "error" as const,
+        errorMessage: "UD 已暂停。" + run.work.reason + "。可缩小单步任务后继续。" } };
+    }
     if (calls.length || message.stopReason === "toolUse") {
       run.tool = true;
       const reason = run.loop?.pauseBefore(calls, id => {
@@ -795,6 +856,7 @@ export default async function init(pi: ExtensionAPI) {
     if (!run || !active(ctx)) return;
     // The experiment loop owns its own retry and stopping conditions.
     if (pi.getActiveTools().includes("experiment")) return;
+    if (run.pendingOutput) return recoverOutput(event, ctx);
     run.first ??= run.last;
     if (
       event.outcome !== "completed" ||

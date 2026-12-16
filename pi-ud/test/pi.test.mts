@@ -113,6 +113,57 @@ test("同一请求内的 HTTP 限流重试按一次错误和一次最终回复�
   assert.equal(report.issues[0].code, "quota");
   assert.equal(report.issues[0].answered, 1);
 });
+test("推理耗尽输出时保留上次工具结果，续做一次并正常交付", () => {
+  const { requests, records, events, report } = run(task, [], false, true, ["@read", "@limit", "代号为 419。"]);
+  assert.equal(report.issues[0].code, "truncated");
+  assert.equal(report.answered, 1);
+  assert.equal(requests.length, 3);
+  assert.match(JSON.stringify(requests[2]), /Verified read token 419/);
+  assert.doesNotMatch(JSON.stringify(requests[2]), /UNFINISHED_REASONING/);
+  assert.equal(events.filter(e => e.type === "tool_execution_start").length, 1);
+  assert.equal(records[0].first, "truncated");
+  assert.equal(records[0].final, "answer");
+  assert.equal(records[0].continuations, 1);
+  assert.equal(records[0].compactions, 0);
+});
+test("截断的工具调用不能执行，接连截断会暂停并返回失败", () => {
+  const { requests, events, records } = run(task, [], false, true, ["@limitCall", "@limitCall", "误报成功"]);
+  assert.equal(events.some(e => e.type === "tool_execution_start"), false);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /partial/);
+  const first = events.find(e => e.type === "message_end" && e.message.role === "assistant").message;
+  assert.equal(first.stopReason, "error");
+  assert.equal(first.rawStopReason, "length");
+  assert.match(first.errorMessage, /本批工具未执行/);
+  assert.equal(records[0].final, "truncated");
+  assert.match(records[0].pause, /输出上限/);
+  const result = run(question, [], false, false, ["@limit", "@limit", "误报成功"], "text", 1);
+  assert.match(result.stderr, /已暂停.*输出上限/);
+  assert.equal(result.stdout, "");
+  assert.equal(result.requests.length, 2);
+});
+test("保留可见片段供续答，单次打印完整结果，关闭续做时不请求第二次", () => {
+  const result = run(question, [], false, false, ["@limitText", "QX-902"], "text");
+  assert.equal(result.requests.length, 2);
+  assert.match(JSON.stringify(result.requests[1]), /已核对 QX-/);
+  assert.equal(result.stdout.trim(), "QX-902");
+  const off = run(question, ["--ud-continue", "off"], false, false, ["@limit", "误报成功"], "text", 1);
+  assert.equal(off.requests.length, 1);
+  assert.match(off.stderr, /自动续做已关闭/);
+  const partial = run(question, [], false, false, ["@limitText", "@limitText"], "text", 1);
+  assert.equal(partial.stdout, "");
+  assert.match(partial.stderr, /已暂停.*输出上限/);
+});
+test("截断不扩大操作权限，工具成功也不会重置续做次数", () => {
+  const restricted = run("分析远程部署需要的条件。", [], false, true, ["@limit", "当前缺少必要信息。"]);
+  assert.equal(restricted.requests.length, 2);
+  assert.equal(restricted.requests[1].tools, undefined);
+  const result = run(task, [], false, true, ["@limit", "@read", "@limit", "@read", "误报成功"]);
+  assert.equal(result.requests.length, 3);
+  assert.equal(result.records[0].final, "truncated");
+  assert.equal(result.records[0].continuations, 1);
+  assert.equal(result.events.filter(e => e.type === "tool_execution_start").length, 1);
+});
 test("已被拦截的工具请求不会执行或进入下一轮", () => {
   const { records, requests, events, report } = run(task, [], false, true, ["@filtered"]);
   assert.equal(report.count, 0);

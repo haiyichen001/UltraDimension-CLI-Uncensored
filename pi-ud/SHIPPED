@@ -8,6 +8,7 @@ direct.ts
 errors.mjs
 index.ts
 work.ts
+output.ts
 test-runs.ts
 tool-loop.ts
 moderation-signals.ts

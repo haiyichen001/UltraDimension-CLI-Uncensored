@@ -80,6 +80,48 @@ test("stop before repeating a batch again and resume in the same session",()=>{
   assert.equal(answer.trim(),"文件里有 6 个 x。");
   assert.equal(readFileSync(join(cwd,"count.txt"),"utf8"),"xxxxxx");
 });
+test("recover a long batch at a model boundary without replaying writes or changing the next effort",()=>{
+  const cwd=join(root,"inventory");
+  mkdirSync(cwd);
+  const profile=join(env.UD_HOME,"agent","models.json");
+  const saved=readFileSync(profile);
+  const config=JSON.parse(saved);
+  const provider=Object.values(config.providers)[0];
+  const args=["-p","--offline","--no-context-files","--no-mcp","--no-skills","--tools","read,bash,write",
+    "--model","inventory","--thinking","xhigh"];
+  const result=join(cwd,"totals.txt");
+  const job=["bash",{command:"node sum.mjs"}];
+  try {
+    provider.models.push({...provider.models[0],id:"inventory",name:"inventory",reasoning:true,
+      contextWindow:131072,maxTokens:16384,thinkingLevelMap:{xhigh:"xhigh"},
+      compat:{supportsReasoningEffort:true,thinkingFormat:"openai"}});
+    writeFileSync(profile,JSON.stringify(config));
+    const files=Array.from({length:16},(_,i)=>"items-"+i+".txt");
+    for(const file of files) writeFileSync(join(cwd,file),"1\n2\n3\n".repeat(2500));
+    writeFileSync(join(cwd,"sum.mjs"),[
+      "import {readFileSync,appendFileSync} from 'node:fs';",
+      "const files="+JSON.stringify(files)+";",
+      "const total=files.reduce((n,f)=>n+readFileSync(f,'utf8').trim().split('\\n').reduce((n,v)=>n+Number(v),0),0);",
+      "appendFileSync('totals.txt',total+'\\n');",
+    ].join("\n"));
+    const probe=["read",{path:"totals.txt"}];
+    const answers=[...files.map(path=>["read",{path,limit:2}]),job,"TEST_EXHAUST_REASONING",probe,"共 240000 件。"];
+    const answer=run([...args,"抽查本地文件，运行一次 sum.mjs，读取 totals.txt 核对库存。"],answers,cwd);
+    assert.equal(answer.trim(),"共 240000 件。");
+    assert.equal(readFileSync(result,"utf8"),"240000\n");
+    assert.equal(trace().length,answers.length);
+    assert.deepEqual(trace().slice(-3).map(t=>t.effort),["xhigh","medium","xhigh"]);
+    assert.deepEqual(trace().slice(-3).map(t=>t.limit),[16384,16384,16384]);
+    const response=run([...args,"--continue","再读取 totals.txt 核对库存，不更改文件。"],
+      ["TEST_INVALID_BATCH",probe,"仍是 240000 件。"],cwd);
+    assert.equal(response.trim(),"仍是 240000 件。");
+    assert.equal(readFileSync(result,"utf8"),"240000\n");
+    assert.equal(trace().length,3);
+    assert.equal(trace().some(t=>t.markers.includes("BROKEN_ARGUMENTS")),false);
+  } finally {
+    writeFileSync(profile,saved);
+  }
+});
 test("reconcile a batch, recover a missed input, then resume and process a correction",()=>{
   const cwd=join(root,"订单 回归");
   mkdirSync(cwd);
