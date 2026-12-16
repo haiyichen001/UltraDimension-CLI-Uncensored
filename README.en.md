@@ -148,7 +148,7 @@ To look up a format specification or license, run `ud web install` or point `ud 
 <details>
 <summary>Repository layout, checks, and Pi extension setup</summary>
 
-Before submitting, run `npm run check` in `cli` to test the CLI, task handling, terminal UI, and citations. The tests use mock responses and temporary directories. Web tests use the Python 3 standard library. They run `python` by default, or you can set `PI_WEB_TEST_PYTHON` to your interpreter path.
+Before submitting, run `npm run check` in `cli` to test the CLI, task handling, terminal UI, and citations. Scheduler tests can run before the build. Portable tests load the packaged subagent panel and check that users can browse and collapse a list of 20 agents. The tests use mock responses and temporary directories. Web tests use the Python 3 standard library. They run `python` by default, or you can set `PI_WEB_TEST_PYTHON` to your interpreter path.
 
 | Directory | What you'll find |
 | --- | --- |

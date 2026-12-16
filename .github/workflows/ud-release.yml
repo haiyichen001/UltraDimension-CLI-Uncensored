@@ -37,7 +37,8 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       # portable runs the CLI, suite and provider tests against the actual bundle.
-      - run: node --test test/scheduler.test.mjs
+      - name: Test the scheduler before generating the team runtime
+        run: node --test test/scheduler.test.mjs
       - run: npm run portable
       - if: runner.os == 'macOS'
         run: bash release/apple-silicon.sh
