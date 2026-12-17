@@ -85,10 +85,17 @@ export async function buildTeam(root) {
     }],
     ["src/extension/index.js", (_, replace) => {
       replace("for (const customType of SUBAGENT_MESSAGE_TYPES)\n        pi.registerMessageRenderer(customType, renderSubagentMessage);",
-        `const notice = noticeRenderer(pi, renderSubagentMessage, id =>
+        `const notice = noticeRenderer(pi, id =>
         fleetStatus?.entries.some(entry => entry.key === "async:" + id && entry.workflowChecklist?.failed > 0));
     for (const customType of SUBAGENT_MESSAGE_TYPES)
         pi.registerMessageRenderer(customType, notice);`);
+      replace("registerEntryRenderer.call(pi, customType, renderSubagentEntry);",
+        "registerEntryRenderer.call(pi, customType, notice);");
+      replace("const controlEventHandler = (payload) => {", `const controlEventHandler = (payload) => {
+        if (state.lastUiContext?.mode === "tui" && fleetStatus && isIdleNotice(payload)) {
+            fleetStatus.refresh();
+            return;
+        }`);
       replace("placement: fleetViewPlacement, onWorkflowCoverageChange:",
         'placement: fleetViewPlacement, onFocus: active => pi.events.emit("ud:agent-list", active), onDock: visible => pi.events.emit("ud:agent-dock", visible), onProgress: value => pi.events.emit("ud:agent-progress", value), onWorkflowCoverageChange:');
       // Keep the background panel compact by default. Respect an explicit opt-out.
@@ -111,9 +118,6 @@ export async function buildTeam(root) {
         replace('description: "' + prefix,
           'description: "UTF-8 limits: 16 KiB per string, ' + structuredBytes / 1024 + ' KiB per batch. ' + prefix);
       }
-    }],
-    ["src/tui/subagent-messages.js", (_, replace) => {
-      replace("new Markdown(safeTerminalText(view.body),", "new Markdown(answerText(safeTerminalText(view.body)),");
     }],
     ["src/tui/render.js", (_, replace) => {
       // Clicking this panel is independent of expanding the chat transcript.
@@ -198,7 +202,10 @@ export async function buildTeam(root) {
             if (this.entries.length) return [agentHeader(theme, width, activeLeafAgentCount(this.entries), {folded:true, editing:!!this.ctx?.ui.getEditorText()})];`);
       // Use the short label the caller supplied. Descriptions also contain
       // internal workflow IDs and are unsuitable for the selection list.
-      replace("agent: child.agent,", "agent: child.agent, displayLabel: agentLabel(child.taskLabel),");
+      replace("agent: child.agent,", "agent: child.agent, activityState: child.currentActivityState, displayLabel: agentLabel(child.taskLabel),");
+      replace("agent: control.currentAgent ?? control.mode,", "agent: control.currentAgent ?? control.mode, activityState: control.currentActivityState,");
+      replace("agent: step.agent,", "agent: step.agent, activityState: step.activityState ?? (steps.length === 1 ? job.activityState : undefined),");
+      replace("entry.modelThinking,", "entry.activityState, entry.modelThinking,");
       // ConPTY may coalesce Esc and IME text. The list owns Esc, while
       // the following ideograph belongs to the main editor.
       replace('if (matchesKey(data, "escape")) {',
@@ -380,9 +387,9 @@ export async function resolveWorkflowChatProgress(input) {`);
           });
           adapters.delete(file);
           if (file === "src/extension/index.js")
-            source = 'import { noticeRenderer } from "ud-notices";\n' + source;
+            source = 'import { noticeRenderer, isIdleNotice } from "ud-notices";\n' + source;
           if (file.startsWith("src/tui/"))
-            source = 'import { answerText, agentLabel, agentStatus, agentPageSize, agentRoster, fleetProgress, workflowRow, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
+            source = 'import { agentLabel, agentStatus, agentPageSize, agentRoster, fleetProgress, workflowRow, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
           source = 'import { withParent, inheritSession, parentHooks, approvalContext, childResultLines } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;

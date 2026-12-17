@@ -99,7 +99,8 @@ export default function ui(pi: ExtensionAPI) {
     const branch = ctx.sessionManager.getBranch();
     for (const entry of branch) {
       if (entry.type === "message" && entry.message.role === "assistant") tools.track(entry.message.content);
-      else if (entry.type === "message" && entry.message.role === "user") tools.boundary();
+      else if (entry.type === "custom_message" || entry.type === "compaction" ||
+          (entry.type === "message" && entry.message.role === "user")) tools.boundary();
     }
     // Hidden runs occupy no transcript rows. Only the transient loader shows progress.
     ctx.ui.setHiddenThinkingLabel("");
@@ -345,7 +346,7 @@ export default function ui(pi: ExtensionAPI) {
     if (!run.pending) showPhase("处理中");
   });
   pi.on("message_end", ({ message }, ctx) => {
-    if (message.role === "user") tools.boundary();
+    if (message.role === "user" || message.role === "custom") tools.boundary();
     if (run && message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
     if (message.role !== "assistant" || (ctx.mode !== "tui" && ctx.mode !== "print")) return;
     if (ctx.mode === "tui") tools.track(message.content);
@@ -403,8 +404,8 @@ export default function ui(pi: ExtensionAPI) {
           return [clip(theme.fg(tone, " " + phase + "子代理 " + live), width)];
         }
         const result = label === "完成" && (task || errors || delegated) ? "本轮结束" : label;
-        const stats = [result, time, !task && calls && "工具 " + calls,
-          errors && "工具错误 " + errors].filter(Boolean).join(" · ");
+        const stats = [result, time, !task && !errors && calls && "工具 " + calls,
+          errors && errors + " 次操作未成功"].filter(Boolean).join(" · ");
         return [withTaskNotice(clip(theme.fg(color, " " + stats), width), task?.text, width, theme)];
       },
       invalidate() {},

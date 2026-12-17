@@ -2,11 +2,11 @@ import { stripVTControlCharacters } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { clip, split, workingFrames } from "../../pi-ui/layout.ts";
 import { answerText } from "../../pi-ui/reply.ts";
-export { answerText };
+import { redact } from "../../pi-ui/presentation.ts";
 
 export function agentLabel(value) {
   if (typeof value !== "string") return undefined;
-  return answerText(stripVTControlCharacters(value)).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim() || undefined;
+  return redact(answerText(stripVTControlCharacters(value))).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim() || undefined;
 }
 
 const labels = new Map([
@@ -15,7 +15,7 @@ const labels = new Map([
 ]);
 
 export function agentStatus(status) {
-  return labels.get(status) ?? status;
+  return labels.get(status) ?? "待确认";
 }
 
 // Leave room for the editor, footer, working indicator and recent conversation.
@@ -106,10 +106,11 @@ export function agentRow(entry, index, selected, theme, width, branch, now = Dat
   const prefix = (branch ? "    " + branch : " ") + (selected ? theme.fg("accent", "● ") : "  ");
   const number = String(index).padStart(2) + ". ";
   const room = width - visibleWidth(prefix + number + metrics) - 2;
-  const frame = entry.state === "running" && room >= 24
+  const idle = entry.activityState === "needs_attention";
+  const frame = entry.state === "running" && !idle && room >= 24
     ? frames[(Math.floor(now / 160) + index) % frames.length] + " " : "";
-  const status = room >= 28 || (entry.state !== "running" && room >= 16)
-    ? theme.fg("dim", " · " + agentStatus(entry.state)) : "";
+  const status = room >= 28 || ((idle || entry.state !== "running") && room >= 16)
+    ? theme.fg("dim", " · " + (idle ? "暂无进展" : agentStatus(entry.state))) : "";
   const title = agentLabel(entry.displayLabel) ?? agentLabel(entry.agent) ?? "子代理";
   const label = clip(title, room - visibleWidth(frame + status));
   const left = prefix + frame + theme.fg(selected ? "accent" : "toolTitle", number + label) + status;

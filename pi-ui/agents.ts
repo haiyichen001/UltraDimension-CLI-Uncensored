@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { clean, clip, keyLabel, split } from "./layout.ts";
 import { answerText } from "./reply.ts";
+import { detailHint, diagnostic, failureInfo, redact } from "./presentation.ts";
 
 // Only consume display fields. In particular, sessionName may contain a fork's
 // system prompt, and live tool arguments / partial text are not final answers.
@@ -27,7 +28,7 @@ type Row = { agent: string; title: string; status: Status; activity?: Activity; 
 type Slot = { args: Call; rows?: Row[] };
 type Binding = { group: Slot[]; slot: Slot };
 
-const text = (s: unknown) => typeof s === "string" ? answerText(stripVTControlCharacters(s)).trim() : "";
+const text = (s: unknown) => typeof s === "string" ? redact(answerText(stripVTControlCharacters(s))).trim() : "";
 const list = <T>(items?: T[]) => Array.isArray(items) ? items.filter(item => item && typeof item === "object") : [];
 const problem = (s: Status) => ["失败", "未通过", "已停止", "已暂停", "未完成", "未启动", "超时", "输出截断"].includes(s);
 
@@ -60,6 +61,8 @@ function rowsFor(args: Call, details: Details | undefined, partial: boolean, fai
   // Old sessions only retained the thrown text. New versions distinguish
   // input rejection from failures after a child has actually started.
   const legacyLimit = /^(tasks|chain) input exceeds (\d+) bytes\.$/.exec(content);
+  if (failed && !partial && !children.length && !results.length && failureInfo(content).rejected)
+    return [{agent:"", title:"", status:"未启动", unstarted:tasks.length || 1, error:content}];
   if (failed && !partial && tasks.length && !children.length && !results.length && !details?.asyncId &&
       (details?.admission === "rejected" || legacyLimit)) {
     const error = legacyLimit ? "本批任务超过当时的 " + legacyLimit[2] + " 字节上限。\n" + content : content;
@@ -116,9 +119,15 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
   const withHint = (s: string) => hint && visibleWidth(s) + visibleWidth(hint) + 3 <= width ?
     split(s, hint, width) : clip(s, width);
   if (rows.length === 1 && rows[0].unstarted) {
-    const reason = rows[0].error || "任务参数未通过检查。";
+    const raw = rows[0].error || "";
+    const failure = failureInfo(raw);
+    if (!expanded && failure.rejected)
+      return [withHint(header + "  " + theme.fg("warning", "未启动") + dim(" · " + failure.reason))];
+    const limit = /^本批任务超过当时的 (\d+) 字节上限/.exec(raw);
+    const reason = limit ? "本批超过 " + limit[1] + " 字节，请分批提交" :
+      /超过 \d+ 字节/.test(raw) ? "内容过长，请分批提交" : "任务参数未通过检查";
     return [withHint(header + "  " + tone("未启动") + muted(" " + rows[0].unstarted + " 项")),
-      ...wrap(expanded ? reason : reason.split("\n")[0].slice(0,180), true).slice(0,expanded ? undefined : 3)];
+      ...wrap(expanded ? diagnostic(raw) || reason : reason, true)];
   }
   if (listVisible && !expanded && !trouble.length && !submitted && done < rows.length)
     return [clip(header + muted("  " + (many ? summary : rows[0].status)), width)];
@@ -152,13 +161,11 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
       lines.push(...wrap(row.title));
     }
     if (row.error && (expanded || !many)) {
-      if (expanded) lines.push(...wrap(row.error, true));
+      if (expanded) lines.push(...wrap(diagnostic(row.error), true));
       else {
-        const first = clean(row.error.split("\n")[0]);
-        const reason = /^Subagent produced no output\b/i.test(first) ? "没有返回结果" :
-          row.status === "超时" || row.status === "输出截断" ? "" : first;
-        if (reason) lines.push(withHint("     " + theme.fg("error", reason)));
-        else lines[lines.length - 1] = withHint(left + "  " + right);
+        const reason = row.status === "超时" || row.status === "输出截断" ? "" : failureInfo(row.error).reason;
+        const info = right + (reason ? muted(" · " + reason) : "");
+        lines[lines.length - 1] = withHint(clip(left, width - visibleWidth(info) - 2) + "  " + info);
       }
     }
     if (expanded && row.output) lines.push(...wrap(row.output));
@@ -234,13 +241,18 @@ export const waitRenderer: ToolRenderers = {
     const errors = completed.filter(item => item.success === false || problem(status(undefined, item.state, "已完成")) ||
       list(item.results).some(result => problem(status(result, undefined, "已完成"))));
     const issue = ctx.isError || errors.length > 0;
-    const label = ctx.isError && !errors.length ? "等待失败" : issue ? errors.length + " 项需处理" :
+    const raw = () => text(result.content.map(p => p.type === "text" ? p.text : "").join("\n"));
+    const failure = ctx.isError && !errors.length ? failureInfo(raw()) : undefined;
+    const label = failure ? (failure.rejected ? "未执行" : "等待失败") + (failure.reason ? " · " + failure.reason : "") :
+      issue ? errors.length + " 项需处理" :
       completed.length ? completed.length + " 项已完成" : "等待结束";
+    const hint = issue && !options.expanded ? detailHint(ctx.keyText?.("app.tools.expand")) : "";
     return {
       invalidate() {},
       render(width) {
         if (options.isPartial) return [];
-        const lines = [clip(" " + theme.fg(issue ? "error" : "muted", "后台任务  " + label), width)];
+        const title = " " + theme.fg(issue ? "warning" : "muted", "后台任务  " + label);
+        const lines = [clip(title + (visibleWidth(title + hint) <= width ? theme.fg("dim", hint) : ""), width)];
         if (options.expanded && completed.length && completed.every(item => list(item.results).length)) {
           for (const [i, item] of completed.entries()) {
             for (const [j, result] of list(item.results).entries()) {
@@ -248,14 +260,14 @@ export const waitRenderer: ToolRenderers = {
               const index = completed.length > 1 ? (i + 1) + "." + (j + 1) : String(j + 1);
               const title = "   " + index + "  " + (clean(text(result.agent)) || "子代理");
               lines.push(split(theme.fg("muted", title), theme.fg(problem(state) ? "error" : "dim", state), width));
-              if (result.error) lines.push(clip("     " + theme.fg("error", clean(text(result.error))), width));
+              if (result.error) lines.push(clip("     " + theme.fg("error", clean(diagnostic(text(result.error)))), width));
             }
           }
           if (!issue) return lines;
         }
-        if (options.expanded || ctx.isError) {
-          const output = text(result.content.map(p => p.type === "text" ? p.text : "").join("\n"));
-          for (const line of output.split("\n").slice(0, options.expanded ? undefined : 1)) {
+        if (options.expanded) {
+          const output = diagnostic(raw());
+          for (const line of output.split("\n")) {
             lines.push(...wrapTextWithAnsi(theme.fg("dim", "   " + clean(line)), Math.max(2, width)).map(s => clip(s, width)));
           }
         }

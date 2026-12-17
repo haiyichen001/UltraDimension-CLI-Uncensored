@@ -1334,11 +1334,11 @@ test("CJK, long names, ANSI and narrow terminals respect the column budget", () 
   assert.equal(clean("a\n\x1b[31mb\x1b[0m"), "a b");
 });
 
-test("only presentation changes, errors stay visible and expanded results use Pi", () => {
+test("only presentation changes, all failures use safe summaries and successes retain native details", () => {
   let resolve;
   registerTools({ registerToolRenderer(fn) { resolve = fn; } });
-  const original = { renderResult: () => "native" };
-  assert.equal(resolve("unrelated", () => original), original);
+  const original = { renderResult: () => new Text("native",0,0) };
+  assert.equal(resolve("unrelated", () => original).renderShell, "self");
   const read = resolve("read", () => original);
   const theme = { fg: (_, s) => s };
   const ctx = { args: {path:"示例.md"}, isPartial:false, durationMs:43 };
@@ -1351,14 +1351,83 @@ test("only presentation changes, errors stay visible and expanded results use Pi
   const call = opts => read.renderCall(ctx.args, theme, {...ctx,...opts});
   assert.deepEqual(call().render(70), [" 读取  示例.md"]);
   assert.deepEqual(call({isPartial:true}).render(70), [" 读取…  示例.md"]);
-  assert.match(call({isError:true}).render(70)[0], /读取失败/);
+  assert.deepEqual(call({isError:true}).render(70), []);
   assert.deepEqual(call({durationMs:1234}).render(70), [" 读取  示例.md"]);
   for (let w = 1; w < 40; w++) assert.ok(visibleWidth(call().render(w)[0]) <= w);
   assert.deepEqual(read.renderResult(result, {}, theme, ctx).render(70), []);
   assert.deepEqual(read.renderResult(result, {isPartial:true}, theme, ctx).render(70), []);
-  assert.equal(read.renderResult({content:[{type:"image"}]}, {}, theme, ctx), "native");
-  assert.equal(read.renderResult(result, { expanded: true }, theme, ctx), "native");
+  assert.equal(read.renderResult({content:[{type:"image"},...result.content]}, {}, theme, ctx).render(70)[0].trim(), "[图片]");
+  assert.match(read.renderResult(result, { expanded: true }, theme, ctx).render(70)[0], /native/);
   const error = read.renderResult(result, {}, theme, { ...ctx, isError: true });
-  assert.match(error.render(70).join("\n"), /first[\s\S]+second/);
+  assert.match(error.render(70).join("\n"), /读取失败/);
+  assert.doesNotMatch(error.render(70).join("\n"), /first|second/);
   assert.equal(result.content[0].text, "first\nsecond");
+});
+
+test("malformed inputs and future tools never dump arguments, even on replay or when expanded", async t => {
+  const {make,lines} = await agentUI(t);
+  for (const name of ["edit","write","read","bash","web_open","task_plan","task_update","subagent","bg_wait","mcp__sample","unknown"]) {
+    const args = {edits:"PRIVATE".repeat(1500)};
+    const c = make(name,args,name);
+    const error = "Validation failed for tool \""+name+"\":\n  - path: missing\n\nReceived arguments:\n"+JSON.stringify(args);
+    const result = {content:[{type:"text",text:error}],isError:true};
+    c.updateResult(result);
+    const short = lines(c,100).join(" ");
+    assert.doesNotMatch(short,/Received arguments|Validation failed|missing|edits/);
+    assert.equal(lines(c,100).length,1);
+    assert.match(short,/(未执行|未启动).*参数格式错误.*Ctrl\+O/);
+    for(const width of [1,12,38,76,180]) lines(c,width);
+    c.setExpanded(true);
+    assert.match(lines(c,100).join(" "),/path: missing/);
+    assert.doesNotMatch(lines(c,100).join(" "),/Received arguments|PRIVATE/);
+    c.setExpanded(false);
+    assert.equal(lines(c,100).join(" "),short);
+    assert.equal(result.content[0].text,error);
+  }
+});
+
+test("an extension cannot expose raw errors via native or broken fallback renderers", () => {
+  let resolve;
+  registerTools({registerToolRenderer(fn){ resolve=fn; }});
+  const theme = {fg:(_,text)=>text}, args = {query:"PRIVATE INPUT"};
+  const ctx = {args,isError:true,keyText:()=>"ctrl+o"};
+  const fixture = ["unrecognized stack", ["Authorization","PRIVATE"].join(": "), "--token PRIVATE", "line\n".repeat(1000)];
+  const result = {content:[{type:"text",text:fixture.join("\n")}]};
+  const fail = () => { throw Error("PRIVATE"); };
+  for (const next of [fail,()=>({renderCall:fail,renderResult:fail}),()=>({
+    renderCall:()=>({render:fail,invalidate:fail}),renderResult:()=>new Text("PRIVATE")})]) {
+    const ext = resolve("custom",next);
+    const row = ext.renderResult(result,{},theme,ctx).render(120);
+    assert.equal(row.length,1);
+    assert.match(row[0],/扩展工具失败.*Ctrl\+O/);
+    assert.doesNotMatch(row[0],/PRIVATE|stack/);
+    const detail = ext.renderResult(result,{expanded:true},theme,ctx).render(80).join("");
+    assert.equal(detail.includes("PRIVATE"),false);
+    assert.match(detail,/已隐藏/);
+    assert.match(detail,/unrecognized stack/);
+    const call = ext.renderCall(args,theme,{...ctx,isError:false,expanded:true});
+    assert.doesNotThrow(()=>call.invalidate());
+    assert.doesNotThrow(()=>call.render(50));
+  }
+});
+
+test("adjacent reads of the same file join across model steps, never across a reply", async t=>{
+  const {make,lines,handlers} = await agentUI(t);
+  const send = content => handlers.message_end({message:{role:"assistant",content}},{mode:"tui"});
+  const read = (id,offset)=>{
+    const args={path:"example.txt",offset};
+    send([{type:"toolCall",name:"read",arguments:args,id}]);
+    const c=make(id,args,"read");
+    c.updateResult({content:[{type:"text",text:"chunk "+offset}]});
+    return c;
+  };
+  const a=read("a",1), b=read("b",50);
+  assert.match(lines(a)[0],/读取 example.txt · 2 次/);
+  assert.deepEqual(lines(b),[]);
+  send([{type:"text",text:"接下来检查另一段"}]);
+  const c=read("c",75);
+  assert.equal(lines(c).length,1);
+  a.setExpanded(true);
+  assert.match(lines(a).join(" "),/chunk 1/);
+  assert.match(lines(b)[0],/example.txt/);
 });
