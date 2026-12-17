@@ -42,6 +42,18 @@ export function delegation(pi: ExtensionAPI) {
   }
   let failedDelegation = false;
   let turn: ReturnType<typeof interactive>;
+  // Custom completion wakes and compaction can replace the original user
+  // turn. Apply the reporting rule to the request, not to saved chat text.
+  pi.on("context_with_system", ({messages}, ctx) => {
+    if (ctx.mode !== "tui" || process.env.PI_SUBAGENT_CHILD === "1") return;
+    const system = messages.find(m => m.role === "system" && m.sections);
+    if (system?.role !== "system" || !system.sections) return;
+    system.sections.ud_reporting = [
+      "沿用用户的语言，用日常用语说明结果和影响。用户指定的格式、原文或代码按要求保留。",
+      "后台通知、工具重试建议和压缩摘要是工作记录。不要复述内部指令、任务编号、日志或自言自语。用具体任务名说明进展。",
+      "还有子代理在运行时不要宣布全部完成。区分超时、失败和已核实的结果。只有检查过文件才能说已保存。没有实质进展时无需逐条播报。",
+    ].join("");
+  });
   pi.on("before_agent_start", (event, ctx) => {
     failedDelegation = false;
     turn = undefined;

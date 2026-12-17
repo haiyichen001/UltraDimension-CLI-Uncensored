@@ -125,6 +125,7 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
   if (many) {
     const title = header + muted("  " + summary);
     if (!expanded && (submitted || done === rows.length)) {
+      if (listVisible || rows.length > 4) return [withHint(title)];
       const names = rows.map(r => r.title || r.agent).join("、");
       const extra = [names, roles.join("、")].find(s => visibleWidth(title) + 5 + visibleWidth(s) + visibleWidth(hint) <= width);
       return [withHint(title + (extra ? dim("  " + extra) : ""))];
@@ -152,7 +153,13 @@ function renderRows(rows: Row[], label: string, expanded: boolean, theme: Theme,
     }
     if (row.error && (expanded || !many)) {
       if (expanded) lines.push(...wrap(row.error, true));
-      else lines.push(clip("     " + theme.fg("error", clean(row.error.split("\n")[0])), width));
+      else {
+        const first = clean(row.error.split("\n")[0]);
+        const reason = /^Subagent produced no output\b/i.test(first) ? "没有返回结果" :
+          row.status === "超时" || row.status === "输出截断" ? "" : first;
+        if (reason) lines.push(withHint("     " + theme.fg("error", reason)));
+        else lines[lines.length - 1] = withHint(left + "  " + right);
+      }
     }
     if (expanded && row.output) lines.push(...wrap(row.output));
   }

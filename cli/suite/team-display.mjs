@@ -34,10 +34,46 @@ export function agentRoster(entries) {
   } : entry);
 }
 
+// Count a workflow once. Its live children also appear as independent dock
+// rows and the wrapper can outlive its last worker during settlement.
+export function fleetProgress(entries) {
+  let running = 0, queued = 0, failed = 0, active = false;
+  const groups = new Set();
+  for (const entry of entries) {
+    if (!entry.workflowWrapper || !entry.workflowChecklist?.total) continue;
+    active = true;
+    groups.add(entry.key);
+    const plan = entry.workflowChecklist;
+    running += plan.running || 0;
+    queued += plan.queued || 0;
+    failed += plan.failed || 0;
+  }
+  for (const entry of entries) {
+    if (entry.surface || entry.external || groups.has(entry.parentKey)) continue;
+    active = true;
+    if (entry.workflowWrapper) continue;
+    if (entry.state === "running") running++;
+    else if (entry.state === "queued" || entry.state === "pending") queued++;
+  }
+  if (!active) return "";
+  return [running && running + " 项执行中", queued && queued + " 项排队中",
+    failed && failed + " 项失败"].filter(Boolean).join(" · ") || "正在汇总";
+}
+
+export function workflowRow(entry, index, selected, theme, width) {
+  const plan = entry.workflowChecklist;
+  const title = theme.fg(selected ? "accent" : "toolTitle", (selected ? "  ● " : "    ") + index + ". 并行任务");
+  const counts = plan ? ["已完成 " + plan.done + "/" + plan.total,
+    plan.blocked && plan.blocked + " 项受阻", plan.paused && plan.paused + " 项暂停",
+    plan.stopped && plan.stopped + " 项停止"].filter(Boolean).join(" · ") : agentStatus(entry.state);
+  const time = Math.max(0, Math.round((Date.now() - entry.startedAt) / 1000)) + "s";
+  return split(title + theme.fg("dim", " · " + counts), theme.fg("dim", time), width);
+}
+
 export function agentHeader(theme, width, count, {folded, focused, range, editing}) {
   const hint = (key, action) => theme.fg("accent", key) + theme.fg("muted", " " + action);
   const toggle = hint("F4", folded ? "展开" : "收起");
-  const title = theme.fg("muted", " 子代理 " + (range || count));
+  const title = theme.fg("muted", " 子代理" + (range ? " 第 " + range + " 行" : count ? " " + count : ""));
   if (editing) return clip(title + "   " + toggle, width);
   const controls = focused
     ? [hint("上下键", "选择"), hint("Enter", "查看"), hint("Esc", "返回")]
@@ -109,9 +145,11 @@ export function inspectorHints(bindings, width, position) {
   return hints + "   " + position;
 }
 
-// The background widget counts runs, not the steps inside each workflow.
+// Live workflows have a dock. Their final receipts already report failures
+// by child, so a second count of failed wrappers would be misleading.
 export function backgroundSummary(jobs) {
-  if (jobs.every(job => job.status === "complete" || (job.mode === "workflow" && job.status === "running"))) return "";
+  jobs = jobs.filter(job => job.mode !== "workflow" || !["complete","running","failed"].includes(job.status));
+  if (jobs.every(job => job.status === "complete")) return "";
   const counts = new Map();
   for (const { status } of jobs) {
     const label = labels.get(status) ?? "状态未知";

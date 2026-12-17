@@ -72,8 +72,13 @@ export async function buildTeam(root) {
         `if (readOwner(lockPath)?.token === owner.token) ${releaseOwner}`);
     }],
     ["src/extension/index.js", (_, replace) => {
+      replace("for (const customType of SUBAGENT_MESSAGE_TYPES)\n        pi.registerMessageRenderer(customType, renderSubagentMessage);",
+        `const notice = noticeRenderer(pi, renderSubagentMessage, id =>
+        fleetStatus?.entries.some(entry => entry.key === "async:" + id && entry.workflowChecklist?.failed > 0));
+    for (const customType of SUBAGENT_MESSAGE_TYPES)
+        pi.registerMessageRenderer(customType, notice);`);
       replace("placement: fleetViewPlacement, onWorkflowCoverageChange:",
-        'placement: fleetViewPlacement, onFocus: active => pi.events.emit("ud:agent-list", active), onDock: visible => pi.events.emit("ud:agent-dock", visible), onWorkflowCoverageChange:');
+        'placement: fleetViewPlacement, onFocus: active => pi.events.emit("ud:agent-list", active), onDock: visible => pi.events.emit("ud:agent-dock", visible), onProgress: value => pi.events.emit("ud:agent-progress", value), onWorkflowCoverageChange:');
       // Keep the background panel compact by default. Respect an explicit opt-out.
       replace("config.asyncWidgetCollapsed === true", "config.asyncWidgetCollapsed !== false");
       replace('args.agent || "?"',
@@ -151,13 +156,19 @@ export async function buildTeam(root) {
         this.focused = value;
         this.onFocus?.(value);
     }`);
-      replace("this.placement = options.placement", "this.onFocus = options.onFocus; this.onDock = options.onDock; this.placement = options.placement");
+      replace("this.placement = options.placement", "this.onFocus = options.onFocus; this.onDock = options.onDock; this.onProgress = options.onProgress; this.placement = options.placement");
       // The renderer and the workflow coverage check must use the same
       // viewport, including the first frame following a terminal resize.
       replace("    maxAgentRows;", "    get maxAgentRows() { return agentPageSize(this.tui?.terminal?.rows); }");
       replace("this.maxAgentRows = options.maxAgentRows ?? MAX_AGENT_ROWS;", "");
       replace("this.entries = collectFleetStatusEntries(this.state);", `this.entries = agentRoster(collectFleetStatusEntries(this.state));
+        const progress = fleetProgress(this.entries);
+        if (progress !== this.lastProgress) {
+            this.lastProgress = progress;
+            this.onProgress?.(progress);
+        }
         if (!this.entries.length) this.folded = false;`);
+      replace("this.entries = [];", "this.entries = []; this.lastProgress = ''; this.onProgress?.('');");
       replace("this.active && !this.inspectorOpen", "!this.folded && !this.inspectorOpen");
       replace("if (!this.active)\n            this.clearWorkflowCoverage();", "if (this.folded)\n            this.clearWorkflowCoverage();");
       replace("active: this.active,", "active: this.active, folded: this.folded, rows: this.maxAgentRows,");
@@ -172,7 +183,7 @@ export async function buildTeam(root) {
       replace("this.active = true;", "this.folded = false; this.active = true;");
       replace("if (!this.active) {\n            this.clearWorkflowCoverage();", `if (this.folded || !this.entries.length) {
             this.clearWorkflowCoverage();
-            if (this.entries.length) return [agentHeader(theme, width, this.entries.length, {folded:true, editing:!!this.ctx?.ui.getEditorText()})];`);
+            if (this.entries.length) return [agentHeader(theme, width, activeLeafAgentCount(this.entries), {folded:true, editing:!!this.ctx?.ui.getEditorText()})];`);
       // Use the short label the caller supplied. Descriptions also contain
       // internal workflow IDs and are unsuitable for the selection list.
       replace("agent: child.agent,", "agent: child.agent, displayLabel: agentLabel(child.taskLabel),");
@@ -190,9 +201,11 @@ export async function buildTeam(root) {
         'if (this.active) lines.push(truncateToWidth(`  ${this.bullet(0, selectedIndex, theme)} 主会话`, width));');
       replace('if (start > 0)\n            lines.push(rightAlign("", theme.fg("dim", `↑ ${start} more`), width));',
         `const range = start || hiddenBelow ? (start + 1) + "–" + (start + visibleCount) + "/" + tree.length : "";
-        lines.unshift(agentHeader(theme, width, this.entries.length, {focused:this.active, range, editing:!!this.ctx?.ui.getEditorText()}));`);
+        lines.unshift(agentHeader(theme, width, activeLeafAgentCount(this.entries), {focused:this.active, range, editing:!!this.ctx?.ui.getEditorText()}));`);
       replace('if (hiddenBelow > 0)\n            lines.push(rightAlign("", theme.fg("dim", `↓ ${hiddenBelow} more`), width));', "");
-      replace("const label = entry.displayLabel ?? entry.agent;", `if (!unclipped && !entry.surface && !entry.external && !entry.workflowWrapper)
+      replace("const label = entry.displayLabel ?? entry.agent;", `if (!unclipped && entry.workflowWrapper)
+            return workflowRow(entry, rosterIndex, rosterIndex === selectedIndex, theme, width);
+        if (!unclipped && !entry.surface && !entry.external && !entry.workflowWrapper)
             return agentRow(entry, rosterIndex, rosterIndex === selectedIndex, theme, width, branch);
         const label = entry.displayLabel ?? entry.agent;`);
       replace('theme.fg("accent", ">")', 'theme.fg("accent", "●")');
@@ -263,6 +276,8 @@ export async function resolveWorkflowChatProgress(input) {`);
       replace("hooks: capturedHooks.hooks,", "hooks: parentHooks(input, toolPlan, capturedHooks.hooks, extensionPaths),");
     }],
     ["src/runs/foreground/subagent-executor.js", (source, replace) => {
+      replace("details: { childKey: notification.childKey, outcome: notification.outcome }",
+        "details: { workflowRunId: notification.workflowRunId, childKey: notification.childKey, outcome: notification.outcome }");
       replace("const chatProgressResult = resolveWorkflowChatProgress(", "const chatProgressResult = await resolveWorkflowChatProgress(");
       // The receipt precedes child admission. Keep the budget snapshot for
       // diagnostics, but leave progress reporting to the live workflow.
@@ -332,6 +347,7 @@ export async function resolveWorkflowChatProgress(input) {`);
       b.onResolve({filter:/^ud-parent$/}, () => ({path:join(root,"suite/parent-session.mjs")}));
       b.onResolve({filter:/^ud-research-approvals$/}, () => ({path:join(root,"suite/research-approvals.mjs")}));
       b.onResolve({filter: /^ud-team-display$/}, () => ({path:join(root,"suite/team-display.mjs")}));
+      b.onResolve({filter: /^ud-notices$/}, () => ({path:join(root,"suite/notices.mjs")}));
       b.onResolve({filter:/^yaml$/}, () => ({path:"yaml",namespace:"team-dependency"}));
       b.onLoad({filter:/.*/,namespace:"team-dependency"}, () => ({contents:`
         import { createRequire } from "node:module";
@@ -347,8 +363,10 @@ export async function resolveWorkflowChatProgress(input) {`);
             source = source.replaceAll(before, () => after);
           });
           adapters.delete(file);
+          if (file === "src/extension/index.js")
+            source = 'import { noticeRenderer } from "ud-notices";\n' + source;
           if (file.startsWith("src/tui/"))
-            source = 'import { answerText, agentLabel, agentStatus, agentPageSize, agentRoster, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
+            source = 'import { answerText, agentLabel, agentStatus, agentPageSize, agentRoster, fleetProgress, workflowRow, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
           source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;

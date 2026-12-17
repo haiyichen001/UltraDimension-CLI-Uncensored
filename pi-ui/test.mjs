@@ -594,7 +594,7 @@ test("the timer carries a short dim plan notice across phases and omits it when 
   update("active");
   handlers.tool_execution_end({isError:false},ctx);
   handlers.agent_settled({aborted:false},ctx);
-  const full = " 本轮完成 · 用时 <1s · 计划还剩 3 步";
+  const full = " 本轮结束 · 用时 <1s · 计划还剩 3 步";
   for (let width=1; width<90; width++) {
     const lines = summary.render(width).map(plain);
     assert.equal(lines.length,1);
@@ -614,6 +614,43 @@ test("the timer carries a short dim plan notice across phases and omits it when 
   handlers.session_shutdown();
   handlers.agent_start({},ctx);
   assert.equal(message,"处理中 · 00:00");
+});
+
+test("the settled parent follows live workers past an hour, including a folded dock", async t => {
+  const {fleetProgress, workflowRow} = await import("../cli/suite/team-display.mjs");
+  const bus = {};
+  const handlers = loadUI({events:{on(name,fn) { bus[name] = fn; }}});
+  t.after(() => handlers.session_shutdown());
+  let now = 0, message, summary;
+  t.mock.method(performance,"now",()=>now);
+  const theme = {fg:(_,s)=>s};
+  const ctx = {mode:"tui",ui:{theme,setWorkingMessage:s=>message=s,setWidget:(_,fn)=>summary=fn?.(null,theme)}};
+  const group = {key:"batch",workflowWrapper:true,startedAt:0,workflowChecklist:{
+    total:10, done:5, running:4, failed:1, bottleneck:"internal error: no output",
+  }};
+  const child = {parentKey:"batch",state:"running"};
+  const live = fleetProgress([group,child,child,child,child]);
+  assert.equal(live,"4 项执行中 · 1 项失败");
+  assert.doesNotMatch(workflowRow(group,1,true,theme,160),/error|internal|bottleneck/);
+  handlers.agent_start({},ctx);
+  handlers.tool_execution_start({toolName:"subagent"},ctx);
+  now = 3_609_000;
+  bus["ud:agent-progress"](live);
+  assert.match(message,/01:00:09.*4 项执行中/);
+  handlers.tool_execution_end({isError:true},ctx);
+  handlers.agent_settled({aborted:false},ctx);
+  const status = () => summary.render(100)[0].trim();
+  assert.equal(status(),"子代理 4 项执行中 · 1 项失败");
+  bus["ud:agent-dock"](false);
+  bus["ud:agent-progress"]("1 项执行中 · 1 项失败");
+  assert.equal(status(),"子代理 1 项执行中 · 1 项失败");
+  bus["ud:agent-progress"](fleetProgress([]));
+  assert.match(status(),/^本轮结束 · 用时 01:00:09/);
+  assert.doesNotMatch(status(),/完成/);
+  handlers.before_agent_start({messageType:"custom", message:{customType:"subagent-notify"}});
+  handlers.agent_start({},ctx);
+  handlers.agent_settled({aborted:false},ctx);
+  assert.match(status(),/^本轮结束/);
 });
 
 test("clock follows one agent run across tools, stops on settle or shutdown and resets", async t => {
@@ -741,6 +778,34 @@ async function agentUI(t, overrides = {}) {
   return {handlers, make, lines};
 }
 
+test("long runs of commands collapse without losing errors or mixing user turns", async t => {
+  const {handlers,make,lines} = await agentUI(t);
+  const components = [];
+  const send = (role,content) => handlers.message_end({message:{role,content}},{mode:"tui"});
+  const add = i => {
+    const call = {type:"toolCall",name:i%2?"bash":"powershell",id:"c"+i,arguments:{command:"echo sample"+i}};
+    const c = make(call.id,call.arguments,call.name);
+    send("assistant",[call]);
+    c.markExecutionStarted();
+    c.updateResult({isError:i===3,content:[{type:"text", text:i===3?
+      "Traceback\nValueError: max() iterable argument is empty\nCommand exited with code 1":"ok"}]});
+    components.push(c);
+  };
+  for (let i=0;i<100;i++) add(i);
+  const rows = () => components.flatMap(c=>lines(c)).map(line=>line.trim()).filter(Boolean);
+  assert.deepEqual(rows(),["已执行 100 条命令 · 1 条失败（没有可计算的数据）  Ctrl+O 详情"]);
+  assert.equal(lines(components.at(-1),48)[0].trim(),"已执行 100 条命令 · 1 条失败  Ctrl+O 详情");
+  components.forEach(c=>c.setExpanded(true));
+  assert.match(rows().join("\n"),/Traceback\nValueError/);
+  components.forEach(c=>c.setExpanded(false));
+  send("user","继续");
+  add(101);
+  send("assistant",[{type:"text",text:"新的结果"}]);
+  add(102);
+  assert.equal(rows().length,3);
+  assert.doesNotMatch(rows().join(" "),/sample|Traceback/);
+});
+
 test("read batches keep the question visible and preserve expanded results, errors and boundaries", async t => {
   const {handlers, make, lines} = await agentUI(t);
   const calls = Array.from({length:8}, (_,i) => ({
@@ -787,6 +852,9 @@ test("the default dock and keyboard focus do not duplicate running rows in the t
   group.setExpanded(true);
   assert.match(lines(group).join(" "),/安装.*配置/);
   group.setExpanded(false);
+  group.updateResult({content:[],details:{asyncId:"batch",results:[]}});
+  assert.match(lines(group)[0],/2 项已提交/);
+  assert.doesNotMatch(lines(group)[0],/安装|配置/);
   focus(true);
   dock(false);
   assert.equal(lines(group).length,1);
@@ -972,6 +1040,8 @@ test("chains, errors and background receipts distinguish queued, stopped, submit
   const call = make("one",{agent:"scout",task:"检查"});
   call.updateResult({content:[{type:"text",text:"角色不存在\nPRIVATE"}],isError:true});
   assert.match(lines(call).join(" "),/失败.*角色不存在/);
+  call.updateResult({content:[{type:"text",text:"Subagent produced no output after terminal assistant stopReason"}],isError:true});
+  assert.match(lines(call).join(" "),/失败.*没有返回结果/);
   const background = make("bg",{async:true,tasks:[{agent:"a"},{agent:"b"}]});
   background.updateResult({content:[],details:{asyncId:"async",results:[]}});
   assert.match(lines(background)[0],/2 项已提交/);
@@ -986,7 +1056,8 @@ test("chains, errors and background receipts distinguish queued, stopped, submit
   const {backgroundSummary} = await import("../cli/suite/team-display.mjs");
   assert.equal(backgroundSummary([{status:"complete"}]),"");
   assert.equal(backgroundSummary([{mode:"workflow",status:"running"}]),"");
-  assert.equal(backgroundSummary([{mode:"workflow",status:"failed"}]),"后台任务  1 项失败");
+  assert.equal(backgroundSummary([{mode:"workflow",status:"failed"}]),"");
+  assert.equal(backgroundSummary([{mode:"workflow",status:"failed"},{status:"paused"}]),"后台任务  1 项已暂停");
   assert.equal(backgroundSummary([{status:"complete"},{status:"failed"}]),"后台任务  1 项已完成 · 1 项失败");
 });
 
