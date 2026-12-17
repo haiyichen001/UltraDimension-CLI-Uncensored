@@ -18,7 +18,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.19.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.19.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.20.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.20.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -31,6 +31,22 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 
 核对新版文件来源后运行 `ud update <setup.exe或tgz文件> <SHA256>`，或将新版便携包解压到独立目录，测试后切换 PATH。回退时安装旧版。
 卸载使用 Windows 已安装应用或 `npm uninstall -g @ultradimension/cli`。便携版移除解压目录及相关 PATH 项。卸载保留个人数据。
+
+## 命令内存保护
+
+运行 `ud doctor` 查看可用的限制方式。Windows x64 默认通过 go-winjob 和 Windows Job Objects 管理 Bash、PowerShell 以及它们启动的本机子进程。限额按已提交内存计算，任务管理器里的物理内存占用可能与它不同。命令结束或被取消时，仍在该进程组内的后台子进程会一并结束。需要长期保留的程序请在 UD 命令之外启动。
+
+| 启动前设置的环境变量 | 默认上限，单位 MiB |
+|---|---|
+| `UD_COMMAND_MEMORY_MIB` | 单条命令 4096，最高为单代理限额 |
+| `UD_AGENT_MEMORY_MIB` | 同一代理的并行命令合计 6144，最高为会话限额 |
+| `UD_SESSION_MEMORY_MIB` | 同一会话的受管命令合计为物理内存的 40%，最低 256，最高 12288 |
+
+单项配置使用至少 32 的整数。编译大型项目时，可在启动 UD 前将单条命令和单代理额度一同提高到 8192，确保会话额度足够。显式设置 `UD_COMMAND_MEMORY=off` 可停用命令硬限制。各平台调度器都会给系统预留并发余量，低内存时仍保留一个执行位置。
+
+Windows 拒绝超额申请。收到单条命令的超限通知后，UD 停止该命令树，阻止模型在修复前原样重试。成功写入或编辑文件、收到新输入后可重试。共享额度耗尽或系统未送达通知时，程序可能直接报告内存不足。先减少并发或排查无限生成器、整批读取等问题。
+
+Linux 需要 cgroup v2 内存控制器、运行中的 systemd 用户管理器及支持 `--expand-environment` 的 systemd-run。该方式仅限制单条命令并禁用其交换空间。缺少这些条件的 Linux 环境和 macOS 仅调整并发。限制适用于已加载 UD 扩展的受管本机 Shell 工具，不覆盖独立的 UD 会话、远程进程、WSL 内部进程或其他扩展自行创建的程序。
 
 ## 本地错误诊断
 

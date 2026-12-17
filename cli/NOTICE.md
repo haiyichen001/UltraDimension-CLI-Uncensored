@@ -13,6 +13,9 @@ Both MIT notices are reproduced in lib/context-licenses.txt.
 The terminal session titles adapt pi-session-namer 0.3.3 and pi-auto-session-name
 0.1.1. Both MIT notices are in assets/extensions/pi-ui/title-LICENSE.txt.
 Portable builds also contain Node.js, see NODE-LICENSE.
+Windows builds use go-winjob v1.0.0, golang.org/x/sys v0.35.0 and the
+Go runtime. Their notices are in assets/ud/licenses. The command adapter
+uses Pi's local Bash and PowerShell operations under the Pi license below.
 
 MIT License
 

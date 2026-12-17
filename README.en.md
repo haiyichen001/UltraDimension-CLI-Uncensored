@@ -62,7 +62,7 @@ In this repository, the [project license](LICENSE) identifies UltraDimension as 
 
 ## Quickstart
 
-You'll need Git, Node.js 24.13.0 or later, and npm. Build and run the CLI from the repository root.
+You'll need Git, Node.js 24.13.0 or later, and npm. Building from source on Windows also requires Go 1.23 or later. The packaged CLI includes the compiled helper. Build and run the CLI from the repository root.
 
 ```sh
 git clone https://github.com/haiyichen001/UltraDimension-CLI-Uncensored.git ud-cli
@@ -184,6 +184,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.20.0 · Command memory limits</summary>
+
+- Windows x64 groups each Bash or PowerShell command with its descendants. Jobs enforce command, agent and session budgets while the main session stays outside the command group.
+- Linux can enforce per-command limits with a compatible systemd user manager and cgroup v2. All platforms reserve more memory when scheduling parallel work.
+- Run `ud doctor` to check support. See [limits and configuration](cli/README.md#命令内存保护).
+
+</details>
+
+<details>
 <summary>3.19.0 · Optional Tor page reads</summary>
 
 - Pi Web can read a single static v3 onion page through an existing local Tor client. This is off by default. See the [configuration and limits](pi-web/README.md#可选的-tor-单页读取).
