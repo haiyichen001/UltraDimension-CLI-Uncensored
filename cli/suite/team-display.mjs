@@ -23,6 +23,14 @@ export function agentPageSize(rows) {
   return Math.max(1, (rows ?? 40) - 10);
 }
 
+// A batch can have both a workflow entry and individual live agents. Keep
+// their real keys for selection and inspection, without counting the batch
+// itself as another agent or drawing its checklist a second time.
+export function agentRoster(entries) {
+  const parents = new Set(entries.filter(e => e.parentKey && !e.workflowWrapper).map(e => e.parentKey));
+  return entries.filter(e => !e.workflowWrapper || !parents.has(e.key) || e.nestedChildren?.length);
+}
+
 export function agentHeader(theme, width, count, {folded, focused, range, editing}) {
   const hint = (key, action) => theme.fg("accent", key) + theme.fg("muted", " " + action);
   const toggle = hint("F4", folded ? "展开" : "收起");
@@ -100,7 +108,7 @@ export function inspectorHints(bindings, width, position) {
 
 // The background widget counts runs, not the steps inside each workflow.
 export function backgroundSummary(jobs) {
-  if (jobs.every(job => job.status === "complete")) return "";
+  if (jobs.every(job => job.status === "complete" || (job.mode === "workflow" && job.status === "running"))) return "";
   const counts = new Map();
   for (const { status } of jobs) {
     const label = labels.get(status) ?? "状态未知";

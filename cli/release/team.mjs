@@ -156,7 +156,7 @@ export async function buildTeam(root) {
       // viewport, including the first frame following a terminal resize.
       replace("    maxAgentRows;", "    get maxAgentRows() { return agentPageSize(this.tui?.terminal?.rows); }");
       replace("this.maxAgentRows = options.maxAgentRows ?? MAX_AGENT_ROWS;", "");
-      replace("this.entries = collectFleetStatusEntries(this.state);", `this.entries = collectFleetStatusEntries(this.state);
+      replace("this.entries = collectFleetStatusEntries(this.state);", `this.entries = agentRoster(collectFleetStatusEntries(this.state));
         if (!this.entries.length) this.folded = false;`);
       replace("this.active && !this.inspectorOpen", "!this.folded && !this.inspectorOpen");
       replace("if (!this.active)\n            this.clearWorkflowCoverage();", "if (this.folded)\n            this.clearWorkflowCoverage();");
@@ -348,7 +348,7 @@ export async function resolveWorkflowChatProgress(input) {`);
           });
           adapters.delete(file);
           if (file.startsWith("src/tui/"))
-            source = 'import { answerText, agentLabel, agentStatus, agentPageSize, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
+            source = 'import { answerText, agentLabel, agentStatus, agentPageSize, agentRoster, agentHeader, agentRow, backgroundSummary, liveAgentDetails, inspectorHints } from "ud-team-display";\n' + source;
           source = 'import { withParent, inheritSession, parentHooks, approvalContext } from "ud-parent";\n' + source;
           if (file.endsWith("subagent-executor.js"))
             source = 'import { dispatch, sessionFor } from "ud-scheduler";\nimport { researchApprovals } from "ud-research-approvals";\n' + source;

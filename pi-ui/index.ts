@@ -3,7 +3,7 @@ import { CustomEditor, getMarkdownTheme, type ExtensionAPI, type ExtensionContex
 import { Markdown, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 import {
   actionBorder, clean, clip, commandMenu, editorBorder, elapsedTime, hideSkillWarnings,
-  nativeSelectorOpen, removeToggleStatus, retireDraft, split, welcome, workingFrames, type SessionInfo,
+  nativeSelectorOpen, removeToggleStatus, retireDraft, split, taskNotice, welcome, withTaskNotice, workingFrames, type SessionInfo,
 } from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
@@ -46,22 +46,35 @@ export default function ui(pi: ExtensionAPI) {
   const titles = sessionTitles(pi);
   pi.on("session_info_changed", (_, ctx) => titles.changed(ctx));
   let compactHeader = false;
+  let task: ReturnType<typeof taskNotice>;
+  let columns = Infinity;
+  const frames = workingFrames();
+  // Pi's loader pads both edges and separates the spinner with one space.
+  const loaderWidth = visibleWidth(frames[0]) + 3;
   let run: {
     start: number; tools: number; pending: number; errors: number; phase: string;
-    outcome: string; first: string | null; lastModelEvent?: number;
+    outcome: string; first: string | null; lastModelEvent?: number; tick: () => void;
   } | undefined;
+  pi.events?.on("pi-tasks:state", event => {
+    task = taskNotice(event, task?.id);
+    run?.tick();
+  });
   let clock: NodeJS.Timeout | undefined;
-  function showPhase(ctx: ExtensionContext, phase: string) {
+  function showPhase(phase: string) {
     if (!run || run.phase === phase) return;
     run.phase = phase;
-    ctx.ui.setWorkingMessage(phase + " · " + elapsedTime(performance.now() - run.start));
+    run.tick();
   }
   function resetRun() {
     clearInterval(clock);
     clock = undefined;
     run = undefined;
   }
-  pi.on("session_shutdown", () => { btw.reset(); onReview = undefined; titles.reset(); resetRun(); tools.reset(); });
+  pi.on("session_shutdown", () => {
+    btw.reset(); onReview = undefined; titles.reset(); resetRun(); tools.reset();
+    task = undefined;
+    columns = Infinity;
+  });
   pi.on("session_start", (event, ctx) => {
     btw.reset();
     resetRun();
@@ -86,7 +99,7 @@ export default function ui(pi: ExtensionAPI) {
       onReview = id => {
         if (!header || !id || ctx.sessionManager.getLeafId() !== id) return;
         retireDraft(tui.children, header);
-        showPhase(ctx, "正在核对原文");
+        showPhase("正在核对原文");
         tui.requestRender();
       };
       let last = "", lines: string[] = [];
@@ -94,6 +107,10 @@ export default function ui(pi: ExtensionAPI) {
       return header = {
         invalidate() { last = ""; },
         render(width) {
+          if (columns !== width) {
+            columns = width;
+            run?.tick();
+          }
           if (!process.argv.includes("--verbose")) hideSkillWarnings(tui.children, this);
           if (firstFrame) {
             firstFrame = false;
@@ -199,7 +216,7 @@ export default function ui(pi: ExtensionAPI) {
       }, keys);
     });
     ctx.ui.setWorkingIndicator({
-      frames: workingFrames(),
+      frames,
       intervalMs: 150,
     });
     ctx.ui.setWorkingMessage("处理中");
@@ -255,51 +272,54 @@ export default function ui(pi: ExtensionAPI) {
     compactHeader = true;
     ctx.ui.setWidget("ud-summary", undefined);
     const start = performance.now();
-    run = { start, tools: 0, pending: 0, errors: 0, phase: "处理中",
-      outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null };
     const tick = () => {
       if (!run) return;
       const now = performance.now();
       const quiet = run.lastModelEvent !== undefined && now - run.lastModelEvent >= 30_000;
       const phase = quiet ? "模型已 30 秒以上没有新响应，按 Esc 中断" : run.phase;
-      ctx.ui.setWorkingMessage(phase + " · " + elapsedTime(now - start));
+      const width = columns - loaderWidth;
+      const line = phase + " · " + elapsedTime(now - start);
+      ctx.ui.setWorkingMessage(withTaskNotice(visibleWidth(line) > width ? clip(line, width) : line,
+        task?.text, width, ctx.ui.theme));
     };
+    run = { start, tools: 0, pending: 0, errors: 0, phase: "处理中",
+      outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null, tick };
     tick();
     clock = setInterval(tick, 1000).unref();
   });
-  pi.on("before_provider_request", (_, ctx) => {
+  pi.on("before_provider_request", () => {
     if (!run || run.pending) return;
     run.lastModelEvent = performance.now();
-    showPhase(ctx, run.outcome === "失败" ? "正在重试模型请求" : "等待模型响应");
+    showPhase(run.outcome === "失败" ? "正在重试模型请求" : "等待模型响应");
   });
-  pi.on("message_update", ({ assistantMessageEvent }, ctx) => {
+  pi.on("message_update", ({ assistantMessageEvent }) => {
     if (!run) return;
     run.lastModelEvent = performance.now();
     switch (assistantMessageEvent.type) {
       case "thinking_start":
       case "thinking_delta":
-        showPhase(ctx, "思考中");
+        showPhase("思考中");
         break;
       case "text_start":
-        showPhase(ctx, "正在回复");
+        showPhase("正在回复");
         break;
       case "toolcall_start":
-        showPhase(ctx, "准备调用工具");
+        showPhase("准备调用工具");
         break;
     }
   });
-  pi.on("tool_execution_start", (event, ctx) => {
+  pi.on("tool_execution_start", event => {
     if (!run || event.parentToolCallId) return;
     run.lastModelEvent = undefined;
     run.pending++;
-    showPhase(ctx, event.toolName === "subagent" ? "子代理执行中" : "执行工具");
+    showPhase(event.toolName === "subagent" ? "子代理执行中" : "执行工具");
   });
-  pi.on("tool_execution_end", (event, ctx) => {
+  pi.on("tool_execution_end", event => {
     if (!run || event.parentToolCallId) return;
     run.tools++;
     if (event.isError) run.errors++;
     if (run.pending) run.pending--;
-    if (!run.pending) showPhase(ctx, "处理中");
+    if (!run.pending) showPhase("处理中");
   });
   pi.on("message_end", ({ message }, ctx) => {
     if (run && message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
@@ -341,13 +361,14 @@ export default function ui(pi: ExtensionAPI) {
     const label = event.aborted ? "已中断" : run.outcome;
     titles.settled(ctx, label === "完成");
     const duration = performance.now() - run.start;
-    const stats = [label, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)),
-      run.tools && "工具 " + run.tools, run.errors && "工具错误 " + run.errors].filter(Boolean).join(" · ");
+    const result = task && label === "完成" ? "本轮完成" : label;
+    const stats = [result, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)),
+      !task && run.tools && "工具 " + run.tools, run.errors && "工具错误 " + run.errors].filter(Boolean).join(" · ");
     const color = label === "失败" ? "error" : label !== "完成" || run.errors ? "warning" : "dim";
     resetRun();
     ctx.ui.setWorkingMessage("处理中");
     ctx.ui.setWidget("ud-summary", (_, theme) => ({
-      render: width => [clip(theme.fg(color, " " + stats), width)],
+      render: width => [withTaskNotice(clip(theme.fg(color, " " + stats), width), task?.text, width, theme)],
       invalidate() {},
     }));
   });

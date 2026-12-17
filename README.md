@@ -123,7 +123,7 @@ node cli/ud.mjs
 | `/web recall 蓝鲸 样品数 2024` | [在已读网页中跨页查找](pi-web/README.md#在已读网页中跨页查找)，列出来源、行号和缺少的词，不重新联网 |
 | `/web solve 2024 青松奖 \| 星河社 出版` | [多条线索反查同一主体](pi-web/README.md#多条线索反查同一主体)，按候选列出原句和证据缺口 |
 | `/web github vuejs/core` | 读取公开仓库。也可[查 Issue、PR 和文件路径](pi-web/README.md#查阅公开-github-仓库) |
-| `/tasks` | 查看任务和待办步骤 |
+| `/tasks` | 查看任务和待办步骤。计时旁用灰字提示剩余步数，`Ctrl+O` 展开工具记录，`/tasks detail` 查看验收记录 |
 | `/ud repo` | 显示 UD 自己的 GitHub 地址，与当前项目的远程地址无关 |
 | `/ud analyze` | 查看最近一轮的工具调用、错误和结束原因 |
 | `/ud errors 30` | 查看最近 30 天的跨会话错误汇总 |

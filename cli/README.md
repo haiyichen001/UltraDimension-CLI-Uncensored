@@ -114,7 +114,7 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 | --- | --- |
 | pi-hermes-memory | 让 UD 记住、查询、更正或忘记本目录的约定。记忆以明文保存到配置目录下的 `ud/memory`，后续会话会把本目录的部分记忆发给模型。勿保存密钥。`ud_history` 仅返回匹配的会话位置。`--no-session` 不加载或写入记忆。 |
 | pi-subagents | 要求 UD 并行委派 `reviewer` 做只读审查，或用 `/subagents` 查看角色。新配置默认前台执行，子会话会消耗模型用量。 |
-| pi-tasks | 用 `/tasks` 检查任务。可要求 UD 拆步骤、记录实测证据、核对验收条件，再完成任务。计划和通过的证据需要模型作语义检查。 |
+| pi-tasks | 计时旁的灰字显示计划还剩几步，窗口过窄时自动隐藏。“本轮完成”表示这轮回复已结束，计划可能还有后续步骤。用 `/tasks` 查看任务，`/tasks detail` 查看验收记录。计划和通过的证据需要模型作语义检查。 |
 | pi-braid | 用 `verify` 复核代码、计划和结论，并检查长文本的重复和偏题。quick 做规则检查，standard 按需请求模型，deep 尝试模型复核。`/ud-suite` 提示重复消息和压缩建议，上下文压缩仍由 Pi 负责。 |
 | pi-deep-research | 配置联网后使用 `/skill:ud-research 研究问题`。由 Pi Web 阅读原文，`research_checkpoint` 按轮次、来源和矛盾提示是否补查。统计依赖调用方提供的数据，不能证明结论属实。 |
 | pi-autoresearch | 在独立、干净且有初始提交的 Git 仓库启动 `ud --ud-lab`，再输入 `/autoresearch 目标`。先设定轮数上限。会运行脚本并自动提交或回退代码，记录在 `.auto/log.jsonl`。用 `/autoresearch pause` 暂停，`/autoresearch off` 关闭。Windows 需要 Git for Windows。仅用终端面板，关闭网页导出。 |

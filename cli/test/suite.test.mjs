@@ -67,6 +67,29 @@ async function lab(cwd,actions) {
   return checkResults(events,actions);
 }
 test.before(()=>run(["login","--base-url","https://example.invalid/v1","--key-stdin"]));
+test("the shipped task extension replays the plan without adding a widget or footer status", async () => {
+  const { default: suite } = await import(new URL("./assets/extensions/ud-suite/index.js", pathToFileURL(entry)));
+  const hooks = [], events = [], writes = [], noop = () => {};
+  suite({
+    registerFlag:noop, registerMessageRenderer:noop, registerCommand:noop, registerTool:noop, registerShortcut:noop,
+    on(name,fn) { if (name === "session_tree") hooks.push(fn); },
+    events:{ on:noop, emit(name,data) { if (name === "pi-tasks:state") events.push(data); } },
+  });
+  const data = {version:1, type:"task.created", id:"e1", taskId:"T1", createdAt:new Date().toISOString(),
+    activate:true, title:"核对版本", objective:"检查版本号", acceptanceCriteria:["版本一致"], initialSteps:["读取版本"]};
+  const branch = [{type:"custom",customType:"pi-tasks:event",data}];
+  const record = key => writes.push(key);
+  const ctx = {sessionManager:{getBranch:() => branch}, ui:{setWidget:record, setStatus:record, notify:noop}};
+  for (const hook of hooks) await hook({},ctx);
+  assert.equal(events[0].state.activeTaskId,"T1");
+  assert.equal(events[0].state.tasks.T1.planSteps.length,1);
+  branch.length = 0;
+  for (const hook of hooks) await hook({},ctx);
+  assert.equal(events.length,2);
+  assert.equal(events[1].state.activeTaskId,undefined);
+  assert.ok(!writes.includes("pi-tasks"));
+});
+
 test("the shipped fleet widget shows 20 agents, folds independently of focus and follows selection", async t => {
   // Inspect the actual adapted class without exposing a test API in the CLI.
   const runtime = new URL("./team-runtime.mjs", pathToFileURL(entry)).href;
@@ -103,6 +126,13 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.equal(render().length,21);
   assert.match(render()[0],/下方向键.*F4 收起/);
   assert.match(render()[20],/20\. 检查任务19.*↓ 34\.4k window · 205\.5k spent$/);
+  // Background delegation also publishes a parent workflow for this batch.
+  state.foregroundControls.get("batch").parentWorkflowRunId = "group";
+  state.asyncJobs.set("group",{asyncId:"group", mode:"workflow",status:"running",startedAt:start});
+  fleet.refresh();
+  assert.equal(render().length,21);
+  assert.match(render()[0],/子代理 20 /);
+  assert.doesNotMatch(render().join("\n"),/workflow|checklist/i);
   assert.deepEqual(visible,[true]);
   assert.deepEqual(focus,[]);
   draft = "中文草稿";
@@ -125,6 +155,7 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.deepEqual(focus,[true,false]);
   key(f4);
   activeChildren.clear();
+  state.asyncJobs.clear();
   fleet.refresh();
   assert.equal(widget,undefined);
   assert.equal(key(f4),undefined);
