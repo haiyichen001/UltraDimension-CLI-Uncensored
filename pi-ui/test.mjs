@@ -567,6 +567,55 @@ test("new prompts and shutdown cancel stale names; non-interactive sessions are 
   assert.equal(s.calls.length,2);
 });
 
+test("the timer carries a short dim plan notice across phases and omits it when space runs out", t => {
+  const bus = {};
+  const handlers = loadUI({events:{on(name,fn) { bus[name] = fn; }}});
+  t.after(() => handlers.session_shutdown());
+  t.mock.method(performance, "now", () => 0);
+  let message, summary;
+  const theme = {fg:(role,s) => role === "dim" ? "\x1b[90m"+s+"\x1b[39m" : s};
+  const ctx = {mode:"tui",ui:{theme,
+    setWorkingMessage(text) { message = text; },
+    setWidget(key,fn) { assert.equal(key,"ud-summary"); summary = fn?.(null,theme); },
+  }};
+  const update = (status,reason = "task_mutation") => bus["pi-tasks:state"]({version:1,reason,
+    state:{activeTaskId:status === "active" ? "T1" : undefined, tasks:{T1:{
+      status, progress:66, nextAction:"internal notes", title:"private label",
+      planSteps:["skipped","done","active","pending","pending"].map(status=>({status})),
+    }}}});
+  update("active","session_start");
+  handlers.agent_start({},ctx);
+  handlers.before_provider_request({},ctx);
+  assert.equal(message,"等待模型响应 · 00:00\x1b[90m · 计划还剩 3 步\x1b[39m");
+  handlers.tool_execution_start({toolName:"subagent"},ctx);
+  assert.equal(plain(message),"子代理执行中 · 00:00 · 计划还剩 3 步");
+  update("blocked");
+  assert.match(plain(message),/任务受阻$/);
+  update("active");
+  handlers.tool_execution_end({isError:false},ctx);
+  handlers.agent_settled({aborted:false},ctx);
+  const full = " 本轮完成 · 用时 <1s · 计划还剩 3 步";
+  for (let width=1; width<90; width++) {
+    const lines = summary.render(width).map(plain);
+    assert.equal(lines.length,1);
+    assert.ok(visibleWidth(lines[0])<=width);
+    if (width>=visibleWidth(full)) assert.equal(lines[0],full);
+    else assert.doesNotMatch(lines[0],/计划|还剩/);
+  }
+  update("review");
+  assert.match(plain(summary.render(90)[0]),/计划待验收$/);
+  update("done");
+  assert.doesNotMatch(plain(summary.render(90)[0]),/计划/);
+  update("active");
+  update("blocked","session_tree");
+  handlers.agent_start({},ctx);
+  assert.equal(message,"处理中 · 00:00");
+  update("active");
+  handlers.session_shutdown();
+  handlers.agent_start({},ctx);
+  assert.equal(message,"处理中 · 00:00");
+});
+
 test("clock follows one agent run across tools, stops on settle or shutdown and resets", async t => {
   assert.equal(elapsedTime(3599999), "59:59");
   assert.equal(elapsedTime(3600000), "01:00:00");
@@ -911,6 +960,8 @@ test("chains, errors and background receipts distinguish queued, stopped, submit
   assert.match(lines(wait).join(" "),/reviewer.*已完成/);
   const {backgroundSummary} = await import("../cli/suite/team-display.mjs");
   assert.equal(backgroundSummary([{status:"complete"}]),"");
+  assert.equal(backgroundSummary([{mode:"workflow",status:"running"}]),"");
+  assert.equal(backgroundSummary([{mode:"workflow",status:"failed"}]),"后台任务  1 项失败");
   assert.equal(backgroundSummary([{status:"complete"},{status:"failed"}]),"后台任务  1 项已完成 · 1 项失败");
 });
 

@@ -39,6 +39,15 @@ export async function buildSuite(root, output) {
       b.onResolve({filter:/^ud-checkpoint$/},()=>({path:"checkpoint",namespace:"ud"}));
       b.onLoad({filter:/.*/,namespace:"ud"},()=>({loader:"ts",contents:
         'import { Type } from "typebox"; export default function checkpoint(pi) {\n'+source.slice(start)}));
+      // UD renders the task state alongside the timer. Keep the upstream event
+      // and skip both native displays, including during session replay.
+      b.onLoad({filter:/[\\/]pi-tasks[\\/]dist[\\/]src[\\/]widget\.js$/},()=>({
+        loader:"js", contents:`
+          import { emitTaskState } from "./state-events.js";
+          export function updateTaskUi(pi, _ctx, state, reason) {
+            emitTaskState(pi, state, reason);
+          }`,
+      }));
       // Bash expects forward slashes on Windows. Never fall through to wsl.exe.
       b.onLoad({filter:/pi-autoresearch[\\/](index|hooks)\.ts$/},({path})=>{
         const contents = readFileSync(path,"utf8")

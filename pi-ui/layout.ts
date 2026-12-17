@@ -191,6 +191,34 @@ export function elapsedTime(ms: number): string {
   return parts.map(n => String(n).padStart(2, "0")).join(":");
 }
 
+// Keep model-written titles, next actions and verification details in /tasks.
+// A task can lose its active ID when it moves to review or becomes blocked.
+interface Plan {
+  status: string;
+  planSteps?: { status: string }[];
+  blockers?: { resolvedAt?: string }[];
+}
+
+export function taskNotice(event: unknown, previousId?: string) {
+  const data = event as { version?: number; reason?: string;
+    state?: { activeTaskId?: string; tasks?: Record<string, Plan> } } | undefined;
+  if (data?.version !== 1) return;
+  const id = data.state?.activeTaskId ?? (data.reason === "task_mutation" ? previousId : undefined);
+  const plan = id && data.state?.tasks?.[id];
+  if (!id || !plan || !["active", "blocked", "review"].includes(plan.status)) return;
+  if (plan.status === "blocked" || plan.blockers?.some(b => !b.resolvedAt)) return { id, text: "任务受阻" };
+  if (plan.status === "review") return { id, text: "计划待验收" };
+  if (!plan.planSteps?.length) return { id, text: "任务进行中" };
+  const open = plan.planSteps.filter(step => step.status === "pending" || step.status === "active");
+  return { id, text: open.length ? `计划还剩 ${open.length} 步` : "计划待验收" };
+}
+
+export function withTaskNotice(line: string, notice: string | undefined, width: number, theme: Pick<Theme, "fg">) {
+  const tail = notice && " · " + notice;
+  if (!tail || visibleWidth(line) + visibleWidth(tail) > width) return line;
+  return line + theme.fg("dim", tail);
+}
+
 export interface SessionInfo {
   model: string;
   provider: string;
