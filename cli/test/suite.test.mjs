@@ -366,12 +366,12 @@ test("one batch can exceed the legacy spawn budget and shares active tools",()=>
   }
   for(const child of trace().filter(t=>t.reply.startsWith("CHILD_"))) {
     assert.ok(child.names.includes("read"));
-    assert.deepEqual(trace()[0].names.filter(n=>!child.names.includes(n)),[]);
+    assert.ok(!child.names.includes("write") && !child.names.includes("bash"));
   }
   assert.ok(!r[0].error,text(r[0]));
   assert.match(text(r[0]),/7 admitted \(dynamic\)/);
 });
-test("all builtin Pi roles inherit the live parent model, effort, tools, instructions, skills and history",async()=>{
+test("builtin roles share the selected model and preserve project rules while reviewers use a fresh read-only context",async()=>{
   const profile=join(env.UD_HOME,"agent");
   const file=join(profile,"models.json");
   const saved=readFileSync(file);
@@ -399,7 +399,14 @@ test("all builtin Pi roles inherit the live parent model, effort, tools, instruc
     for(const [i,name] of roles.entries()){
       const child=rest.find(c=>c.reply==="CHILD_ITEM"+i);
       assert.ok(child,name);
-      for(const key of ["markers","effort","limit","model"]) assert.deepEqual(child[key],parent[key],name+" "+key);
+      for(const key of ["effort","limit","model"]) assert.deepEqual(child[key],parent[key],name+" "+key);
+      if(["reviewer","oracle","evidence-auditor"].includes(name)) {
+        assert.deepEqual(child.markers,["INSTRUCTIONS_UD"],name);
+        assert.ok(child.names.includes("read"),name);
+        assert.ok(!child.names.some(n=>["edit","write","bash","subagent"].includes(n)),name);
+        continue;
+      }
+      assert.deepEqual(child.markers,parent.markers,name);
       assert.ok(!child.names.includes("edit"));
       assert.deepEqual(parent.names.filter(n=>!child.names.includes(n)),[],name);
     }
@@ -481,16 +488,21 @@ test("RPC accepts another prompt before a model-requested foreground batch finis
     assert.equal(events.filter(e=>e.type==="tool_execution_end" && e.toolName==="subagent_launch").length,2);
   });
 });
-test("RPC can summarize a bounded child result after browsing without opening the saved file",async()=>{
+for(const slots of [1,2]) test("RPC can summarize a bounded child result after browsing with "+slots+" execution slot(s)",async()=>{
   const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
   writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
   delete env.PI_OFFLINE;
   try {
+    env.UD_TEST_PARALLEL_WEB=String(slots);
     const tasks=[{agent:"reviewer",task:"TEST_LONG_NOTICE RETURN_RED"},{agent:"reviewer",task:"RETURN_BLUE"}];
     const actions=[["subagent",{tasks}],"PARENT_READY",["web_open",{url:"W9999"}],"WAITING","OBSERVED_COMPLETION"];
     await interactive(actions,async({events,send,settled,wait,release})=>{
       send("并行委派两名审查员汇总材料。");
       await wait(()=>settled()===1 && trace().some(t=>t.reply.startsWith("CHILD_")));
+      const admissions=events.filter(e=>e.type==="tool_execution_end" && e.toolName==="subagent_launch");
+      assert.equal(admissions.length,2);
+      assert.ok(admissions.every(e=>!e.isError));
+      if(slots===1) assert.equal(trace().filter(t=>t.reply.startsWith("CHILD_")).length,1);
       send("只查一次已读网页编号，不要补查。");
       await wait(()=>settled()===2);
       const web=events.find(e=>e.type==="tool_execution_end" && e.toolName==="web_open");
@@ -509,9 +521,66 @@ test("RPC can summarize a bounded child result after browsing without opening th
       assert.equal(events.some(e=>e.toolName==="read"),false);
     });
   } finally {
+    delete env.UD_TEST_PARALLEL_WEB;
     env.PI_OFFLINE="1";
     rmSync(config,{force:true});
   }
+});
+test("long RPC workflow waits for the final receipt, keeps eight results and identifies two follow-ups",async()=>{
+  const tasks=Array.from({length:10},(_,i)=>({agent:"reviewer",label:"样品 "+i,
+    task:"核对各批样品的数量、编号和交付日期，逐页记录证据。".repeat(32)+
+      ([1,6].includes(i)?" TEST_LIMIT_OUTPUT ":" ")+"RETURN_ITEM"+i}));
+  env.UD_TEST_PARALLEL_WEB="2";
+  try {
+    const actions=[["subagent",{tasks}],"WAITING_FOR_RESULTS","OTHER_ANSWER","REVIEW_BATCH","GAPS_ONLY","FOLLOWUP_ACCEPTED","RESULT_A","RESULT_B"];
+    await interactive(actions,async({events,send,settled,wait,release})=>{
+      send("并行核对十批模拟样品，等齐以后汇总。");
+      await wait(()=>settled()===1&&trace().filter(t=>t.reply.startsWith("CHILD_ITEM")).length===2);
+      send("先告诉我另一道题的结果。");
+      await wait(()=>settled()===2);
+      assert.ok(trace().find(t=>t.reply==="OTHER_ANSWER").pendingWork);
+      release();
+      await wait(()=>settled()>=3);
+      const ends=events.filter(e=>e.type==="message_end");
+      const receipts=ends.filter(e=>e.message?.customType==="subagent-notify");
+      assert.equal(receipts.length,1);
+      const children=receipts[0].message.details.runs[0].childRuns;
+      assert.equal(children.filter(c=>c.status==="completed").length,8);
+      assert.deepEqual(children.filter(c=>c.status==="failed").map(c=>c.workflowKey).sort(),["task-2","task-7"]);
+      const delivery=trace().find(t=>t.reply==="REVIEW_BATCH");
+      assert.ok(delivery.partialWork);
+      assert.equal(delivery.receivedItems,10);
+      assert.equal(trace().filter(t=>t.reply==="RECHECK_LIMIT").length,2);
+      send("上轮尚缺哪两项证据？");
+      await wait(()=>settled()===4);
+      assert.ok(trace().find(t=>t.reply==="GAPS_ONLY").followUp);
+      assert.equal(trace().filter(t=>t.reply.startsWith("CHILD_ITEM")).length,10);
+      assert.equal(events.filter(e=>e.type==="tool_execution_start" && e.toolName==="subagent").length,1);
+      send("TEST_FINISH_GAPS 只补查两项遗漏，保留其他结果。");
+      await wait(()=>trace().some(t=>t.restoredAll));
+      const resumed=events.filter(e=>e.type==="tool_execution_start" && e.toolName==="subagent" && e.args.action==="resume");
+      assert.deepEqual(resumed.map(e=>e.args.id).sort(),children.filter(c=>c.status==="failed").map(c=>c.runId).sort());
+      assert.equal(trace().filter(t=>t.reply.startsWith("CHILD_ITEM")).length,10);
+      assert.equal(trace().filter(t=>t.reply==="CHILD_RED"||t.reply==="CHILD_BLUE").length,2);
+    });
+  } finally { delete env.UD_TEST_PARALLEL_WEB; }
+});
+test("RPC can request one scoped follow-up on the original failed reviewer without polling",async()=>{
+  const tasks=[{agent:"reviewer",task:"RETURN_ITEM0"},{agent:"reviewer",task:"TEST_LIMIT_OUTPUT RETURN_ITEM1"}];
+  await interactive([["subagent",{tasks}],"STARTED","RECOVERY_ACCEPTED","RECHECK_DONE"],async({events,send,settled,wait,release})=>{
+    send("请核对两批样品，缺少证据时补查原来那一项。");
+    await wait(()=>settled()===1);
+    release();
+    await wait(()=>trace().some(t=>t.reply==="RECHECK_DONE"));
+    const calls=events.filter(e=>e.type==="tool_execution_start"&&e.toolName==="subagent");
+    const final=events.find(e=>e.type==="message_end"&&e.message?.customType==="subagent-notify");
+    const failed=final.message.details.runs[0].childRuns.find(c=>c.status==="failed");
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].args.action,"resume");
+    assert.equal(calls[1].args.id,failed.runId);
+    assert.equal(trace().filter(t=>t.reply==="CHILD_RED").length,1);
+    assert.equal(trace().filter(t=>t.reply==="CHILD_ITEM0").length,1);
+  });
 });
 test("RPC stops repeated dispatch and polling even when a provider ignores hidden tools",async()=>{
   const launch=["subagent",{tasks:[{agent:"reviewer",task:"RETURN_RED"}]}];
@@ -773,6 +842,15 @@ test("a failed delegation does not let the model install its own user agent",()=
   assert.equal(existsSync(target),false);
   assert.equal(r[1].error,true);
   assert.match(text(r[1]),/用户级代理/);
+});
+test("read-only reviewers cannot invoke writes even if the provider sends a hidden tool",()=>{
+  const tasks=["reviewer","evidence-auditor","oracle"].map(agent=>({agent,task:"TEST_CALL_WRITE"}));
+  const results=prompt([["subagent",{tasks,async:false}]]);
+  const attempts=trace().filter(t=>t.reply==="write");
+  assert.equal(attempts.length,3);
+  assert.ok(attempts.every(t=>!t.names.includes("write")&&!t.names.includes("bash")));
+  assert.ok(!existsSync(join(root,"denied.txt")));
+  assert.ok(!results[0].error);
 });
 test("delegated calls execute parent search, respect parent denial and permit nested delegation",()=>{
   const gate=join(root,"parent-check.mjs");

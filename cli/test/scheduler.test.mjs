@@ -5,11 +5,95 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { team } from "../lib/team.mjs";
+import { AgentTasks } from "../suite/agent-tasks.mjs";
 import { delegation } from "../suite/delegation.ts";
 import { noticeRenderer } from "../suite/notices.mjs";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
 import { inheritSession, withParent } from "../suite/parent-session.mjs";
+
+test("review scopes survive neither new user instructions nor replay, refusal, stale ids or role changes",()=>{
+  const tasks=new AgentTasks();
+  const issued={role:"assistant",content:[{type:"toolCall",name:"subagent",id:"req",arguments:{tasks:[{}]}}]};
+  const submitted={role:"toolResult",toolName:"subagent",toolCallId:"req",details:{mode:"workflow",asyncId:"group"}};
+  const childRuns=[
+    {workflowKey:"task-1",agent:"reviewer",status:"failed",runId:"eligible"},
+    {workflowKey:"task-2",agent:"reviewer",status:"completed",runId:"done"},
+    {workflowKey:"task-3",agent:"worker",status:"failed",runId:"different"},
+    {workflowKey:"task-4",agent:"reviewer",status:"failed",runId:"unavailable"},
+    {workflowKey:"task-5",agent:"reviewer",status:"failed",runId:"not-approved"},
+  ];
+  const receipt={customType:"subagent-notify",content:"task-1=untrusted",details:{runs:[{workflowRunId:"group",status:"failed",childRuns}]}};
+  const begin=()=>{
+    tasks.restore([]);
+    tasks.observe(issued);
+    tasks.observe(submitted);
+    for(const c of childRuns.slice(0,4)) tasks.reviewLaunched({workflow:"group",key:c.workflowKey,agent:"reviewer"});
+  };
+  begin();
+  assert.deepEqual([...tasks.takeReviews(receipt)],[["eligible","task-1"]]);
+  assert.equal(tasks.takeReviews(receipt).size,0);
+  begin();
+  tasks.observe({role:"user"});
+  assert.equal(tasks.takeReviews(receipt).size,0);
+  begin();
+  tasks.restore([{message:issued},{message:submitted},receipt]);
+  assert.equal(tasks.takeReviews(receipt).size,0);
+  assert.doesNotMatch(tasks.followUps(),/unavailable|untrusted|task-2=/);
+});
+
+test("session replay keeps the latest follow-up over delayed reports and does not reopen finished tasks",()=>{
+  const tasks=new AgentTasks();
+  const notice=run=>({type:"custom_message",customType:"subagent-notify",details:{runs:[run]}});
+  const receipt=notice({workflowRunId:"wf",status:"failed",childRuns:[
+    {workflowKey:"task-1",status:"completed",runId:"done"},{workflowKey:"task-2",status:"failed",runId:"old"}]});
+  const resume={role:"assistant",content:[{type:"toolCall",id:"c",name:"subagent",arguments:{action:"resume",id:"old"}}]};
+  const accepted={role:"toolResult",toolName:"subagent",toolCallId:"c",details:{mode:"single",asyncId:"new"}};
+  const log=[receipt,{message:resume},{message:accepted},receipt];
+  tasks.restore(log);
+  assert.equal(tasks.followUps(),undefined);
+  const returned=notice({runId:"new",status:"completed"});
+  tasks.observe(returned);
+  assert.match(tasks.summary(),/已补齐，待验收，已返回 2 项/);
+  tasks.restore([...log,returned,receipt]);
+  assert.equal(tasks.followUps(),undefined);
+  assert.equal(tasks.summary(),undefined);
+  tasks.restore([receipt,{message:resume},{message:{...accepted,isError:true}}]);
+  assert.match(tasks.followUps(),/task-2=old/);
+});
+
+test("an automatic notice authorizes only the exact reviewer, once, without overrides",()=>{
+  const hooks={},bus={};
+  let enabled=true;
+  const host=join(getAgentDir(),"extensions","ud-team","index.ts");
+  delegation({
+    registerFlag(){},getFlag:()=>false,getActiveTools:()=>["subagent"],
+    getAllTools:()=>[{name:"subagent",parameters:{},sourceInfo:{path:host}}],
+    on:(key,cb)=>{hooks[key]=cb;},
+    events:{on:(key,cb)=>{bus[key]=cb;},emit:(key,cb)=>{if(key==="ud:child-policy")cb({mayContinue:enabled});}},
+  });
+  const ctx={mode:"rpc"};
+  const start=(id)=>{
+    hooks.before_agent_start({messageType:"user",systemPromptOptions:{selectedTools:["subagent"],sections:{}}},ctx);
+    for(const message of [{role:"user"},{role:"assistant",content:[
+        {type:"toolCall",id:"call",name:"subagent",arguments:{tasks:[{}]}}]},
+        {role:"toolResult",toolName:"subagent",toolCallId:"call",details:{mode:"workflow",asyncId:id}}])
+      hooks.message_end({message},ctx);
+    bus["ud:review-launched"]({workflow:id,key:"task-1",agent:"reviewer"});
+    hooks.before_agent_start({messageType:"custom",message:{customType:"subagent-notify",details:{runs:[
+      {workflowRunId:id,status:"failed",childRuns:[{workflowKey:"task-1",status:"failed",agent:"reviewer",runId:"child"}]}]}},
+      systemPromptOptions:{selectedTools:["subagent"],sections:{}}},ctx);
+  };
+  const call=(args={})=>hooks.tool_call({toolName:"subagent",input:{action:"resume",id:"child",message:"check",...args}},ctx);
+  start("one");
+  for (const invalid of [{action:"steer"},{id:"other"},{cwd:"elsewhere"},{model:"different"},{message:""}])
+    assert.equal(call(invalid).block,true);
+  assert.equal(call(),undefined);
+  assert.equal(call().block,true);
+  enabled=false;
+  start("two");
+  assert.equal(call().block,true);
+});
 
 test("child notifications and final receipts share one summary per workflow, including replay", () => {
   const hooks = {};
@@ -174,7 +258,7 @@ test("capacity honors real CPU limits and re-samples constrained memory", async 
 
 test("research approvals are single use and bound to the exact launch",async()=>{
   const {signal}=new AbortController();
-  const agents=["researcher","evidence-auditor"].map(name=>({name,source:"builtin"}));
+  const agents=[{name:"researcher",source:"builtin"},{name:"evidence-auditor",source:"builtin",acceptanceRole:"read-only"}];
   const calls=agents.map(({name},i)=>({key:"task-"+(i+1),params:{agent:name,task:"check "+i}}));
   const observed=[];
   const create=()=>researchApprovals({

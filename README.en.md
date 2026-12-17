@@ -184,6 +184,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.18.2 · Parallel reviews and targeted follow-ups</summary>
+
+- Built-in read-only reviewers start with a fresh context and a limited tool set. Include the scope and acceptance criteria in each assignment. Use `tasks` for independent work and `chain` for dependent steps.
+- Fixed review batches check each launch before queueing. Previously approved reviewers can start even if the parent browses while they wait. Local operations still honor current restrictions.
+- The parent records partial results, waits for the workflow receipt and tracks remaining checks. With automatic continuation enabled, each eligible failed reviewer can receive one follow-up. A new user request or restored session cancels that automatic permission.
+
+</details>
+
+<details>
 <summary>3.18.1 · Parallel research and subagent results</summary>
 
 - Completion notices include a bounded excerpt so the parent can summarize findings after browsing. Missing or truncated output is marked. Local file restrictions still apply.

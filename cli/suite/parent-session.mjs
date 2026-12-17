@@ -58,6 +58,19 @@ export function inheritSession(agents, defaultThinking, defaultGlobal) {
         "\nUse the available UD Web tools to search, open and verify original sources. If offline, disclose the limitation. Never invent citations.";
     }
     systemPrompt += "\nStart with the files and ranges relevant to this task. Narrow broad searches before reading results. Report findings and what remains unverified concisely, without copying long logs or file contents unless requested.";
+    // A reviewer needs the assignment and project rules, not the entire
+    // conversation or the writer's privileges. Keep Pi's explicit overrides.
+    if (agent.acceptanceRole === "read-only" && !agent.override && !agent.machine && !agent.launcher) {
+      const allowed = new Set(["read","grep","find","ls","contact_supervisor"]);
+      if (agent.tools?.includes("web_search"))
+        for (const name of ["web_search","web_open","web_find","web_research","docs_lookup"]) allowed.add(name);
+      return {...agent, thinking:defaultThinking ?? parent.thinking,
+        defaultContext:"fresh", inheritSkills:false, inheritProjectContext:context,
+        inheritGlobalContext:context && (defaultGlobal ?? true), allowNestedSubagents:false,
+        systemPromptMode:"replace", systemPrompt:systemPrompt +
+          "\nReview only the supplied scope. Return the conclusion, supporting evidence and missing checks. Do not change files or delegate.",
+        tools:parent.tools.map(t=>t.name).filter(name=>allowed.has(name))};
+    }
     return {...agent, thinking:defaultThinking ?? parent.thinking,
       defaultContext:"fork", systemPromptMode:"append", systemPrompt,
       inheritSkills:!process.argv.includes("--no-skills"),

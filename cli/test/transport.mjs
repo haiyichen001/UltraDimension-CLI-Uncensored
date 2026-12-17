@@ -40,6 +40,15 @@ const transport=async (input,init)=>{
   } else if(child && body.messages.at(-1)?.role==="user") action="CHILD_"+child[1];
   else if(last.includes("上次生成未完成") && body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("CHILD_BLUE")))
     action="CHILD_RECOVERED";
+  else if(last.includes("上次生成未完成") && body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("CHILD_ITEM")))
+    action="RECHECK_LIMIT";
+  else if((body.messages.at(-1).role==="user" && last.includes("TEST_FINISH_GAPS")) ||
+      (names.includes("subagent") && body.messages.some(m=>m.role==="system" && JSON.stringify(m.content).includes("只核对已批准的失败审查项")))) {
+    const guide=body.messages.filter(m=>m.role==="system").map(m=>m.content).join(" ");
+    const ids=[...guide.matchAll(/task-(\d+)=([a-z0-9-]+)/gi)];
+    action=ids.length ? ids.map(([,key,id])=>["subagent",{action:"resume",id,
+      message:"核对已有材料，只补上遗漏的证据 RETURN_"+(key==="2"?"RED":"BLUE")}]) : "UNAVAILABLE";
+  }
   else if(probe) {
     if(body.messages.at(-1).role==="tool") action="OBSERVED "+last.slice(0,500);
     else action={
@@ -59,6 +68,11 @@ const transport=async (input,init)=>{
   const markers=["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD","BROKEN_ARGUMENTS"].filter(token=>history.includes(token));
   const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
   appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,markers,
+    restoredAll:system.includes("已补齐，待验收") && system.includes("已返回 10 项"),
+    pendingWork:system.includes("尚未结算"), partialWork:system.includes("部分结果可用") &&
+      system.includes("已返回 8 项") && system.includes("task-2 (failed)") && system.includes("task-7 (failed)"),
+    followUp:system.includes("task-2=") && system.includes("task-7=") && !system.includes("task-1="),
+    receivedItems:new Set(history.match(/CHILD_ITEM\d+/g)).size,
     receivedChildren:history.includes('CHILD_RED') && history.includes('CHILD_BLUE'),
     editListed:/^- edit:/m.test(system),editEnabled:system.includes("编辑文件已启用"),
     model:body.model,effort:body.reasoning_effort,limit:body.max_tokens??body.max_completion_tokens,
@@ -102,7 +116,7 @@ const transport=async (input,init)=>{
     return new Response(chunk(malformed,null)+chunk({},"tool_calls")+"data: [DONE]\n\n",
       {headers:{"content-type":"text/event-stream"}});
   }
-  const finish=tool?"tool_calls":child && last.includes("TEST_LIMIT_OUTPUT")?"length":"stop";
+  const finish=tool?"tool_calls":(child && last.includes("TEST_LIMIT_OUTPUT")) || action==="RECHECK_LIMIT"?"length":"stop";
   return new Response(chunk(delta,null)+chunk({},finish)+"data: [DONE]\n\n",
     {headers:{"content-type":"text/event-stream"}});
 };
