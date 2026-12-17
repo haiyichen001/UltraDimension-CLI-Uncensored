@@ -143,6 +143,12 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.doesNotMatch(tree.join("\n"),/Workflow 20 active|hidden workflow steps|task-\d+/);
   assert.deepEqual(visible,[true]);
   assert.deepEqual(focus,[]);
+  activeChildren.get(0).currentActivityState = "needs_attention";
+  fleet.refresh();
+  assert.match(render()[2],/检查任务0.*暂无进展.*34\.4k window · 205\.5k spent/);
+  activeChildren.get(0).currentActivityState = "running";
+  fleet.refresh();
+  assert.match(render()[2],/检查任务0.*执行中/);
   draft = "中文草稿";
   assert.equal(key(down),undefined);
   assert.doesNotMatch(render()[0],/方向键/);

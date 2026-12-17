@@ -7,7 +7,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { team } from "../lib/team.mjs";
 import { AgentTasks } from "../suite/agent-tasks.mjs";
 import { delegation } from "../suite/delegation.ts";
-import { noticeRenderer } from "../suite/notices.mjs";
+import { isIdleNotice, noticeRenderer } from "../suite/notices.mjs";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
 import { inheritSession, withParent } from "../suite/parent-session.mjs";
@@ -98,7 +98,7 @@ test("an automatic notice authorizes only the exact reviewer, once, without over
 test("child notifications and final receipts share one summary per workflow, including replay", () => {
   const hooks = {};
   let covered;
-  const renderer = noticeRenderer({on:(name,handler)=>{hooks[name]=handler;}}, msg => msg.content, id=>id===covered);
+  const renderer = noticeRenderer({on:(name,handler)=>{hooks[name]=handler;}}, id=>id===covered);
   const show = (message,expanded=false) => renderer(message,{expanded,keyText:()=>"ctrl+o"},{fg:(_,s)=>s});
   const child = (id,error) => ({customType:"subagent-incremental-child-notify",
     content:"Workflow child failed: **"+id+"**\nWorkflow run: batch\nError: "+error+"\nStatus: workflow still running"});
@@ -113,19 +113,47 @@ test("child notifications and final receipts share one summary per workflow, inc
     childRuns:Array.from({length:10},(_,i)=>({workflowKey:"task-"+(i+1),status:i<2?"failed":"complete"}))}]}};
   const c = show(final);
   assert.deepEqual(b.render(80),[]);
-  assert.equal(show(first,true),first.content);
+  assert.match(show(first,true).render(80).join(" "),/Subagent timed out/);
   assert.deepEqual(show(first).render(80),[]);
   assert.equal(c.render(80)[0]," 子代理  1 项超时 · 1 项失败 · 8 项已完成  Ctrl+O 详情");
-  assert.equal(show({customType:"question",content:"保留交互"}),"保留交互");
   hooks.session_tree();
   assert.equal(show(first).render(80)[0]," 子代理  1 项超时  Ctrl+O 详情");
   hooks.session_start();
   covered = "batch";
   const running = show(second);
   assert.deepEqual(running.render(80),[]);
-  assert.equal(show(second,true),second.content);
+  assert.match(show(second,true).render(80).join(" "),/produced no output/);
   covered = undefined;
   assert.match(running.render(80)[0],/1 项失败/);
+});
+
+test("only idle observations are quiet, decisions and unknown notices keep a safe one-line summary", () => {
+  const render = noticeRenderer({on() {}});
+  const present = (customType,details) => render({customType,details,content:"PRIVATE PAYLOAD\n\nParent action: hidden"},
+    {expanded:false,keyText:()=>"ctrl+o"},{fg:(_,s)=>s});
+  const idle = {source:"async",event:{type:"needs_attention",reason:"idle",agent:"reviewer"}};
+  assert.equal(isIdleNotice(idle),true);
+  assert.equal(isIdleNotice({...idle,source:"goal"}),false);
+  assert.deepEqual(present("subagent_control_notice",idle).render(80),[]);
+  for (const reason of ["supervisor_request","tool_open_threshold","failed_tools","future"]) {
+    const data = {...idle,event:{...idle.event,reason}};
+    assert.equal(isIdleNotice(data),false);
+    const lines = present("subagent_control_notice",data).render(80);
+    assert.equal(lines.length,1);
+    assert.match(lines[0],/子代理.*Ctrl\+O/);
+    assert.doesNotMatch(lines[0],/PRIVATE|needs attention/);
+  }
+  const question = present("subagent_supervisor_request",{reason:"need_decision"});
+  assert.match(question.render(80)[0],/需要答复/);
+  question.handleMouse({type:"click",button:"left"});
+  assert.match(question.render(80).join(""),/PRIVATE PAYLOAD/);
+  assert.doesNotMatch(question.render(80).join(""),/Parent action/);
+  assert.match(present("new-event",{}).render(80)[0],/待查看的通知/);
+  const warning = render({customType:"subagent_watchdog_warning",
+    data:{severity:"blocker",summary:"缺少输入",recommendedAction:"补充样例"}}, {}, {fg:(_,s)=>s});
+  assert.match(warning.render(80)[0],/任务受阻/);
+  warning.handleMouse({type:"click",button:"left"});
+  assert.match(warning.render(80).join(""),/缺少输入.*补充样例/);
 });
 
 test("interactive delegation backgrounds only managed launches and scopes waits to the submitting turn", () => {
