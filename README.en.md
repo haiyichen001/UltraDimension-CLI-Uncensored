@@ -184,6 +184,14 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.19.0 · Optional Tor page reads</summary>
+
+- Pi Web can read a single static v3 onion page through an existing local Tor client. This is off by default. See the [configuration and limits](pi-web/README.md#可选的-tor-单页读取).
+- Invalid addresses, cross-host redirects and Tor connection failures stop the request. Public pages keep their existing IP checks.
+
+</details>
+
+<details>
 <summary>3.18.2 · Parallel reviews and targeted follow-ups</summary>
 
 - Built-in read-only reviewers start with a fresh context and a limited tool set. Include the scope and acceptance criteria in each assignment. Use `tasks` for independent work and `chain` for dependent steps.

@@ -104,6 +104,9 @@ export function worker(directory: string, config: Config): FetchData {
       };
       if (process.env.PI_WEB_BENCH === "v2") env.PI_WEB_BENCH = "v2";
       if (process.env.PI_WEB_DOH === "0") env.PI_WEB_DOH = "0";
+      if (request.action === "open" && !request.render && !request.media && request.second === undefined &&
+          !process.env.PI_WEB_BENCH && process.env.PI_OFFLINE !== "1" && process.env.PI_WEB_TOR_PORT)
+        env.PI_WEB_TOR_PORT = process.env.PI_WEB_TOR_PORT;
       if (request.action === "open" && request.refresh) env.PI_WEB_REFRESH = "1";
       if (config.videoPython) env.PI_WEB_VIDEO_PYTHON = config.videoPython;
       if (["search", "research"].includes(request.action) && process.env.PI_WEB_EXA_KEY)

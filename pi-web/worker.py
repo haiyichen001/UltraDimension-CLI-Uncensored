@@ -92,7 +92,7 @@ def run(args):
             if any(extraction.values()) or "page" in args:
                 raise ValueError("媒体读取不能同时指定表格、渲染或 PDF 提取选项")
             return dict(pages=[inspect_media(args["url"], second, args.get("preview") is True)])
-        page = read(args["url"], page=number("page", 1, 99999), **extraction)
+        page = read(args["url"], page=number("page", 1, 99999), allow_onion=True, **extraction)
         if excluded(" ".join([page["url"], page["title"], *page["lines"]])):
             raise ValueError("已排除评测资料")
         return dict(pages=[page])

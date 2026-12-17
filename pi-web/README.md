@@ -251,6 +251,12 @@ domains:
 - 不按轮限制网页、文档或定向查询次数，也不累计检索词配额。设置 `refresh: true` 可重查同词搜索。单次体积、并发、网站自身限流仍生效。普通网页工具调用后，同轮仅允许联网资料工具。该约束不构成系统沙箱。只研究网页时可运行 `pi --tools "web_*" --no-mcp --no-context-files --no-session`。
 - 如需启动时完全停用本扩展，设置 `PI_WEB_OFF=1`，或使用 `--offline`。项目正式评测还会使用 `--no-extensions --no-tools --no-mcp`。整个扩展不启动常驻服务。
 
+## 可选的 Tor 单页读取
+
+默认关闭。如需读取 v3 onion 静态网页，先确认自己信任的本机 Tor 客户端已运行，并在启动 UD 前将 `PI_WEB_TOR_PORT` 设为其 IPv4 回环 SOCKS 端口号。用 `web_open` 打开完整的 HTTP(S) 网址。`ud web install` 自带 PySocks 支持，已有的自选 Python 环境需要安装 PySocks。普通网页无需这个依赖。
+
+只允许单页静态读取和同一服务内的安全跳转。域名由 Tor 客户端处理。失败时停止，不尝试直连、公共 DNS、浏览器渲染或批量抓取。UD 不启动 Tor，也无法确认所填端口由哪个程序提供。网页地址和正文仍可能进入模型请求及会话记录，请勿输入敏感信息。[实现和离线测试](TOR-DESIGN.md)
+
 ## 安装与复验
 
 开发版使用 Node 24 和 Pi 1.10.0。主解释器需有 urllib3 2.x、certifi、lxml、Pillow 和 playwright。PDF 解释器需有 pypdf。如同一个环境已经包含全部依赖，安装时可省略第二个解释器参数。浏览器使用匹配当前 Playwright 版本的 Firefox。源码不含本机配置，安装器在用户 Pi 目录保存解释器与导出位置，并备份已更改的旧文件。

@@ -28,8 +28,8 @@ jobs:
       - run: npm run check
         working-directory: cli
       - run: node --test pi-web/extension.test.mts
-      - run: 'python -m pip install --only-binary=:all: certifi==2026.4.22 urllib3==2.6.3 lxml==6.1.0'
-      - run: python -B -m unittest test_retrieval test_web test_github test_discovery
+      - run: 'python -m pip install --only-binary=:all: certifi==2026.4.22 urllib3==2.6.3 PySocks==1.7.1 lxml==6.1.0'
+      - run: python -B -m unittest test_retrieval test_web test_tor test_github test_discovery
         working-directory: pi-web
       - run: python -B -m unittest test_re_triage
         working-directory: pi-ud

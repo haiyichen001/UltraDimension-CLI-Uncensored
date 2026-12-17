@@ -30,6 +30,7 @@ const files = new Map(
   [
     "package.json",
     "network.py",
+    "tor.py",
     "retrieval.py",
     "github_public.py",
     "discovery.py",

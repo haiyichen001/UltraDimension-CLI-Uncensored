@@ -144,6 +144,7 @@ def html_parts(tree, url, scope="", row="", fields=""):
     )
     published = first("//meta[@property='article:published_time']/@content") or first("//time/@datetime")
     base = urljoin(url, first("//base/@href"))
+    onion_host = urlsplit(url).hostname or ""
     for node in tree.xpath(
         "//script|//style|//noscript|//template|//svg|//iframe|//canvas|//form|//comment()|//*[@hidden or @aria-hidden='true']"
     ):
@@ -182,7 +183,9 @@ def html_parts(tree, url, scope="", row="", fields=""):
             ):
                 continue
             try:
-                target = clean_url(urljoin(base, href))
+                dest = urljoin(base, href)
+                same_service = onion_host.endswith(".onion") and urlsplit(dest).hostname == onion_host
+                target = clean_url(dest, allow_onion=same_service)
             except (ValueError, UnicodeError):
                 continue
             if target != url:
@@ -428,8 +431,10 @@ def missing_page(title, text=""):
     )
 
 
-def read(url, selector="", page=1, render=False, check=None, row="", fields=""):
-    r = require_ok(request(url, check=check, pdf=not check, timeout=5 if check else 16))
+def read(url, selector="", page=1, render=False, check=None, row="", fields="", *, allow_onion=False):
+    r = require_ok(request(url, check=check, pdf=not check, timeout=5 if check else 16,
+                           allow_onion=allow_onion and not render and not check))
+    onion = (urlsplit(r.url).hostname or "").endswith(".onion")
     is_html = "html" in r.headers.get("content-type", "").lower()
     if not is_html and (row or fields or selector):
         raise WebError("按选择器提取只用于 HTML 页面")
@@ -439,11 +444,12 @@ def read(url, selector="", page=1, render=False, check=None, row="", fields=""):
         try:
             item = document(r, selector, page, row=row, fields=fields)
         except WebError as e:
-            if check or not is_html or not str(e).startswith("没有提取"):
+            if onion or check or not is_html or not str(e).startswith("没有提取"):
                 raise
         else:
             if (
                 check
+                or onion
                 or not is_html
                 or item.get("sourceFile")
                 or selector
