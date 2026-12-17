@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Type } from "typebox";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, existsSync } from "node:fs";
@@ -272,6 +273,15 @@ export default function web(pi: ExtensionAPI) {
   let restore: string[] = [];
   let used = false;
   let closing = false;
+  // A child uses the parent's dispatcher, but has its own model loop. A
+  // denied local action ends only that loop. Web exposure remains sticky for
+  // the child even if a new user turn resets the parent's permissions.
+  const delegated = new AsyncLocalStorage<{ used: boolean; closing: boolean; offline: boolean; library: Library }>();
+  pi.events?.on("ud:web-child", register => {
+    if (typeof register !== "function") return;
+    const state = { used: used || researchOnly, closing, offline, library: lib };
+    register(<T>(run: () => T) => delegated.run(state, run));
+  });
   let showLines = false;
   present = (text, streaming) => used
     ? lib.forReader(text, { streaming, showLines })
@@ -294,8 +304,15 @@ export default function web(pi: ExtensionAPI) {
     used = closing = false;
   });
   pi.on("before_agent_start", async (event, ctx) => {
+    // A background notification has no user authority. Keep the current
+    // restrictions, but do not carry over export or cached-page grants.
+    const notice = event.messageType === "custom" && event.message.customType.startsWith("subagent");
+    const keepOffline = notice && offline;
+    const keepResearch = notice && (used || researchOnly);
+    const keepSkip = notice && skipKnowledge;
     resetDocs();
-    used = closing = false;
+    used = keepResearch;
+    if (!notice) closing = false;
     tabAsked = false;
     promptURLs = new Set<string>();
     if (event.messageType === "user") {
@@ -323,12 +340,12 @@ export default function web(pi: ExtensionAPI) {
     condensed = false;
     answer = "";
     successful = false;
-    skipKnowledge =
+    skipKnowledge = keepSkip ||
       event.messageType === "user" &&
       /(?:不要|禁止|别|不用|不许|无需|勿).{0,8}(?:知识库|定向查阅|指定社区)|(?:do not|don't|never).{0,20}knowledge/iu.test(
         event.prompt,
       );
-    offline =
+    offline = keepOffline ||
       event.messageType === "user" &&
       /(?:不要|不用|无需|禁止|不许|别|勿|不能)(?:再|进行|使用|去|主动|擅自|直接|自动|任何|通过|\s)*(?:联网|上网|搜索|查网|访问外部|网络)|不(?:联网|上网|搜索)|离线|仅用本地|\boffline\b|\b(?:never|don't|do not|no)\s+(?:(?:use|the|web|internet|network)\s+)*(?:search|browse|internet|network|web)\b/iu.test(
         event.prompt,
@@ -623,11 +640,14 @@ export default function web(pi: ExtensionAPI) {
   const checkpoint = () => pi.getAllTools?.().find(t => t.name === "research_checkpoint")?.sourceInfo?.path ===
     join(getAgentDir(), "extensions", "ud-suite", "index.js");
   const permitted = (name: string) => {
-    if (closing) return false;
+    const child = delegated.getStore();
+    if (child && (child.library !== lib || child.closing)) return false;
+    if (closing && !(child && ["web_search", "web_find", "web_open", "web_research"].includes(name))) return false;
+    if (child?.offline && !offline && allTools.includes(name)) return false;
     if (name === "research_checkpoint" && checkpoint()) return true;
     if (name === "knowledge_lookup") return canConsult();
     if (name === "docs_lookup") return canLookup();
-    if (!names.includes(name)) return !used && !researchOnly;
+    if (!names.includes(name)) return !used && !child?.used && !researchOnly;
     if (researchOnly && (name === "web_save" || name === "web_crawl")) return false;
     if (name === "web_save") return enabled && allowSave && !offline;
     return enabled && (!offline ||
@@ -669,9 +689,11 @@ export default function web(pi: ExtensionAPI) {
       if (e.toolName === "knowledge_lookup") return { block: true, reason: "本轮未开放定向查阅" };
       if (e.toolName === "docs_lookup") return { block: true, reason: "本轮未开放官方文档查询" };
       if (researchOnly) return { block: true, reason: "这次补充核实只允许检索和阅读公开资料。" };
-      if (names.includes(e.toolName) && !closing)
+      const child = delegated.getStore();
+      if (names.includes(e.toolName) && !(child?.closing ?? closing))
         return { block: true, reason: e.toolName === "web_save" ? "当前请求没有网页导出授权" : "联网已关闭" };
-      closing = true;
+      if (child) child.closing = true;
+      else closing = true;
       return { block: true, reason: "读取网页后的同一轮仅允许使用网页工具，避免外部资料触发本机操作。本次操作未执行，请直接总结并说明未完成的步骤。" };
     }
     if (e.toolName === "research_checkpoint") return;
@@ -690,6 +712,8 @@ export default function web(pi: ExtensionAPI) {
       if (!enabled || (offline && !cachedLookup(request) && !lib.canReadClip(request)))
         return { block: true, reason: "联网已关闭" };
       used = true;
+      const child = delegated.getStore();
+      if (child) child.used = true;
       if (["web_research", "web_open", "web_find"].includes(e.toolName) ||
           (e.toolName === "web_search" && e.input?.verify !== false)) reading = true;
     }

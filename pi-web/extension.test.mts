@@ -36,7 +36,9 @@ test("Pi Web 事件及权限", async (t) => {
   const ctx = { mode: "rpc", ui: { notify: (x: string) => notices.push(x) } };
   const done = { entries: [], outcome: "completed", context: { pendingMessages: [] }, continue: false };
   let active = ["web_search", "web_open", "web_find", "web_research", "docs_lookup"];
+  const bus = new Map<string, Function>();
   install({
+    events: { on: (key: string, fn: Function) => bus.set(key, fn) },
     on: (name: string, fn: Function) => {
       handlers[name] = fn;
     },
@@ -223,6 +225,40 @@ test("Pi Web 事件及权限", async (t) => {
     handlers.tool_call({ toolName: "web_open" });
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
     assert.ok(handlers.tool_call({ toolName: "edit" }).block);
+  });
+  await t.test("主会话拒绝读文件后，独立子任务仍能查网页，不能绕过本机限制和禁网", async () => {
+    await start("核对资料");
+    const spawn = () => {
+      let scope = <T,>(action: () => T) => action();
+      bus.get("ud:web-child")?.((run: typeof scope) => { scope = run; });
+      return scope;
+    };
+    const left = spawn(), right = spawn();
+    const call = (toolName: string) => handlers.tool_call({ toolName, input: {} });
+    const visible = () => handlers.before_provider_request({payload: {tools: ["web_find","edit"]}})?.tools ?? [];
+    assert.equal(left(() => call("web_open")), undefined);
+    assert.ok(call("read").block);
+    assert.deepEqual(visible(), []);
+    await Promise.all([
+      left(async () => { await Promise.resolve(); assert.ok(call("edit").block); assert.deepEqual(visible(), []); }),
+      right(async () => { await Promise.resolve(); assert.deepEqual(visible(), ["web_find"]); assert.equal(call("web_find"), undefined); }),
+    ]);
+    assert.deepEqual(visible(), []);
+    await start("不要联网，处理本地文件");
+    assert.equal(call("edit"), undefined);
+    assert.ok(right(() => call("web_find")).block);
+    assert.ok(right(() => call("read")).block);
+    const wake = () => handlers.before_agent_start({ messageType: "custom",
+      message: { customType: "subagent-incremental-child-notify" }, systemPromptOptions: { sections: {} } });
+    await wake();
+    assert.ok(call("web_search").block);
+    assert.equal(call("read"), undefined);
+    await start("查询网页");
+    assert.equal(call("web_open"), undefined);
+    await wake();
+    assert.ok(call("read").block);
+    await start("查看本机文件");
+    assert.equal(call("read"), undefined);
   });
   await t.test("明确禁止联网时本轮工具都不查询", async () => {
     start("检查代码，不要联网");

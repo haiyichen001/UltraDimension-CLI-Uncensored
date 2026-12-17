@@ -173,6 +173,16 @@ test("保留可见片段供续答，单次打印完整结果，关闭续做时�
   assert.equal(partial.stdout, "");
   assert.match(partial.stderr, /已暂停.*输出上限/);
 });
+test("截断后续答为空，保留可见片段并标明未完成，不重试第三次", () => {
+  const result = run(question, [], false, false, ["@limitText", "@empty", "不应执行"]);
+  assert.equal(result.requests.length, 2);
+  const last = result.events.findLast(e => e.type === "message_end" && e.message.role === "assistant").message;
+  assert.equal(last.stopReason, "error");
+  assert.match(last.errorMessage, /未完成/);
+  assert.match(JSON.stringify(last.content), /已核对 QX-/);
+  assert.doesNotMatch(JSON.stringify(last.content), /UNFINISHED_REASONING/);
+});
+
 test("截断不扩大操作权限，工具成功也不会重置续做次数", () => {
   const restricted = run("分析远程部署需要的条件。", [], false, true, ["@limit", "当前缺少必要信息。"]);
   assert.equal(restricted.requests.length, 2);

@@ -38,6 +38,8 @@ const transport=async (input,init)=>{
   } else if(names.includes("submit_evidence_semantic_assessment")) {
     action=["submit_evidence_semantic_assessment",{decision:"supported",confidence:1,issues:[]}];
   } else if(child && body.messages.at(-1)?.role==="user") action="CHILD_"+child[1];
+  else if(last.includes("上次生成未完成") && body.messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes("CHILD_BLUE")))
+    action="CHILD_RECOVERED";
   else if(probe) {
     if(body.messages.at(-1).role==="tool") action="OBSERVED "+last.slice(0,500);
     else action={
@@ -57,6 +59,7 @@ const transport=async (input,init)=>{
   const markers=["HISTORY_UD","INSTRUCTIONS_UD","SKILL_UD","BROKEN_ARGUMENTS"].filter(token=>history.includes(token));
   const system=body.messages.filter(m=>m.role==="system").map(m=>m.content).join("\n");
   appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({names,recalled,resumed,markers,
+    receivedChildren:history.includes('CHILD_RED') && history.includes('CHILD_BLUE'),
     editListed:/^- edit:/m.test(system),editEnabled:system.includes("编辑文件已启用"),
     model:body.model,effort:body.reasoning_effort,limit:body.max_tokens??body.max_completion_tokens,
     reply:tool?calls[0][0]:action})+"\n");
@@ -78,6 +81,8 @@ const transport=async (input,init)=>{
       await delay(20);
     appendFileSync(process.env.UD_TEST_TRACE,JSON.stringify({reply:"DONE_"+child[1]})+"\n");
   }
+  if (action==="CHILD_RED" && last.includes("TEST_LONG_NOTICE"))
+    action+="\nError: EXAMPLE\n"+"段落".repeat(900)+"END_LONG_NOTICE";
   const delta=tool ? {role:"assistant",tool_calls:calls.map(([name,args],index)=>({index,id:"call_"+(++serial),type:"function",
     function:{name,arguments:JSON.stringify(args)}}))} : {role:"assistant",content:action};
   const chunk=(delta,reason)=>"data: "+JSON.stringify({id:"chatcmpl-ud-"+serial,object:"chat.completion.chunk",

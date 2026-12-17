@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diagnostics, errorCommand, errorReport, formatReport, modelTag } from "../errors.mjs";
+import { reduceReasoning } from "../output.ts";
 import { childOutput, resolveCall, toolContract } from "../runtime.mjs";
 
 // All writes go to test-owned temporary directories.
@@ -48,22 +49,50 @@ test("delegated reasoning can only finish once without tools, partial batches ne
   const ctx = {hasPendingMessages:()=>false};
   const message = {role:"assistant", stopReason:"length", content:[{type:"thinking"}]};
   let enabled = false;
-  childOutput({on:(key,handler)=>hooks[key]=handler,getActiveTools:()=>["read"]},()=>enabled);
+  childOutput({on:(key,handler)=>hooks[key]=handler,getActiveTools:()=>["read"]},()=>enabled,reduceReasoning);
   hooks.message_end({message});
-  assert.equal(hooks.agent_before_settle(event,ctx),undefined);
+  assert.equal(hooks.turn_end(event,ctx),undefined);
   enabled = true;
-  assert.equal(hooks.agent_before_settle(event,{...ctx,signal:AbortSignal.abort()}),undefined);
-  assert.equal(hooks.agent_before_settle(event,ctx).continue,true);
+  assert.equal(hooks.turn_end(event,{...ctx,signal:AbortSignal.abort()}),undefined);
+  assert.equal(hooks.turn_end(event,ctx).continue,true);
   assert.deepEqual(hooks.before_provider_request({payload:{tools:["read"],tool_choice:"required"}}),{});
   assert.equal(hooks.tool_call().block,true);
   hooks.message_end({message});
-  assert.equal(hooks.agent_before_settle(event,ctx),undefined);
+  assert.equal(hooks.turn_end(event,ctx),undefined);
   hooks.agent_settled();
   assert.equal(hooks.tool_call(),undefined);
   const partial = hooks.message_end({message:{...message,stopReason:"toolUse",content:[
     {type:"toolCall",name:"read"},{type:"toolCall",argumentsError:"incomplete"}]}});
   assert.equal(partial.message.stopReason,"error");
   assert.deepEqual(partial.message.content,[]);
+});
+
+test("a child gets one text-only recovery for a partial or empty reply", () => {
+  const hooks = {};
+  childOutput({on:(key,handler)=>hooks[key]=handler,getActiveTools:()=>["read"]},()=>true,reduceReasoning);
+  const event = {outcome:"completed", entries:[], context:{pendingMessages:[]}};
+  const ctx = {hasPendingMessages:()=>false, model:{reasoning:true}};
+  const payload = {tools:["read"], reasoning_effort:"xhigh"};
+  const send = (stopReason, content) => hooks.message_end({message:{role:"assistant", stopReason, content}});
+  for (const [reason, content] of [["length", [{type:"text",text:"已有部分结论"}]], ["stop", []]]) {
+    hooks.before_agent_start();
+    send(reason,content);
+    assert.equal(hooks.turn_end(event,ctx)?.continue,true);
+    assert.deepEqual(hooks.before_provider_request({payload},ctx), {reasoning_effort:"medium"});
+    assert.equal(payload.reasoning_effort,"xhigh");
+    assert.equal(hooks.tool_call().terminate,true);
+    const end=send("stop",[]);
+    assert.equal(end.message.stopReason,"error");
+    if(content.length) assert.match(end.message.content[0].text,/已有部分结论/);
+    assert.equal(hooks.turn_end(event,ctx),undefined);
+    hooks.agent_settled();
+    assert.equal(hooks.before_provider_request({payload},ctx),undefined);
+  }
+  for(const reason of ["aborted","error","stop"]) {
+    hooks.before_agent_start();
+    send(reason,[{type:"text",text:"正文"}]);
+    assert.equal(hooks.turn_end(event,ctx),undefined);
+  }
 });
 
 test("only bounded diagnostic fields survive storage and reporting", t => {
