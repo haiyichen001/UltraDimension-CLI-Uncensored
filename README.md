@@ -195,6 +195,14 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
+<summary>3.19.0 更新 · 可选的 Tor 单页读取</summary>
+
+- Pi Web 支持通过已有的本机 Tor 客户端读取 v3 onion 静态网页，默认关闭。[使用说明与限制](pi-web/README.md#可选的-tor-单页读取)
+- 地址校验失败、跨站跳转或 Tor 连接失败时停止请求。普通网页继续使用原有的公网地址检查。
+
+</details>
+
+<details>
 <summary>3.18.2 更新 · 并行审查、补查和验收</summary>
 
 - 审查员默认用独立上下文，只能使用允许的只读工具。委派时请写清范围和验收标准。并行工作用 `tasks`，有前后依赖的步骤用 `chain`。

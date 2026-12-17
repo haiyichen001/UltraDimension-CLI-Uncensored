@@ -12,7 +12,7 @@ export function web([action, ...args]) {
     const env = join(home, "web-python");
     const python = join(env, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
     run("uv", ["venv", "--allow-existing", "--python", "3.12", env]);
-    run("uv", ["pip", "install", "--python", python, "urllib3>=2,<3", "certifi", "lxml>=5,<8",
+    run("uv", ["pip", "install", "--python", python, "urllib3[socks]>=2,<3", "certifi", "lxml>=5,<8",
       "playwright>=1.55,<2", "pypdf>=6,<9", "Pillow>=11,<14", "PyYAML>=6,<7", "av>=15,<20",
       ...(process.platform === "win32" ? ["uiautomation==2.0.29"] : [])]);
     run(python, ["-I","-m","playwright","install","firefox"]);

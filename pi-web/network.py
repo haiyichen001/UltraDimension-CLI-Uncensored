@@ -1,4 +1,4 @@
-"""Public HTTP(S) only. Resolve once per hop and connect to that exact IP."""
+"""Pin public requests to validated IPs. Keep explicit onion reads on a separate transport."""
 
 import ipaddress
 import json
@@ -18,6 +18,7 @@ from urllib.request import getproxies
 
 import certifi
 import urllib3
+import tor
 
 AGENT = "PiWeb/1.0"
 MAX_BYTES = 12 * 1024 * 1024
@@ -66,7 +67,7 @@ class Throttled(WebError):
         self.retry = retry
 
 
-def clean_url(value):
+def clean_url(value, *, allow_onion=False):
     value = str(value).strip()
     if (
         not value
@@ -85,6 +86,13 @@ def clean_url(value):
     host = u.hostname.lower().rstrip(".").encode("idna").decode()
     if ":" in host:
         host = "[" + str(ipaddress.IPv6Address(host)) + "]"
+    elif allow_onion and host.endswith(".onion"):
+        if host != u.hostname.rstrip(".") or not u.netloc.isascii():
+            raise WebError("onion 地址仅支持 ASCII 字符")
+        try:
+            tor.onion_decode(host)
+        except tor.TorError as exc:
+            raise WebError("无效的 v3 onion 地址，请检查域名和校验和") from exc
     elif not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", host) or host.endswith(
         (".internal", ".local", ".localhost", ".home.arpa", ".onion")
     ):
@@ -242,19 +250,44 @@ def limited_body(response, limit):
     return bytes(data)
 
 
+def public_addresses(u, body, single):
+    tunnel = local_proxy(u.hostname) if u.scheme == "https" else None
+    fallback = (tunnel and body is None and os.environ.get("PI_WEB_DOH") != "0"
+                and not re.fullmatch(r"[\d.]+", u.hostname) and ":" not in u.hostname)
+    # This fixed provider has unstable system DNS in some networks. Select the resolver
+    # before resolving, validate every answer, and never retry a denied address.
+    if fallback and u.hostname == "html.duckduckgo.com" and u.path == "/html/" and single:
+        try:
+            ips = alternate_ips(u.hostname, tunnel)
+        except (OSError, urllib3.exceptions.HTTPError):
+            ips = public_ips(u.hostname)
+        fallback = False
+    else:
+        ips = public_ips(u.hostname)
+    return ips, tunnel, fallback
+
+
 def request(
-    url, *, limit=MAX_BYTES, check=None, exa=None, single=False, timeout=16, pdf=False, exa_key=None
+    url, *, limit=MAX_BYTES, check=None, exa=None, single=False, timeout=16, pdf=False, exa_key=None,
+    allow_onion=False,
 ):
     """Only the fixed search provider can receive a POST. No cookies or remote proxies."""
     previous = set()
+    onion = None
     for _ in range(7):
-        url = clean_url(url)
+        # Only the initial, explicit GET can select Tor. Later hops cannot
+        # enter or leave that transport, change service, or downgrade TLS.
+        url = clean_url(url, allow_onion=allow_onion and exa is None and (not previous or bool(onion)))
+        u = urlsplit(url)
+        if onion and (u.hostname != onion.hostname or (onion.scheme == "https" and u.scheme != "https")):
+            raise WebError("不能从 onion 服务跳转到其他主机或降级 HTTPS")
+        if u.hostname.endswith(".onion"):
+            onion = u
         if url in previous:
             raise WebError("重定向循环")
         previous.add(url)
         if check:
             check(url)
-        u = urlsplit(url)
         headers = {
             "Host": u.netloc,
             "Accept": "*/*",
@@ -282,23 +315,19 @@ def request(
         if wait and os.environ.get("PI_WEB_REFRESH") != "1":
             raise WebError(f"{u.hostname} 要求验证，未重复访问，{wait} 秒后可重试")
         secure = u.scheme == "https"
-        tunnel = local_proxy(u.hostname) if secure else None
-        fallback = (tunnel and body is None and os.environ.get("PI_WEB_DOH") != "0"
-                    and not re.fullmatch(r"[\d.]+", u.hostname) and ":" not in u.hostname)
-        # This fixed provider has unstable system DNS in some networks. Select the resolver
-        # before resolving, validate every answer, and never retry a denied address.
-        if fallback and u.hostname == "html.duckduckgo.com" and u.path == "/html/" and single:
-            try:
-                ips = alternate_ips(u.hostname, tunnel)
-            except (OSError, urllib3.exceptions.HTTPError):
-                ips = public_ips(u.hostname)
-            fallback = False
+        if onion:
+            routes, fallback = [(None, None)], False
         else:
-            ips = public_ips(u.hostname)
-        routes = ([(ips[0], tunnel)] if tunnel else []) + [(ip, None) for ip in ips[:2]]
+            ips, tunnel, fallback = public_addresses(u, body, single)
+            routes = ([(ips[0], tunnel)] if tunnel else []) + [(ip, None) for ip in ips[:2]]
         errors = []
         for i, (ip, via) in enumerate(routes):
-            if via:
+            if onion:
+                try:
+                    pool = tor.connection_pool(url, TLS)
+                except tor.TorError as exc:
+                    raise WebError(str(exc)) from exc
+            elif via:
                 pool = proxy_pool(via, u.hostname, ip)
             else:
                 pool = (
@@ -342,6 +371,8 @@ def request(
                 finally:
                     res.close()
             except (OSError, urllib3.exceptions.HTTPError) as exc:
+                if onion:
+                    raise WebError(f"Tor 连接失败（{type(exc).__name__}），请检查本机 Tor 客户端") from exc
                 errors.append(("本地代理" if via else "直连") + " " + type(exc).__name__)
                 # Retry connection failures only. Never retry an HTTP denial,
                 # private DNS result, redirect or provider POST through DoH.
