@@ -3,7 +3,7 @@ import { CustomEditor, getMarkdownTheme, type ExtensionAPI, type ExtensionContex
 import { Markdown, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 import {
   actionBorder, clean, clip, commandMenu, editorBorder, elapsedTime, hideSkillWarnings,
-  nativeSelectorOpen, removeToggleStatus, retireDraft, split, taskNotice, welcome, withTaskNotice, workingFrames, type SessionInfo,
+  nativeSelectorOpen, removeToggleStatus, retireDraft, split, styleSummary, taskNotice, welcome, withTaskNotice, workingFrames, type SessionInfo,
 } from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
@@ -128,6 +128,7 @@ export default function ui(pi: ExtensionAPI) {
             run?.tick();
           }
           if (!process.argv.includes("--verbose")) hideSkillWarnings(tui.children, this);
+          styleSummary(tui.children, this, ctx.ui.theme);
           if (firstFrame) {
             firstFrame = false;
             titles.show(ctx);

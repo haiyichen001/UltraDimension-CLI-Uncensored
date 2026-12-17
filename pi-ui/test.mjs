@@ -1142,6 +1142,34 @@ test("command menu localizes labels without changing completion values or file a
   assert.deepEqual((await get("/custom ")).items,[{value:"a",label:"a"}]);
 });
 
+test("live and restored compaction summaries keep mouse and keyboard expansion", async t => {
+  await agentUI(t);
+  const {styleSummary} = await import("./layout.ts");
+  const {CompactionSummaryMessageComponent} = await import("@earendil-works/pi-coding-agent");
+  for (const resumed of [true,false]) {
+    const doc = new Container(), head = new Container(), chat = new Container(), banner = new Text("UD");
+    head.addChild(banner);
+    for (const part of [head,new Container(),chat]) doc.addChild(part);
+    const row = new CompactionSummaryMessageComponent({summary:"保留的摘要",tokensBefore:98000});
+    const transcript = Array.from({length:12},()=>new Text("历史记录"));
+    if (!resumed) for (const item of transcript) chat.addChild(item);
+    chat.addChild(new Spacer(1));
+    chat.addChild(row);
+    if (resumed) for (const item of transcript) chat.addChild(item);
+    chat.addChild(new Spacer(1));
+    chat.addChild(new Text(resumed ? "Session compacted 2 times" : "保留用量",1,0));
+    const count = chat.children.length;
+    for (let i=0;i<3;i++) styleSummary([doc],banner,{fg:(_,s)=>s});
+    assert.equal(chat.children.length,count-(resumed?2:0));
+    assert.deepEqual(row.render(80),[" 已整理较早的对话  Ctrl+O 查看摘要"]);
+    assert.ok(visibleWidth(row.render(10)[0])<=10);
+    assert.equal(row.handleMouse({type:"click",button:"left",x:2,y:0,screenX:2,screenY:4,width:80}).handled,true);
+    assert.match(row.render(80).map(plain).join(""),/保留的摘要/);
+    row.setExpanded(false);
+    assert.equal(row.render(80).length,1);
+  }
+});
+
 test("only the matching toggle notice at the tail of the current Pi chat is removed", () => {
   const doc = new Container(), head = new Container(), chat = new Container(), banner = new Text("UD");
   head.addChild(banner);
