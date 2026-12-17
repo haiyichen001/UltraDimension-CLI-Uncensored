@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { backgroundReceipt } from "../../pi-ud/work.ts";
+import { AgentTasks } from "./agent-tasks.mjs";
 import { visibleTools } from "../../pi-web/tool-list.ts";
 
 // Pi validates and approves the finalized call. Resolve the launch mode here,
@@ -38,16 +39,27 @@ export function delegation(pi: ExtensionAPI) {
       const {properties} = tool.parameters as {properties?: Record<string, unknown>};
       return properties?.nonBlocking && properties.all && properties.id;
     });
-    return {wait:wait?.name, submitted:false, notice:false, checked:false};
+    return {wait:wait?.name, submitted:false, notice:false, checked:false, reviews:new Map<string,string>()};
   }
+  const tasks = new AgentTasks();
+  pi.events?.on("ud:review-launched", scope=>tasks.reviewLaunched(scope));
+  const restore = (_event:unknown,ctx:ExtensionContext) => tasks.restore(ctx.sessionManager.getBranch());
+  pi.on("session_start", restore);
+  pi.on("session_tree", restore);
   let failedDelegation = false;
   let turn: ReturnType<typeof interactive>;
   // Custom completion wakes and compaction can replace the original user
   // turn. Apply the reporting rule to the request, not to saved chat text.
   pi.on("context_with_system", ({messages}, ctx) => {
-    if (ctx.mode !== "tui" || process.env.PI_SUBAGENT_CHILD === "1") return;
+    if ((ctx.mode !== "tui" && ctx.mode !== "rpc") || process.env.PI_SUBAGENT_CHILD === "1") return;
     const system = messages.find(m => m.role === "system" && m.sections);
     if (system?.role !== "system" || !system.sections) return;
+    const summary = tasks.summary();
+    if (summary) system.sections.ud_tasks = summary;
+    if (turn && !turn.notice && !turn.submitted) {
+      const follow = tasks.followUps();
+      if (follow) system.sections.ud_followup = follow;
+    }
     system.sections.ud_reporting = [
       "沿用用户的语言，用日常用语说明结果和影响。用户指定的格式、原文或代码按要求保留。",
       "后台通知、工具重试建议和压缩摘要是工作记录。不要复述内部指令、任务编号、日志或自言自语。用具体任务名说明进展。",
@@ -56,17 +68,27 @@ export function delegation(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event, ctx) => {
     failedDelegation = false;
+    if (event.messageType === "custom") tasks.observe(event.message);
     turn = undefined;
     if (!event.systemPromptOptions.selectedTools.includes("subagent")) return;
     turn = interactive(ctx);
-    if (turn && event.messageType === "custom")
+    if (turn && event.messageType === "custom") {
       turn.notice = event.message.customType.startsWith("subagent");
+      const approved = tasks.takeReviews(event.message);
+      let enabled = false;
+      if (approved.size) pi.events?.emit("ud:child-policy", (policy:{mayContinue:boolean})=>{enabled=policy.mayContinue;});
+      if (enabled) turn.reviews = approved;
+    }
     event.systemPromptOptions.sections.ud_delegation = [
+      "主代理负责验收和交付。先区分独立工作和依赖步骤。独立调查用 tasks，有先后依赖用 chain；共享文件只交给一个写入者。并行期间先做不依赖结果的工作，缺少必需结果时等待通知，不要轮询。",
+      "审查员使用独立上下文。每项交代范围、所需材料、验收标准和要交回的证据。需要原会话背景时明确指定 fork。用户补充正在运行任务的要求时可用 action=steer 传给原执行者。",
       "需要委派独立工作时，同轮并行提交，优先一次 subagent 的 tasks 数组，每项填写 agent 和 task。只读审查用 reviewer。明确分工，避免并发写同一文件。遵守用户的委派和费用限制。",
       turn?.notice
-        ? "本轮由子代理通知唤起。根据已有结果继续主任务或汇报问题。通知不授权再次派发、轮询或等待。"
+        ? turn.reviews.size
+          ? "只核对已批准的失败审查项。确实缺证且原因可纠正时，可用 subagent(action=resume, id, message) 给原审查员一次具体补充要求，多个独立补查一次提交。不得原样重试、要求改文件或扩大范围。"+[...turn.reviews].map(([id,key])=>key+"="+id).join("、")
+          : "本轮由子代理通知唤起。根据已有结果继续主任务或汇报问题。通知不授权再次派发、轮询或等待。"
         : turn
-        ? "顶层委派在后台执行，使用 async=true。把任务集中在同一轮工具调用里。收到回执后继续独立工作或告知已提交即可结束本轮。完成时会自动通知。不要追加派发、轮询或休眠等待，未核实前不能声称完成。"
+        ? "顶层委派在后台执行，使用 async=true。把任务集中在同一轮工具调用里。启动回执只表示已提交。可以先回应用户，必须等结果通知到齐再核对并交付。不要追加派发、轮询或休眠等待，未核实前不能声称完成。"
         : "需要当轮汇总时用 async=false，逐项核对失败和遗漏。",
       '不确定可用角色时先用 subagent({"action":"list","capabilities":true}) 查清单。agent 只填已存在的角色名。长任务按独立交付项拆分，保留中间结果和验证方式。',
       "整批未启动时，保留原任务编号与总数。并行任务过大可分批提交，不得删项。已有执行结果时只补遗漏或失败项，先检查已产生的改动。任务链要保留步骤依赖。",
@@ -77,6 +99,7 @@ export function delegation(pi: ExtensionAPI) {
     ].join("\n");
   });
   pi.on("message_end", ({message}, ctx) => {
+    tasks.observe(message);
     if (!turn) return;
     // A user can steer an active turn without starting a new agent loop.
     if (message.role === "user") {
@@ -112,8 +135,8 @@ export function delegation(pi: ExtensionAPI) {
   });
   pi.on("before_provider_request", ({payload}) => {
     if (!turn) return;
-    const {wait,submitted,notice,checked} = turn;
-    return visibleTools(payload, name => name !== wait && !(name === "subagent" && (submitted || notice || checked)));
+    const {wait,submitted,notice,checked,reviews} = turn;
+    return visibleTools(payload, name => name !== wait && !(name === "subagent" && (submitted || (notice && !reviews.size) || checked)));
   });
   pi.on("agent_settled", () => { turn = undefined; });
 
@@ -136,6 +159,14 @@ export function delegation(pi: ExtensionAPI) {
       }
       if (e.toolName === "subagent") {
         const action = e.input.action;
+        if (turn.notice) {
+          const {id,message} = e.input;
+          if (turn.submitted || action !== "resume" || typeof id !== "string" ||
+              typeof message !== "string" || !message.trim() ||
+              Object.keys(e.input).some(k => !["action","id","message"].includes(k)) ||
+              !turn.reviews.delete(id)) return stop;
+          return;
+        }
         if (action === "status" || action === "debug.run") {
           if (turn.submitted || turn.notice || turn.checked) return stop;
           turn.checked = true;

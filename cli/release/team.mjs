@@ -20,6 +20,7 @@ function wireResearchApprovals(source, replace) {
       declaration + `const udPrepare = (key, childParams) => ${build};
         const udResearch = researchApprovals({
           prepare:udPrepare, cwd:${cwd}, agents:workflowAgents,
+          onReview:scope=>deps.pi.events?.emit("ud:review-launched", scope),
           eligible:publicWorkflowLaunch?.source === "structured" && !delegatedWorkflowPermit &&
             !deps.config.worktree && !workflowChildDefaults.worktree && !workflowChildDefaults.output,
           describe:(key, request, agent) => workflowChildLaunchArgs(${id}, key, request, agent, ${cwd}, discoverWorkflowAgents),
@@ -287,6 +288,10 @@ export async function resolveWorkflowChatProgress(input) {`);
       replace("hooks: capturedHooks.hooks,", "hooks: parentHooks(input, toolPlan, capturedHooks.hooks, extensionPaths),");
     }],
     ["src/runs/foreground/subagent-executor.js", (source, replace) => {
+      // A failed sibling is evidence, not the dependency barrier. Queue
+      // its notice for the parent. Pauses can still need immediate input.
+      replace("const triggerTurn = incrementalChildCompletionTriggersTurn(notification, requestParams.scheduleOrigin);",
+        'const triggerTurn = !(notification.workflowRunning && notification.outcome === "failed") && incrementalChildCompletionTriggersTurn(notification, requestParams.scheduleOrigin);');
       replace("details: { childKey: notification.childKey, outcome: notification.outcome }",
         "details: { workflowRunId: notification.workflowRunId, childKey: notification.childKey, outcome: notification.outcome }");
       replace("const chatProgressResult = resolveWorkflowChatProgress(", "const chatProgressResult = await resolveWorkflowChatProgress(");
