@@ -23,12 +23,15 @@ export function agentPageSize(rows) {
   return Math.max(1, (rows ?? 40) - 10);
 }
 
-// A batch can have both a workflow entry and individual live agents. Keep
-// their real keys for selection and inspection, without counting the batch
-// itself as another agent or drawing its checklist a second time.
+// Keep the selectable workflow summary and the actual agent tree. Phases
+// and projected step rows are a second rendering of the same work. Only
+// strip them from the dock, leaving the inspector's source data intact.
 export function agentRoster(entries) {
-  const parents = new Set(entries.filter(e => e.parentKey && !e.workflowWrapper).map(e => e.parentKey));
-  return entries.filter(e => !e.workflowWrapper || !parents.has(e.key) || e.nestedChildren?.length);
+  return entries.map(entry => entry.workflowWrapper ? {
+    ...entry,
+    workflowRows: [],
+    workflowChecklist: entry.workflowChecklist && { ...entry.workflowChecklist, phases: [] },
+  } : entry);
 }
 
 export function agentHeader(theme, width, count, {folded, focused, range, editing}) {
