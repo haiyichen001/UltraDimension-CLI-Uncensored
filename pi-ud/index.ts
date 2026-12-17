@@ -72,6 +72,7 @@ type Turn = {
   greeting?: boolean;
   pendingOutput?: { issue: Assessment; text: string; thinking: boolean; tools: boolean };
   reduceThinking?: boolean;
+  recoveryPrefix?: string;
   phase: string;
   startEntry: string | null;
   compactions: number;
@@ -179,6 +180,7 @@ export default async function init(pi: ExtensionAPI) {
   const canLog = (ctx: ExtensionContext) => !!ctx.sessionManager.getSessionFile() && !pi.getFlag("ud-eval");
   let removeFatalHook: (() => void) | undefined;
   let removeUiHook: (() => void) | undefined;
+  let removeChildHook: (() => void) | undefined;
   function report(ctx: ExtensionContext, scope: string, detail?: unknown,
                   fields: { tool?: string; status?: number; reason?: string } = {}) {
     if (!canLog(ctx)) return;
@@ -225,6 +227,14 @@ export default async function init(pi: ExtensionAPI) {
     mode = isProfile(flag) ? flag : "auto";
     review = pi.getFlag("ud-review") !== "off";
     autoContinue = pi.getFlag("ud-continue") !== "off";
+    // Pi flags are private to the extension that registered them. Resolve
+    // the current preference here, including interactive /ud changes.
+    removeChildHook?.();
+    removeChildHook = pi.events?.on("ud:child-policy", receive => {
+      if (typeof receive === "function") receive({
+        mayContinue: autoContinue && !pi.getFlag("ud-eval"), mayLearn: canLog(ctx),
+      });
+    });
     if (ctx.mode === "tui") ctx.ui.setStatus("ud-version", "UD v" + revision);
     status(ctx);
   });
@@ -233,6 +243,8 @@ export default async function init(pi: ExtensionAPI) {
     removeFatalHook = undefined;
     removeUiHook?.();
     removeUiHook = undefined;
+    removeChildHook?.();
+    removeChildHook = undefined;
   });
   pi.on("model_select", (_event, ctx) => {
     run = last = undefined;
@@ -734,6 +746,7 @@ export default async function init(pi: ExtensionAPI) {
     const content = run.work.recoverOutput(issue, text, ctx.mode !== "tui" || tools);
     run.first ??= issue;
     run.reduceThinking = thinking;
+    run.recoveryPrefix = tools ? undefined : text;
     run.phase = issue.reason + "，正在续做";
     if (ctx.mode === "tui") ctx.ui.notify(issue.reason + "。正在沿用已有结果续做一次。", "info");
     return {
@@ -775,6 +788,8 @@ export default async function init(pi: ExtensionAPI) {
       return;
     }
     if (message.role !== "assistant") return;
+    const previousText = run.recoveryPrefix;
+    run.recoveryPrefix = undefined;
     run.pendingOutput = undefined;
     run.overflow = message.stopReason === "error" && isContextOverflow(message);
     run.tokens += message.usage?.totalTokens ?? 0;
@@ -831,11 +846,17 @@ export default async function init(pi: ExtensionAPI) {
         if (empty) run.work.textOnly = true;
         run.pendingOutput = {
           issue, text: text.trim(), tools: calls.length > 0,
-          thinking: !text.trim() && !calls.length &&
+          thinking: !calls.length &&
             ((message.usage.reasoning ?? 0) > 0 || message.content.some(b => b.type === "thinking")),
         };
         if (!calls.length) return { message: { ...message, content } };
         return { message: { ...message, content, stopReason: "error" as const, errorMessage: issue.reason + "。本批工具未执行。" } };
+      }
+      if (previousText && !calls.length && !text.trim()) {
+        run.work.reason = "续答未返回正文，已保留上次片段，任务未完成";
+        return { message: { ...message, stopReason: "error" as const,
+          content: [{ type: "text" as const, text: previousText }],
+          errorMessage: "UD 已暂停。" + run.work.reason + "。" } };
       }
       run.work.reason = issue.reason + "，" + pause;
       // A terminal length below model.maxTokens would start Pi's separate

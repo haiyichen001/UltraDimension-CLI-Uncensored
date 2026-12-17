@@ -94,7 +94,7 @@ function advice(tool, text) {
     return '先用 subagent 的 {"action":"list","capabilities":true} 查询当前可用角色，按返回的名称选择，不要把管理动作填入 agent。';
   if (tool === "subagent" && /timed out|timeout exceeded/i.test(text))
     return "委派超时。先核对已完成的子任务和实际产物，仅对未完成项缩小范围后再安排。";
-  if (tool === "ud_memory" && /replacement|refusing replace/i.test(text))
+  if (tool === "ud_memory" && /replacement|refusing replace|no entry matched/i.test(text))
     return "先 search 找到唯一的完整条目，text 指定原文，replacement 保留其他事实。无法确认时停止，不能删除重建。";
   if (/^task_/.test(tool) && /semantic|quality gate/i.test(text))
     return "按实际验收条件拆成单一可验证的步骤，补充已有证据。不得编造证据或降低验收要求。";
@@ -129,30 +129,45 @@ export function toolContract(pi) {
 
 // The parent owns its own output recovery. A delegated task may only
 // summarize its existing results once and must never replay a tool batch.
-export function childOutput(pi, mayContinue) {
-  let clipped = false, summarizing = false;
-  pi.on("before_agent_start", () => { clipped = summarizing = false; });
+export function childOutput(pi, mayContinue, reduceReasoning) {
+  let clipped = false, summarizing = false, partial = "";
+  const reset = () => { clipped = summarizing = false; partial = ""; };
+  pi.on("before_agent_start", reset);
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     const calls = message.content.filter(c => c.type === "toolCall");
-    clipped = message.stopReason === "length" && !calls.length &&
-      !message.content.some(c => c.type === "text" && c.text.trim());
+    const visible = message.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
+    const empty = message.stopReason === "stop" && !visible &&
+      (!message.rawStopReason || ["stop","end_turn"].includes(message.rawStopReason)) &&
+      message.content.every(c => c.type === "thinking" || c.type === "text");
+    clipped = !calls.length && (message.stopReason === "length" || empty);
+    if (clipped && summarizing) {
+      const text = visible || partial;
+      return { message: { ...message, stopReason: "error",
+        content: text ? [{ type: "text", text }] : [],
+        errorMessage: visible ? "子任务续答仍被截断，已保留片段，任务未完成。" :
+          partial ? "子任务续答未返回正文，已保留上次片段，任务未完成。" : "子任务续答仍无正文，已暂停。" } };
+    }
+    if (clipped && !summarizing) partial = visible;
     if (calls.length && (message.stopReason === "length" ||
         (["stop","toolUse"].includes(message.stopReason) && calls.some(c => c.argumentsError !== undefined)))) {
       return { message: { ...message, content: [], stopReason: "error", errorMessage: "子任务工具参数不完整，本批工具未执行。" } };
     }
   });
-  pi.on("agent_before_settle", (event, ctx) => {
+  // Pi can omit a truncated message during overflow recovery. Continue at
+  // turn_end so the new request still contains the partial assistant text.
+  pi.on("turn_end", (event, ctx) => {
     if (!clipped || summarizing || !mayContinue() || event.outcome !== "completed" ||
         event.continue || event.entries.length || event.context.pendingMessages.length ||
         ctx.hasPendingMessages() || ctx.signal?.aborted || pi.getActiveTools().includes("experiment")) return;
     summarizing = true;
     return { continue: true, entries: [{ type: "custom_message", customType: "ud-continue", display: false,
-      content: "上次生成达到输出上限，没有可见答复。请依据已有结果直接简短作答，注明未完成项，不再调用工具。" }] };
+      content: "上次生成未完成。请依据已有材料直接给出完整、精简的答复，注明未完成项，不再调用工具。" }] };
   });
-  pi.on("before_provider_request", ({ payload }) => {
+  pi.on("before_provider_request", ({ payload }, ctx) => {
     if (!summarizing) return;
     const body = { ...payload };
+    if (ctx?.model?.reasoning) reduceReasoning(body, ctx.model.thinkingLevelMap);
     const params = body.config?.tools ? (body.config = { ...body.config }) : body;
     for (const key of ["tools","tool_choice","toolConfig","parallel_tool_calls"]) delete params[key];
     return body;
@@ -160,5 +175,5 @@ export function childOutput(pi, mayContinue) {
   pi.on("tool_call", () => {
     if (summarizing) return { block:true, terminate:true, reason:"本次只整理已有结果，不重复执行工具。" };
   });
-  pi.on("agent_settled", () => { clipped = summarizing = false; });
+  pi.on("agent_settled", reset);
 }

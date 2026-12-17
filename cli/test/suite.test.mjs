@@ -421,7 +421,7 @@ async function interactive(actions,check,args=[]) {
   const cwd=mkdtempSync(join(root,"interactive-"));
   const gate=join(cwd,"release");
   writeFileSync(env.UD_TEST_TRACE,"");
-  const child=spawn(node,[entry,"--mode","rpc","--offline","--no-context-files","--no-mcp","--no-skills",
+  const child=spawn(node,[entry,"--mode","rpc",...(env.PI_OFFLINE?["--offline"]:[]),"--no-context-files","--no-mcp","--no-skills",
     "--ud-continue","on","--ud-review","off",...args],{cwd,windowsHide:true,timeout:45000,
     env:{...env,UD_TEST_ACTIONS:JSON.stringify(actions),UD_TEST_RELEASE:gate}});
   const events=[], closed=once(child,"close");
@@ -471,10 +471,47 @@ test("RPC accepts another prompt before a model-requested foreground batch finis
     release();
     await wait(()=>settled()>=3);
     assert.deepEqual(trace().filter(t=>t.reply.startsWith("RELEASED_")).map(t=>t.reply).sort(),["RELEASED_BLUE","RELEASED_RED"]);
+    const notices=events.filter(e=>e.type==="message_end" && e.message?.customType==="subagent-incremental-child-notify");
+    assert.equal(notices.length,2);
+    assert.deepEqual(notices.map(e=>e.message.content.match(/CHILD_(RED|BLUE)/)?.[1]).sort(),["BLUE","RED"]);
+    for (const {message} of notices) assert.doesNotMatch(message.content,/subagent-artifacts|Read the saved results/);
     const wake=trace().find(t=>t.reply==="OBSERVED_COMPLETION");
+    assert.equal(wake.receivedChildren,true);
     assert.ok(!wake.names.includes("subagent") && !wake.names.includes("bg_wait"));
     assert.equal(events.filter(e=>e.type==="tool_execution_end" && e.toolName==="subagent_launch").length,2);
   });
+});
+test("RPC can summarize a bounded child result after browsing without opening the saved file",async()=>{
+  const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
+  writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
+  delete env.PI_OFFLINE;
+  try {
+    const tasks=[{agent:"reviewer",task:"TEST_LONG_NOTICE RETURN_RED"},{agent:"reviewer",task:"RETURN_BLUE"}];
+    const actions=[["subagent",{tasks}],"PARENT_READY",["web_open",{url:"W9999"}],"WAITING","OBSERVED_COMPLETION"];
+    await interactive(actions,async({events,send,settled,wait,release})=>{
+      send("并行委派两名审查员汇总材料。");
+      await wait(()=>settled()===1 && trace().some(t=>t.reply.startsWith("CHILD_")));
+      send("只查一次已读网页编号，不要补查。");
+      await wait(()=>settled()===2);
+      const web=events.find(e=>e.type==="tool_execution_end" && e.toolName==="web_open");
+      assert.match(text(web.result),/编号已过期或不存在/);
+      release();
+      await wait(()=>settled()>=3);
+      const wake=trace().find(t=>t.reply==="OBSERVED_COMPLETION");
+      assert.equal(wake.receivedChildren,true);
+      assert.ok(!wake.names.includes("read") && !wake.names.includes("edit"));
+      const notice=events.find(e=>e.message?.customType==="subagent-incremental-child-notify" &&
+        e.message.content.includes("CHILD_RED"))?.message.content;
+      assert.match(notice,/已截断/);
+      assert.match(notice,/\| Error: EXAMPLE/);
+      assert.doesNotMatch(notice,/END_LONG_NOTICE|subagent-artifacts|^Error:|\uFFFD/m);
+      assert.ok(Buffer.byteLength(notice)<3000);
+      assert.equal(events.some(e=>e.toolName==="read"),false);
+    });
+  } finally {
+    env.PI_OFFLINE="1";
+    rmSync(config,{force:true});
+  }
 });
 test("RPC stops repeated dispatch and polling even when a provider ignores hidden tools",async()=>{
   const launch=["subagent",{tasks:[{agent:"reviewer",task:"RETURN_RED"}]}];
@@ -604,11 +641,11 @@ test("four background researchers reach the active Web tool and release the resu
     rmSync(config,{force:true});
   }
 });
-function batchEvents(input) {
+function batchEvents(input, continuation="off") {
   const actions=[["subagent",input]];
   if(input.async) actions.push(["bg_wait",{all:true,timeoutMs:30000}]);
   const events=lines(run(["-p","--mode","json","--offline","--no-context-files","--no-mcp","--no-skills",
-    "--ud-continue","off","核对交接清单。"],actions));
+    "--ud-continue",continuation,"核对交接清单。"],actions));
   const ends=events.filter(e=>e.type==="tool_execution_end");
   return {batch:ends.find(e=>e.toolName==="subagent"), wait:ends.find(e=>e.toolName==="bg_wait"),
     launches:ends.filter(e=>e.toolName==="subagent_launch"), replies:trace().map(t=>t.reply).filter(s=>s.startsWith("CHILD_"))};
@@ -655,6 +692,15 @@ test("structured batches keep completed siblings when a model hits its output li
   assert.equal(results.length,2);
   assert.equal(results.find(r=>r.workflowKey==="task-1").exitCode,0);
   assert.match(results.find(r=>r.workflowKey==="task-2").error,/truncated/);
+});
+
+test("structured batches can resume only the truncated child with tools disabled",()=>{
+  const tasks=[{agent:"worker",task:"RETURN_RED"},{agent:"worker",task:"TEST_LIMIT_OUTPUT RETURN_BLUE"}];
+  const {batch,replies}=batchEvents({tasks,async:false},"on");
+  assert.deepEqual(replies.sort(),["CHILD_BLUE","CHILD_RECOVERED","CHILD_RED"]);
+  assert.deepEqual(trace().find(t=>t.reply==="CHILD_RECOVERED").names,[]);
+  assert.equal(batch.isError,false);
+  assert.match(text(batch.result),/CHILD_RECOVERED/);
 });
 
 test("structured batches reject invalid input before any child runs",()=>{

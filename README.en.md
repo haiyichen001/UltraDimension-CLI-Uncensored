@@ -184,6 +184,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>3.18.1 · Parallel research and subagent results</summary>
+
+- Completion notices include a bounded excerpt so the parent can summarize findings after browsing. Missing or truncated output is marked. Local file restrictions still apply.
+- A blocked action pauses only the affected task. Other authorized searches can continue. Offline requests still apply to all tasks.
+- With automatic continuation enabled, a subagent can summarize its existing work once after an empty or truncated response. It cannot run tools again. If the retry is blank, UD keeps the partial answer and marks it incomplete.
+
+</details>
+
+<details>
 <summary>3.18.0 · Search, background tasks and session recovery</summary>
 
 - Use `/web wide` to search public indexes or `/web github` to inspect public repositories. For offline work, `/web recall` and `/web solve --local` use pages already read in the current session.

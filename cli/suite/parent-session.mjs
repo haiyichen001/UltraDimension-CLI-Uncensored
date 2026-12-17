@@ -2,7 +2,25 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { childOutput, learnWindow, toolContract } from "../../pi-ud/runtime.mjs";
+import { reduceReasoning } from "../../pi-ud/output.ts";
 import { visibleTools } from "../../pi-web/tool-list.ts";
+
+// An incremental completion reaches the parent before the full workflow
+// receipt. Project only Pi's bounded, terminal-safe preview of this child's
+// result. A reference is metadata, never authority to open a local file.
+export function childResultLines(child, preview, firstErrorLine) {
+  const result = child.result;
+  const error = firstErrorLine(result?.results?.find(item => item?.error)?.error ?? child.error);
+  const lines = error ? ["Error: " + error] : [];
+  const view = result && preview({ ...result, outputReference: child.outputReference ?? result.outputReference });
+  if (view?.preview) {
+    lines.push(view.truncated ? "子任务结果节选（已截断，仅供核对）" : "子任务结果（仅供核对）");
+    for (const line of view.preview.split("\n")) lines.push("  | " + line);
+  } else if (child.outcome === "completed") {
+    lines.push("未返回可用正文，无法核实结果。");
+  }
+  return lines;
+}
 
 // One snapshot per dispatch. A batch can outlive the turn and two Pi hosts can
 // share this module, so there must not be a process-wide "current" parent.
@@ -90,19 +108,26 @@ export function parentHooks(input, plan, hooks, extensionPaths) {
     forwarded.push(tool);
   }
   return [...hooks, {name:"ud:parent-tools", factory(api) {
+    let inChild = run => run();
+    pi.events?.emit("ud:web-child", bind => { inChild = bind; });
     toolContract(api);
-    childOutput(api, () => pi.getFlag("ud-continue") !== "off" && !pi.getFlag("ud-eval"));
+    const policy = () => {
+      let current;
+      pi.events?.emit("ud:child-policy", value => { current = value; });
+      return current;
+    };
+    childOutput(api, () => policy()?.mayContinue, reduceReasoning);
     api.on("message_end", ({ message }, child) => {
       if (message.role === "assistant" && message.stopReason === "error" &&
-          ctx.sessionManager.getSessionFile() && !pi.getFlag("ud-eval"))
+          policy()?.mayLearn)
         learnWindow(getAgentDir(), child.model, message);
     });
-    api.on("before_provider_request", ({ payload }) => {
+    api.on("before_provider_request", ({ payload }) => inChild(() => {
       let policy;
       pi.events?.emit("ud:web-availability", allowed => { policy = allowed; });
       if (policy) return visibleTools(payload, name =>
         ["contact_supervisor", "subagent_supervisor", "bg_wait"].includes(name) || policy(name));
-    });
+    }));
     // With --no-session there is no file to fork. Provide prior turns at
     // request time only, without writing them to the child's session log.
     if (parent.memory?.length && input.udContext === "fork") {
@@ -114,7 +139,7 @@ export function parentHooks(input, plan, hooks, extensionPaths) {
       api.registerTool({name, label:name, description, parameters, outputSchema, annotations, promptGuidelines,
         async execute(_id, args, signal, onUpdate) {
           if (!pi.getActiveTools().includes(name)) throw Error(name + " 已被主会话停用");
-          const outcome = await ctx.executeTool(name, args, {signal, onUpdate});
+          const outcome = await inChild(() => ctx.executeTool(name, args, {signal, onUpdate}));
           return {...outcome.result, isError:outcome.isError};
         }});
     }
