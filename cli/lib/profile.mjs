@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { team } from "./team.mjs";
+import { describeMemory } from "./command-memory.mjs";
 import { applyModelContext, clearManagedBudget } from "./context.mjs";
 
 export const app = resolve(import.meta.dirname, "..");
@@ -336,6 +337,7 @@ export async function diagnostics(options) {
   const config = read(runtime);
   const settings = read("settings.json");
   return [
+    describeMemory(agent),
     "Thinking " + (settings.defaultThinkingLevel ?? "自动"),
     ...(settings.defaultModel ? ["默认模型 " + settings.defaultProvider + "/" + settings.defaultModel] : []),
     ...(limits ? ["上下文 " + (limits.contextWindow ? limits.contextWindow + " tokens" : "未知（使用 Pi 默认值）") +

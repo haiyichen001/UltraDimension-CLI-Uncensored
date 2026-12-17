@@ -6,7 +6,6 @@ import { agent, home, pkg, login, prepare, read, signedIn, syncLaunch, migratePr
   commandHelp, modelHelp, modelCommand } from "./lib/profile.mjs";
 import { update } from "./lib/update.mjs";
 import { web } from "./lib/web.mjs";
-import { describeMemory } from "./lib/command-memory.mjs";
 import { diagnostics as localErrors, errorCommand, observeFatalErrors } from "./assets/extensions/ultradimension/errors.mjs";
 import { observedWindow } from "./assets/extensions/ultradimension/runtime.mjs";
 
@@ -48,7 +47,7 @@ async function main([command, ...rest]) {
   if (command === "doctor") {
     console.log([title, "Node " + process.version + " / " + process.platform + "-" + process.arch,
       "运行时 " + pkg.dependencies["@earendil-works/pi-coding-agent"], "UD_HOME " + home,
-      describeMemory(agent), ...await diagnostics({observedWindow})
+      ...await diagnostics({observedWindow})
     ].join("\n"));
     return;
   }
