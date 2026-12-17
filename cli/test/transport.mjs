@@ -7,6 +7,9 @@ const actions=JSON.parse(process.env.UD_TEST_ACTIONS_FILE
 // batch needs distinct coverage for simultaneous and queued admissions.
 if (process.env.UD_TEST_BARRIER || process.env.UD_TEST_PARALLEL_WEB) {
   const { mock } = await import("node:test");
+  // Pin both samples. A large host's real OS reserve can exceed the entire
+  // simulated free-memory sample and serialize a two-party barrier.
+  mock.method(process, "constrainedMemory", () => 8 * 1024 ** 3);
   mock.method(process, "availableMemory", () => 4 * 1024 ** 3);
   if (process.env.UD_TEST_PARALLEL_WEB) {
     const { default: os } = await import("node:os");
@@ -26,7 +29,7 @@ const transport=async (input,init)=>{
   const last=JSON.stringify(body.messages.at(-1));
   const child=last.match(/RETURN_(RED|BLUE|ITEM\d+)/);
   const delegated=body.messages.findLast(m=>m.role==="user")?.content;
-  const probe=JSON.stringify(delegated??"").match(/TEST_CALL_(SEARCH|WEB|WRITE|NEST)/)?.[1];
+  const probe=JSON.stringify(delegated??"").match(/TEST_CALL_(SEARCH|WEB|WRITE|NEST|BOUNDED)/)?.[1];
   const guide=JSON.stringify(delegated??"").match(/TEST_CALL_WEB_(\d+)/)?.[1];
   let action;
   if(last.includes("meticulous verification reviewer")) {
@@ -52,6 +55,7 @@ const transport=async (input,init)=>{
   else if(probe) {
     if(body.messages.at(-1).role==="tool") action="OBSERVED "+last.slice(0,500);
     else action={
+      BOUNDED:["bash",{command:"node bounded.mjs"}],
       SEARCH:["search_batch",{queries:[{tool:"ls",path:"probe-dir"}]}],
       WEB:["web_open",{url:guide ? "https://example.invalid/guide/"+guide : "W9999"}],
       WRITE:["write",{path:"denied.txt",content:"denied"}],

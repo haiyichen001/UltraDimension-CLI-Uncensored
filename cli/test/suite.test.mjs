@@ -182,6 +182,46 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.equal(visible.at(-1),true);
 });
 
+test("Windows shell memory cap stops only the failing tree and prevents a blind retry",
+  {skip:process.platform!=="win32"},()=>{
+  const cwd=join(root,"bounded-memory");
+  mkdirSync(cwd);
+  writeFileSync(join(cwd,"allocate.mjs"),[
+    "import {appendFileSync} from 'node:fs';",
+    "appendFileSync('attempts','x');",
+    "const blocks=Array.from({length:200},()=>Buffer.alloc(1024*1024,1));",
+    "console.log('unexpected', blocks.length);",
+  ].join("\n"));
+  const runOnce=["bash",{command:"node allocate.mjs"}];
+  env.UD_COMMAND_MEMORY_MIB="128";
+  try {
+    const [first,again,ok,ps]=prompt([runOnce,runOnce,["bash",{command:"printf 'recovered'"}],
+      ["powershell",{command:"Write-Output 'ps-ok'"}]],{cwd,args:["--tools","bash,read,powershell"]});
+    assert.equal(first.error,true,text(first));
+    assert.match(text(first),/内存上限.*128 MiB/);
+    assert.match(text(again),/未再次执行/);
+    assert.equal(readFileSync(join(cwd,"attempts"),"utf8"),"x");
+    assert.match(text(ok),/recovered/);
+    assert.match(text(ps),/ps-ok/);
+  } finally {delete env.UD_COMMAND_MEMORY_MIB;}
+});
+
+test("delegated shell uses the same limit in the parent and a separate directory",
+  {skip:process.platform!=="win32"},()=>{
+  const cwd=join(root,"bounded-child");
+  mkdirSync(cwd);
+  const code="import {writeFileSync} from 'node:fs';writeFileSync('attempted','yes');"+
+    "const blocks=Array.from({length:200},()=>Buffer.alloc(1024*1024,1));";
+  for (const dir of [root,cwd]) writeFileSync(join(dir,"bounded.mjs"),code);
+  env.UD_COMMAND_MEMORY_MIB="128";
+  try {
+    for (const dir of [root,cwd]) {
+      const [result]=prompt([["subagent",{agent:"worker",task:"TEST_CALL_BOUNDED",cwd:dir,async:false}]]);
+      assert.match(text(result),/内存上限.*128 MiB/);
+      assert.ok(existsSync(join(dir,"attempted")));
+    }
+  } finally {delete env.UD_COMMAND_MEMORY_MIB;}
+});
 test("stop before repeating a batch again and resume in the same session",()=>{
   const cwd=join(root,"loop");
   mkdirSync(cwd);

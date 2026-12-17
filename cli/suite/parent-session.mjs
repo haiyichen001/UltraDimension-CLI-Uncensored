@@ -108,9 +108,14 @@ export function parentHooks(input, plan, hooks, extensionPaths) {
   const web = resolve(dir,"pi-web/index.ts");
   const local = new Set([resolve(dir,"ud-suite/index.js"),resolve(dir,"ultradimension/index.ts"),web]);
   const forwarded = [];
+  const localShell = [];
   for (const tool of candidates) {
     const source = tool.sourceInfo?.path;
     if (!ctx.executeTool || (!sameDir && (!source || resolve(source) !== web))) {
+      if (tool.name === "bash" || tool.name === "powershell") {
+        localShell.push(tool.name);
+        continue;
+      }
       if (builtin.has(tool.name)) continue;
       if (source && local.has(resolve(source))) {
         if (!extensionPaths.includes(source)) extensionPaths.push(source);
@@ -122,6 +127,8 @@ export function parentHooks(input, plan, hooks, extensionPaths) {
   }
   return [...hooks, {name:"ud:parent-tools", factory(api) {
     let inChild = run => run();
+    let asOwner = run => run();
+    pi.events?.emit("ud:command-child", {api, local:localShell, bind:run => { asOwner = run; }});
     pi.events?.emit("ud:web-child", bind => { inChild = bind; });
     toolContract(api);
     const policy = () => {
@@ -152,7 +159,7 @@ export function parentHooks(input, plan, hooks, extensionPaths) {
       api.registerTool({name, label:name, description, parameters, outputSchema, annotations, promptGuidelines,
         async execute(_id, args, signal, onUpdate) {
           if (!pi.getActiveTools().includes(name)) throw Error(name + " 已被主会话停用");
-          const outcome = await inChild(() => ctx.executeTool(name, args, {signal, onUpdate}));
+          const outcome = await asOwner(() => inChild(() => ctx.executeTool(name, args, {signal, onUpdate})));
           return {...outcome.result, isError:outcome.isError};
         }});
     }

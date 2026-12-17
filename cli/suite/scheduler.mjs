@@ -1,10 +1,14 @@
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 
 // Use the loaded parent as a conservative estimate for one more Pi runtime.
 // Re-sample available memory and CPU affinity whenever the queue changes.
 const runtimeBytes = process.memoryUsage.rss();
+// Leave room for the OS, the main session and work already in flight. Never
+// strand the last queued item waiting for a capacity change that cannot fire.
+const reserve = Math.min(6 * 1024 ** 3, (process.constrainedMemory() || totalmem()) / 5);
 export function capacity() {
-  return Math.max(1, Math.min(availableParallelism(), Math.floor(process.availableMemory() / runtimeBytes)));
+  const usable = process.availableMemory() - reserve;
+  return Math.max(1, Math.min(availableParallelism(), Math.floor(usable / runtimeBytes)));
 }
 
 export class LaunchQueue {

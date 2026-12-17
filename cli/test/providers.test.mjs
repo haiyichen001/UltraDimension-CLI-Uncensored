@@ -7,7 +7,7 @@ import {join,resolve} from "node:path";
 import { observedWindow, reportedWindow, rememberWindow } from "../../pi-ud/runtime.mjs";
 const entry=resolve(process.env.UD_TEST_ENTRY||join(import.meta.dirname,"../ud.mjs"));
 const node=process.env.UD_TEST_NODE||process.execPath;
-function setup(t) {
+function setup(t, launcher=entry) {
   const dir=mkdtempSync(join(tmpdir(),"ud-models-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const trace=join(dir,"trace.jsonl");
@@ -16,7 +16,7 @@ function setup(t) {
     NODE_OPTIONS:"--import="+new URL("./provider-transport.mjs",import.meta.url).href});
   function run(args,input="",extra={},code=0) {
     writeFileSync(trace,"");
-    const r=spawnSync(node,[entry,...args],{cwd:dir,env:{...env,...extra},input,encoding:"utf8",timeout:90000});
+    const r=spawnSync(node,[launcher,...args],{cwd:dir,env:{...env,...extra},input,encoding:"utf8",timeout:90000});
     assert.ifError(r.error);
     assert.equal(r.status,code,args.join(" ")+"\n"+r.stderr+"\n"+r.stdout.slice(-500));
     assert.doesNotMatch(r.stderr+r.stdout,/secret-test-/);
@@ -33,6 +33,13 @@ function setup(t) {
   };
   return {run,read,logs,rpc,agent:join(dir,"agent")};
 }
+test("doctor reports memory policy once in both local Pi and packaged launchers",t=>{
+  for (const launcher of [entry,join(import.meta.dirname,"../../pi-ud/refresh.mjs")]) {
+    const {run,agent}=setup(t,launcher);
+    const output=run(["doctor"],"",{UD_COMMAND_MEMORY:"off",PI_CODING_AGENT_DIR:agent});
+    assert.equal(output.match(/命令内存限制已手动关闭/g)?.length,1,launcher);
+  }
+});
 const flags=["--offline","--no-session","--no-context-files","--no-skills","--no-mcp","--ud-continue","off","--ud-review","off","-p","说明示例数据"];
 const manual=["login","--provider","lab","--base-url","https://lab.invalid/v1","--model","sample","--manual","--tools","off","--key-stdin"];
 test("print returns only the answer while JSON retains the provider transcript",t=>{

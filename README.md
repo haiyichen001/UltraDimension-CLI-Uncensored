@@ -66,7 +66,7 @@ re_probe 观察（只读实测）：sample.bin
 
 维护者将新版的 `cli/package.json` 和对应代码推送到 `main` 后，GitHub Actions 在 Windows、macOS 和 Linux 构建并测试安装包。四个构建任务及离线安装检查通过后发布 `ud-vX.Y.Z`，官网按正式发布的版本和安装包摘要同步。Apple 芯片版复用同一份 macOS 应用代码，使用校验过的官方 ARM64 Node.js 运行时，检查原生模块架构。独立的 Apple 芯片测试任务验证实际发布包，排队不影响其他平台发布。已发布的版本不会被同版本提交覆盖。
 
-需要 Git、npm 和 Node.js 24.13.0 或更高版本。克隆后，在仓库根目录构建并检查 CLI。
+需要 Git、npm 和 Node.js 24.13.0 或更高版本。Windows 源码构建还需 Go 1.23 或更高版本。使用安装包无需 Go。克隆后，在仓库根目录构建并检查 CLI。
 
 ```sh
 git clone https://github.com/haiyichen001/UltraDimension-CLI-Uncensored.git ud-cli
@@ -195,6 +195,15 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
+<summary>3.20.0 更新 · 命令内存保护</summary>
+
+- Windows x64 默认限制 Bash、PowerShell 命令及其子进程的合计内存。多个命令还受单代理和会话总额约束。主会话保留在命令进程组之外。
+- 支持 systemd 用户作用域和 cgroup v2 的 Linux 环境可限制单条命令。各平台在可用内存偏低时降低并发。
+- 运行 `ud doctor` 查看本机能力。参见[限额、适用范围和调整方法](cli/README.md#命令内存保护)。
+
+</details>
+
+<details>
 <summary>3.19.0 更新 · 可选的 Tor 单页读取</summary>
 
 - Pi Web 支持通过已有的本机 Tor 客户端读取 v3 onion 静态网页，默认关闭。[使用说明与限制](pi-web/README.md#可选的-tor-单页读取)

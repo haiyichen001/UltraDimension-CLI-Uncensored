@@ -10,8 +10,10 @@ import { memory } from "./memory.ts";
 import { udBash } from "./bash.ts";
 import { search } from "./search.ts";
 import { delegation } from "./delegation.ts";
+import { commandShell } from "./command-shell.mjs";
 
 export default function suite(pi:ExtensionAPI) {
+  commandShell(pi);
   pi.registerFlag("ud-lab",{type:"boolean",description:"在独立 Git 实验目录启用 /autoresearch"});
   // Detached Pi runners load their own suite. Pi's per-child allowlist still
   // selects the tools. In-process children use the parent dispatcher instead.
