@@ -126,13 +126,20 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.equal(render().length,21);
   assert.match(render()[0],/下方向键.*F4 收起/);
   assert.match(render()[20],/20\. 检查任务19.*↓ 34\.4k window · 205\.5k spent$/);
-  // Background delegation also publishes a parent workflow for this batch.
+  // One selectable parent, one row per agent, no trailing phase or step preview.
   state.foregroundControls.get("batch").parentWorkflowRunId = "group";
-  state.asyncJobs.set("group",{asyncId:"group", mode:"workflow",status:"running",startedAt:start});
+  const steps = Array.from(activeChildren.values(), child => ({
+    workflowKey:"task-"+(child.index+1), agent:child.agent, label:child.taskLabel, status:"running",
+  }));
+  state.asyncJobs.set("group",{asyncId:"group", mode:"workflow",status:"running",startedAt:start-274000,steps});
   fleet.refresh();
-  assert.equal(render().length,21);
-  assert.match(render()[0],/子代理 20 /);
-  assert.doesNotMatch(render().join("\n"),/workflow|checklist/i);
+  const tree = render();
+  assert.equal(tree.length,22);
+  assert.match(tree[0],/子代理 21 /);
+  assert.match(tree[1],/1\. workflow.*checklist 0\/20 done.*20 active/);
+  assert.match(tree[2],/├─.*2\. 检查任务0/);
+  assert.match(tree.at(-1),/└─.*21\. 检查任务19.*↓ 34\.4k window · 205\.5k spent$/);
+  assert.doesNotMatch(tree.join("\n"),/Workflow 20 active|hidden workflow steps|task-\d+/);
   assert.deepEqual(visible,[true]);
   assert.deepEqual(focus,[]);
   draft = "中文草稿";
@@ -140,14 +147,14 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.doesNotMatch(render()[0],/方向键/);
   assert.deepEqual(key(f4),{consume:true});
   assert.equal(render().length,1);
-  assert.match(render()[0],/20.*F4 展开/);
+  assert.match(render()[0],/21.*F4 展开/);
   assert.equal(draft,"中文草稿");
   draft = "";
   tui.terminal.rows = 18;
   key(down);
-  for (let i=0;i<20;i++) key(down);
-  assert.match(render()[0],/13–20\/20.*Esc 返回/);
-  assert.match(render().at(-1),/● .*20\. 检查任务19/);
+  for (let i=0;i<21;i++) key(down);
+  assert.match(render()[0],/14–21\/21.*Esc 返回/);
+  assert.match(render().at(-1),/● .*21\. 检查任务19/);
   key("\r");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(inspected,"foreground-active:batch:19");
