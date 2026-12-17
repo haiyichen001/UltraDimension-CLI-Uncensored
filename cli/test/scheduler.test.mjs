@@ -6,9 +6,43 @@ import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { team } from "../lib/team.mjs";
 import { delegation } from "../suite/delegation.ts";
+import { noticeRenderer } from "../suite/notices.mjs";
 import { capacity, LaunchQueue, dispatch, sessionFor } from "../suite/scheduler.mjs";
 import { researchApprovals } from "../suite/research-approvals.mjs";
 import { inheritSession, withParent } from "../suite/parent-session.mjs";
+
+test("child notifications and final receipts share one summary per workflow, including replay", () => {
+  const hooks = {};
+  let covered;
+  const renderer = noticeRenderer({on:(name,handler)=>{hooks[name]=handler;}}, msg => msg.content, id=>id===covered);
+  const show = (message,expanded=false) => renderer(message,{expanded,keyText:()=>"ctrl+o"},{fg:(_,s)=>s});
+  const child = (id,error) => ({customType:"subagent-incremental-child-notify",
+    content:"Workflow child failed: **"+id+"**\nWorkflow run: batch\nError: "+error+"\nStatus: workflow still running"});
+  const first = child("task-1","Subagent timed out after 300 seconds");
+  const second = child("task-2","Subagent produced no output");
+  const a = show(first);
+  assert.match(a.render(80)[0],/1 项超时/);
+  const b = show(second);
+  assert.deepEqual(a.render(80),[]);
+  assert.match(b.render(80)[0],/1 项超时 · 1 项失败.*Ctrl\+O/);
+  const final = {customType:"subagent-notify",details:{runs:[{status:"failed",workflowRunId:"batch",
+    childRuns:Array.from({length:10},(_,i)=>({workflowKey:"task-"+(i+1),status:i<2?"failed":"complete"}))}]}};
+  const c = show(final);
+  assert.deepEqual(b.render(80),[]);
+  assert.equal(show(first,true),first.content);
+  assert.deepEqual(show(first).render(80),[]);
+  assert.equal(c.render(80)[0]," 子代理  1 项超时 · 1 项失败 · 8 项已完成  Ctrl+O 详情");
+  assert.equal(show({customType:"question",content:"保留交互"}),"保留交互");
+  hooks.session_tree();
+  assert.equal(show(first).render(80)[0]," 子代理  1 项超时  Ctrl+O 详情");
+  hooks.session_start();
+  covered = "batch";
+  const running = show(second);
+  assert.deepEqual(running.render(80),[]);
+  assert.equal(show(second,true),second.content);
+  covered = undefined;
+  assert.match(running.render(80)[0],/1 项失败/);
+});
 
 test("interactive delegation backgrounds only managed launches and scopes waits to the submitting turn", () => {
   const hooks = {};
@@ -59,6 +93,11 @@ test("interactive delegation backgrounds only managed launches and scopes waits 
   assert.equal(call({action:"status"}).terminate,true);
   assert.equal(call({action:"stop",id:"one"}),undefined);
   start("subagent-notify");
+  const system = {role:"system",sections:{existing:"keep"}};
+  const messages = [system,{role:"compactionSummary"},{role:"custom"}];
+  for (let i=0; i<100; i++) hooks.context_with_system({messages},ctx);
+  assert.deepEqual(Object.keys(system.sections),["existing","ud_reporting"]);
+  assert.match(system.sections.ud_reporting,/还有子代理在运行时不要宣布全部完成/);
   assert.equal(call(single).terminate,true);
   hooks.message_end({message:{role:"user"}},ctx);
   assert.equal(call(single),undefined);

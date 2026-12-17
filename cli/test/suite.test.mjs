@@ -116,9 +116,9 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
       widget = create?.(tui, {fg:(_,s) => s});
     },
   };
-  const visible = [], focus = [];
+  const visible = [], focus = [], progress = [];
   const fleet = new SubagentFleetStatus(state, id => { inspected = id; },
-    {onDock:value => visible.push(value), onFocus:value => focus.push(value)});
+    {onDock:value => visible.push(value), onFocus:value => focus.push(value), onProgress:value => progress.push(value)});
   t.after(() => fleet.dispose());
   fleet.setContext({hasUI:true, ui});
   const render = () => widget.render(110).map(plain);
@@ -135,8 +135,9 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   fleet.refresh();
   const tree = render();
   assert.equal(tree.length,22);
-  assert.match(tree[0],/子代理 21 /);
-  assert.match(tree[1],/1\. workflow.*checklist 0\/20 done.*20 active/);
+  assert.match(tree[0],/子代理 20 /);
+  assert.match(tree[1],/1\. 并行任务.*已完成 0\/20/);
+  assert.equal(progress.at(-1),"20 项执行中");
   assert.match(tree[2],/├─.*2\. 检查任务0/);
   assert.match(tree.at(-1),/└─.*21\. 检查任务19.*↓ 34\.4k window · 205\.5k spent$/);
   assert.doesNotMatch(tree.join("\n"),/Workflow 20 active|hidden workflow steps|task-\d+/);
@@ -147,7 +148,15 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   assert.doesNotMatch(render()[0],/方向键/);
   assert.deepEqual(key(f4),{consume:true});
   assert.equal(render().length,1);
-  assert.match(render()[0],/21.*F4 展开/);
+  assert.match(render()[0],/20.*F4 展开/);
+  assert.equal(progress.at(-1),"20 项执行中");
+  steps[0].status = "failed";
+  steps[0].error = "Subagent produced no output";
+  fleet.refresh();
+  assert.equal(progress.at(-1),"19 项执行中 · 1 项失败");
+  steps[0].status = "running";
+  delete steps[0].error;
+  fleet.refresh();
   assert.equal(draft,"中文草稿");
   draft = "";
   tui.terminal.rows = 18;
@@ -164,6 +173,7 @@ test("the shipped fleet widget shows 20 agents, folds independently of focus and
   activeChildren.clear();
   state.asyncJobs.clear();
   fleet.refresh();
+  assert.equal(progress.at(-1),"");
   assert.equal(widget,undefined);
   assert.equal(key(f4),undefined);
   activeChildren.set(0,{agent:"reviewer",index:0,startedAt:start});

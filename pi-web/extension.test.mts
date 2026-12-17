@@ -204,8 +204,20 @@ test("Pi Web 事件及权限", async (t) => {
       content: [{ type: "text", text: "AssertionError test data" }],
     };
     assert.equal(handlers.tool_result({ ...failed, isError: false }), undefined);
-    for (let i = 0; i < 2; i++) assert.match(handlers.tool_result(failed).content.at(-1).text, /docs_lookup/);
+    function retryHint() {
+      const sections: Record<string,string> = {};
+      handlers.context_with_system({messages:[{role:"system", sections}]});
+      return sections.ud_retry;
+    }
+    assert.equal(retryHint(), undefined);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(handlers.tool_result(failed), undefined);
+      assert.match(retryHint(), /docs_lookup/);
+      assert.equal(retryHint(), undefined);
+      assert.deepEqual(failed.content, [{type:"text",text:"AssertionError test data"}]);
+    }
     assert.equal(handlers.tool_result(failed), undefined);
+    assert.equal(retryHint(), undefined);
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
     assert.equal(handlers.tool_call({ toolName: "edit" }), undefined);
     handlers.tool_call({ toolName: "web_open" });

@@ -3,7 +3,7 @@ import { CustomEditor, getMarkdownTheme, type ExtensionAPI, type ExtensionContex
 import { Markdown, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 import {
   actionBorder, clean, clip, commandMenu, editorBorder, elapsedTime, hideSkillWarnings,
-  nativeSelectorOpen, removeToggleStatus, retireDraft, split, taskNotice, welcome, withTaskNotice, workingFrames, type SessionInfo,
+  nativeSelectorOpen, removeToggleStatus, retireDraft, split, styleSummary, taskNotice, welcome, withTaskNotice, workingFrames, type SessionInfo,
 } from "./layout.ts";
 import { registerTools } from "./tools.ts";
 import { sessionTitles } from "./title.ts";
@@ -30,6 +30,17 @@ export default function ui(pi: ExtensionAPI) {
   const btw = registerBtw(pi);
   let listFocused = false;
   let dockVisible = false;
+  let background = "";
+  let agentNotice = false;
+  let redraw: (() => void) | undefined;
+  pi.events?.on("ud:agent-progress", value => {
+    background = typeof value === "string" ? clean(value) : "";
+    if (run) {
+      if (background) run.delegated = true;
+      run.tick();
+    }
+    else redraw?.();
+  });
   let onReview: ((id: unknown) => void) | undefined;
   pi.events?.on("ud:web-review", id => onReview?.(id));
   pi.events?.on("ud:agent-list", active => { listFocused = active === true; });
@@ -53,7 +64,7 @@ export default function ui(pi: ExtensionAPI) {
   const loaderWidth = visibleWidth(frames[0]) + 3;
   let run: {
     start: number; tools: number; pending: number; errors: number; phase: string;
-    outcome: string; first: string | null; lastModelEvent?: number; tick: () => void;
+    outcome: string; first: string | null; lastModelEvent?: number; tick: () => void; delegated: boolean;
   } | undefined;
   pi.events?.on("pi-tasks:state", event => {
     task = taskNotice(event, task?.id);
@@ -73,6 +84,9 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     btw.reset(); onReview = undefined; titles.reset(); resetRun(); tools.reset();
     task = undefined;
+    background = "";
+    agentNotice = false;
+    redraw = undefined;
     columns = Infinity;
   });
   pi.on("session_start", (event, ctx) => {
@@ -85,6 +99,7 @@ export default function ui(pi: ExtensionAPI) {
     const branch = ctx.sessionManager.getBranch();
     for (const entry of branch) {
       if (entry.type === "message" && entry.message.role === "assistant") tools.track(entry.message.content);
+      else if (entry.type === "message" && entry.message.role === "user") tools.boundary();
     }
     // Hidden runs occupy no transcript rows. Only the transient loader shows progress.
     ctx.ui.setHiddenThinkingLabel("");
@@ -96,6 +111,7 @@ export default function ui(pi: ExtensionAPI) {
     let header: Component | undefined, editor: CustomEditor | undefined;
     // The transcript starts at the top left. Editor widgets live in the bottom dock.
     ctx.ui.setHeader(tui => {
+      redraw = () => tui.requestRender();
       onReview = id => {
         if (!header || !id || ctx.sessionManager.getLeafId() !== id) return;
         retireDraft(tui.children, header);
@@ -112,6 +128,7 @@ export default function ui(pi: ExtensionAPI) {
             run?.tick();
           }
           if (!process.argv.includes("--verbose")) hideSkillWarnings(tui.children, this);
+          styleSummary(tui.children, this, ctx.ui.theme);
           if (firstFrame) {
             firstFrame = false;
             titles.show(ctx);
@@ -267,8 +284,12 @@ export default function ui(pi: ExtensionAPI) {
   });
 
   // A transient widget never enters the conversation or model context.
+  pi.on("before_agent_start", event => {
+    agentNotice = event.messageType === "custom" && event.message.customType.startsWith("subagent");
+  });
   pi.on("agent_start", (_, ctx) => {
     if (ctx.mode !== "tui" || run) return;
+    tools.boundary();
     compactHeader = true;
     ctx.ui.setWidget("ud-summary", undefined);
     const start = performance.now();
@@ -278,12 +299,13 @@ export default function ui(pi: ExtensionAPI) {
       const quiet = run.lastModelEvent !== undefined && now - run.lastModelEvent >= 30_000;
       const phase = quiet ? "模型已 30 秒以上没有新响应，按 Esc 中断" : run.phase;
       const width = columns - loaderWidth;
-      const line = phase + " · " + elapsedTime(now - start);
+      const line = (background && phase === "子代理执行中" ? "并行处理" : phase) + " · " + elapsedTime(now - start);
       ctx.ui.setWorkingMessage(withTaskNotice(visibleWidth(line) > width ? clip(line, width) : line,
-        task?.text, width, ctx.ui.theme));
+        background ? "子代理 " + background : task?.text, width, ctx.ui.theme));
     };
     run = { start, tools: 0, pending: 0, errors: 0, phase: "处理中",
-      outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null, tick };
+      outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null, tick, delegated: agentNotice || !!background };
+    agentNotice = false;
     tick();
     clock = setInterval(tick, 1000).unref();
   });
@@ -312,6 +334,7 @@ export default function ui(pi: ExtensionAPI) {
     if (!run || event.parentToolCallId) return;
     run.lastModelEvent = undefined;
     run.pending++;
+    if (event.toolName === "subagent") run.delegated = true;
     showPhase(event.toolName === "subagent" ? "子代理执行中" : "执行工具");
   });
   pi.on("tool_execution_end", event => {
@@ -322,6 +345,7 @@ export default function ui(pi: ExtensionAPI) {
     if (!run.pending) showPhase("处理中");
   });
   pi.on("message_end", ({ message }, ctx) => {
+    if (message.role === "user") tools.boundary();
     if (run && message.role === "custom" && message.customType === "ud-paused") run.outcome = "已暂停";
     if (message.role !== "assistant" || (ctx.mode !== "tui" && ctx.mode !== "print")) return;
     if (ctx.mode === "tui") tools.track(message.content);
@@ -361,14 +385,28 @@ export default function ui(pi: ExtensionAPI) {
     const label = event.aborted ? "已中断" : run.outcome;
     titles.settled(ctx, label === "完成");
     const duration = performance.now() - run.start;
-    const result = task && label === "完成" ? "本轮完成" : label;
-    const stats = [result, "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration)),
-      !task && run.tools && "工具 " + run.tools, run.errors && "工具错误 " + run.errors].filter(Boolean).join(" · ");
-    const color = label === "失败" ? "error" : label !== "完成" || run.errors ? "warning" : "dim";
+    const { tools: calls, errors } = run;
+    const time = "用时 " + (duration < 1000 ? "<1s" : elapsedTime(duration));
+    const color = label === "失败" ? "error" : label !== "完成" || errors ? "warning" : "dim";
+    let delegated = run.delegated;
     resetRun();
     ctx.ui.setWorkingMessage("处理中");
     ctx.ui.setWidget("ud-summary", (_, theme) => ({
-      render: width => [withTaskNotice(clip(theme.fg(color, " " + stats), width), task?.text, width, theme)],
+      render(width) {
+        // Parent replies often settle minutes before their background work.
+        // Re-read the fleet when it changes, even while the dock is folded.
+        const live = background;
+        if (live) {
+          delegated = true;
+          const phase = label === "完成" ? "" : label + " · ";
+          const tone = label !== "完成" ? color : live.includes("失败") ? "warning" : "dim";
+          return [clip(theme.fg(tone, " " + phase + "子代理 " + live), width)];
+        }
+        const result = label === "完成" && (task || errors || delegated) ? "本轮结束" : label;
+        const stats = [result, time, !task && calls && "工具 " + calls,
+          errors && "工具错误 " + errors].filter(Boolean).join(" · ");
+        return [withTaskNotice(clip(theme.fg(color, " " + stats), width), task?.text, width, theme)];
+      },
       invalidate() {},
     }));
   });

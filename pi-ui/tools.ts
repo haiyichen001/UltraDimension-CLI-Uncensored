@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { clean, clip, keyLabel } from "./layout.ts";
 import { agentViews, waitRenderer } from "./agents.ts";
@@ -30,14 +30,36 @@ function line(text: string) {
 
 type ReadRow = { path: string; pending: boolean; separate: boolean; image?: boolean };
 type ReadGroup = { rows: ReadRow[]; row: ReadRow };
+type Command = { pending: boolean; expanded: boolean; error?: string };
+type Batch = { rows: Command[]; row: Command };
+
+function commandError(output: string) {
+  if (/^ValueError: (?:max|min)\(\) (?:iterable argument is empty|arg is an empty sequence)/m.test(output))
+    return "没有可计算的数据";
+  if (/^(?:PermissionError|.*: Permission denied)\b/m.test(output)) return "权限不足";
+  if (/^(?:FileNotFoundError|.*: No such file or directory)\b/m.test(output)) return "找不到文件";
+  if (/^SyntaxError:/m.test(output)) return "脚本语法错误";
+  if (/^(?:AssertionError|.*ERR_ASSERTION)\b/m.test(output)) return "断言未通过";
+  if (/^Command timed out\b/im.test(output)) return "执行超时";
+  const code = /^Command exited with code (\d+)/m.exec(output)?.[1];
+  return code ? "退出码 " + code : "";
+}
 
 export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
   const agents = agentViews(listVisible);
   const reads = new Map<string, ReadGroup>();
+  const commands = new Map<string, Batch>();
+  let batch: Command[] = [];
+  const boundary = () => { batch = []; };
   function track(content: Parameters<typeof agents.track>[0]) {
     agents.track(content);
     let rows: ReadRow[] = [];
     for (const part of content) {
+      if (part.type === "toolCall" && part.id && (part.name === "bash" || part.name === "powershell")) {
+        const row = { pending:true, expanded:false };
+        batch.push(row);
+        commands.set(part.id, {rows:batch, row});
+      } else if (part.type !== "thinking") boundary();
       if (part.type !== "toolCall" || part.name !== "read" || !part.id) {
         rows = [];
         continue;
@@ -58,6 +80,33 @@ export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
       renderShell: "self",
       renderCall(args, theme, ctx) {
         const fields = args as Record<string, unknown> | undefined;
+        if (name === "bash" || name === "powershell") {
+          const state = ctx.state as { command?: Batch };
+          const row: Command = {pending:true, expanded:false};
+          const item = state.command = commands.get(ctx.toolCallId) ?? state.command ?? {rows:[row],row};
+          commands.delete(ctx.toolCallId);
+          item.row.pending = ctx.isPartial;
+          item.row.expanded = ctx.expanded;
+          item.row.error = ctx.isError ? item.row.error ?? "" : undefined;
+          if (!ctx.expanded) {
+            const key = keyLabel(ctx.keyText("app.tools.expand").split("/")[0]);
+            return {invalidate() {}, render(width) {
+              if (item.rows.at(-1) !== item.row && !item.rows.at(-1)?.expanded) return [];
+              const rows = item.rows.filter(r => !r.expanded);
+              if (rows.at(-1) !== item.row) return [];
+              const failed = rows.filter(r => r.error !== undefined);
+              const running = rows.some(r => r.pending);
+              const count = running ? "正在执行命令" : "已执行 " + rows.length + " 条命令";
+              const reason = failed.length === 1 && failed[0].error ? "（" + failed[0].error + "）" : "";
+              const alert = failed.length ? " · " + failed.length + " 条失败" : "";
+              const hint = key ? "  " + key + " 详情" : "";
+              const text = " " + count + alert;
+              const detail = visibleWidth(text + reason) <= width ? reason : "";
+              return [clip(theme.fg("dim", " " + count) + theme.fg("warning", alert + detail) +
+                (visibleWidth(text + detail + hint) <= width ? theme.fg("dim", hint) : ""), width)];
+            }};
+          }
+        }
         if (action && !ctx.expanded) {
           const forced = name === "task_complete" && fields?.force_with_reason;
           if (!ctx.isError && !forced) return hidden;
@@ -109,6 +158,12 @@ export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
       },
       renderResult(result, options, theme, ctx) {
         const image = result.content.some(part => part.type === "image");
+        const command = ctx.state?.command as Batch | undefined;
+        if (command && !options.expanded && !image) {
+          if (ctx.isError) command.row.error = commandError(result.content.map(part =>
+            part.type === "text" ? stripVTControlCharacters(part.text) : "").join("\n"));
+          return hidden;
+        }
         const group = ctx.state?.readGroup as ReadGroup | undefined;
         if (group) group.row.image = image;
         if ((options.expanded || image) && !options.isPartial && original?.renderResult)
@@ -127,5 +182,5 @@ export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
       },
     };
   });
-  return { track, reset() { reads.clear(); agents.reset(); } };
+  return { track, boundary, reset() { boundary(); commands.clear(); reads.clear(); agents.reset(); } };
 }

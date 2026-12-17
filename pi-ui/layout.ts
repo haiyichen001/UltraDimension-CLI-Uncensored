@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
-import { AssistantMessageComponent, ModelSelectorComponent, SettingsSelectorComponent, type Theme } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, Text, truncateToWidth, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
+import { AssistantMessageComponent, CompactionSummaryMessageComponent, ModelSelectorComponent, SettingsSelectorComponent, type Theme } from "@earendil-works/pi-coding-agent";
+import { Container, getKeybindings, Spacer, Text, truncateToWidth, visibleWidth, type AutocompleteProvider, type Component } from "@earendil-works/pi-tui";
 
 // UltraDimension logo sampled on a 48 × 52 dot grid, four rows of dots per cell.
 const PIXEL_LOGO = [
@@ -29,6 +29,42 @@ function documentFor(roots: Component[], header: Component) {
 }
 
 const styled = new WeakSet<Component>();
+
+// Pi prepends a summary on resume and appends it on live compaction, possibly
+// followed by a cost notice. Only inspect those slots, even in very long chats.
+export function styleSummary(roots: Component[], header: Component, theme: Pick<Theme, "fg">) {
+  const chat = documentFor(roots, header)?.children[2];
+  if (!(chat instanceof Container)) return;
+  const children = chat.children;
+  for (const item of [children[1], ...children.slice(-6)]) {
+    if (!(item instanceof CompactionSummaryMessageComponent) || styled.has(item)) continue;
+    // Leave the native expanded view and unknown versions untouched.
+    if (typeof Reflect.get(item, "expanded") !== "boolean") continue;
+    const render = item.render.bind(item), mouse = item.handleMouse.bind(item);
+    const collapsed = () => Reflect.get(item, "expanded") === false;
+    item.render = width => {
+      if (!collapsed()) return render(width);
+      const key = getKeybindings().getKeys("app.tools.expand")[0];
+      const hint = key ? "  " + keyLabel(key) + " 查看摘要" : "";
+      const line = " 已整理较早的对话";
+      return [theme.fg("dim", clip(line + (visibleWidth(line + hint) <= width ? hint : ""), width))];
+    };
+    item.handleMouse = event => {
+      if (!collapsed()) return mouse(event);
+      if (event.type === "click" && event.button === "left") {
+        item.setExpanded(true);
+        return {handled:true, target:{component:item, originX:event.screenX-event.x,
+          originY:event.screenY-event.y, width:event.width, height:1}};
+      }
+    };
+    styled.add(item);
+    const tail = children.at(-1);
+    if (tail instanceof Text && children.at(-2) instanceof Spacer) {
+      const status = clean(tail.render(100)[0] ?? "");
+      if (/^Session compacted \d+ times?$/.test(status)) removeToggleStatus(roots, header, status);
+    }
+  }
+}
 
 // Rechecking keeps the original message in the session for the model and
 // evidence checks. Only retire the last assistant bubble in our own view.

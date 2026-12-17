@@ -240,6 +240,7 @@ export default function web(pi: ExtensionAPI) {
     (request.action === "find" && request.url?.trim().toLowerCase() === "all" && request.line === undefined) ||
     (request.action === "research" && request.solve === true && request.localOnly === true));
   let docHints = 0;
+  let pendingDocHint = false;
   let referenceQuestion = false;
   let publicLookup = false;
   let researchOnly = false;
@@ -255,6 +256,7 @@ export default function web(pi: ExtensionAPI) {
     offline = false;
     allowCachedPages = false;
     docHints = 0;
+    pendingDocHint = false;
     referenceQuestion = false;
     publicLookup = researchOnly = false;
     wantsSources = false;
@@ -638,6 +640,14 @@ export default function web(pi: ExtensionAPI) {
     if (typeof request === "function") request(permitted);
   });
   pi.on("context_with_system", ({ messages }) => {
+    // Keep recovery guidance out of command output, copies and session replay.
+    if (pendingDocHint && permitted("docs_lookup")) {
+      const system = messages.find(m => m.role === "system" && m.sections);
+      if (system?.role === "system" && system.sections) {
+        system.sections.ud_retry = "先定位失败断言或出错行。对库行为没把握时用 docs_lookup 核对公开 API，再修改并重跑测试。避免原样重复失败命令。";
+        pendingDocHint = false;
+      }
+    }
     if (!used && !researchOnly) return;
     const available = pi.getActiveTools().filter(permitted);
     for (const m of messages) {
@@ -745,15 +755,7 @@ export default function web(pi: ExtensionAPI) {
     )
       return;
     docHints++;
-    return {
-      content: [
-        ...e.content,
-        {
-          type: "text" as const,
-          text: "先定位失败断言或出错行。对库行为没把握时用 docs_lookup 核对公开 API，再修改并重跑测试。避免原样重复失败命令。",
-        },
-      ],
-    };
+    pendingDocHint = true;
   });
   pi.registerTool({
     name: "knowledge_lookup",
