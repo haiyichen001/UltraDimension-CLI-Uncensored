@@ -13,6 +13,17 @@ const labels = new Map([
   ["task_plan", "任务计划"],
 ]);
 
+// Progress is already on the timer. Only these built-in bookkeeping calls
+// fold away entirely. Other extensions can register their own task_* tools.
+const planActions = new Map([
+  ["task_next", "查看下一步"], ["task_focus", "查看当前步骤"], ["task_resume", "恢复计划"],
+  ["task_checkpoint", "保存进度"], ["task_granularity_check", "检查步骤"], ["task_decompose", "拆分步骤"],
+  ["task_list", "查看计划"], ["task_update", "更新进度"], ["task_evidence", "记录验收结果"],
+  ["task_decision", "记录决定"], ["task_complete", "完成任务"],
+]);
+
+const hidden = { render: () => [], invalidate() {} };
+
 function line(text: string) {
   return { render: (width: number) => [clip(text, width)], invalidate() {} };
 }
@@ -39,13 +50,21 @@ export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
   pi.registerToolRenderer((name, next) => {
     if (name === "subagent") return agents.renderer;
     if (name === "bg_wait") return waitRenderer;
-    const label = labels.get(name);
+    const action = planActions.get(name);
+    const label = action ?? labels.get(name);
     const original = next();
     if (!label) return original;
     return {
       renderShell: "self",
       renderCall(args, theme, ctx) {
         const fields = args as Record<string, unknown> | undefined;
+        if (action && !ctx.expanded) {
+          const forced = name === "task_complete" && fields?.force_with_reason;
+          if (!ctx.isError && !forced) return hidden;
+          const key = keyLabel(ctx.keyText("app.tools.expand").split("/")[0]);
+          const status = ctx.isError ? theme.fg("error", action + "失败") : theme.fg("warning", "强制结束任务");
+          return line(" " + status + (key ? theme.fg("dim", "  " + key + " 详情") : ""));
+        }
         const target = name === "task_plan" ? fields?.title :
           fields?.command ?? fields?.pattern ?? fields?.path ?? fields?.query ?? fields?.url ?? fields?.topic;
         const path = typeof target === "string" ? clean(target) : "";
@@ -95,7 +114,7 @@ export function registerTools(pi: ExtensionAPI, listVisible = () => false) {
         if ((options.expanded || image) && !options.isPartial && original?.renderResult)
           return original.renderResult(result, options, theme, { ...ctx, lastComponent: undefined });
         // Pi redraws the call with the result status and makes that row clickable.
-        if (!options.expanded && !ctx.isError && !image) return { render: () => [], invalidate() {} };
+        if (!options.expanded && (!ctx.isError || action) && !image) return hidden;
         const output = result.content.map(part => part.type === "text" ? part.text : "[image]").join("\n");
         const text = stripVTControlCharacters(output) || (ctx.isError ? "执行失败" : "无输出");
         if (name === "task_plan" && !options.expanded && ctx.isError && text.includes("Plan validation failed")) {

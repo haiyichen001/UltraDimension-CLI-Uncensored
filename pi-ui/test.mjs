@@ -817,6 +817,31 @@ test("agent rows protect both token counters before clipping long task names", a
   assert.doesNotMatch(pending,/window|▰/);
 });
 
+test("routine plan updates stay off the transcript, with failures and forced completion still visible", async t => {
+  const {make,lines} = await agentUI(t);
+  const content = [{type:"text",text:"pi-tasks resume\nNext allowed actions: task_update"}];
+  for (const name of ["task_next","task_focus","task_resume","task_checkpoint","task_granularity_check",
+    "task_decompose","task_list","task_update","task_evidence","task_decision","task_complete"]) {
+    const tool = make(name,{task_id:"T1"},name);
+    tool.markExecutionStarted();
+    assert.deepEqual(lines(tool),[]);
+    tool.updateResult({content});
+    assert.deepEqual(lines(tool),[]);
+    tool.setExpanded(true);
+    assert.match(lines(tool).join(" "),/Next allowed actions/);
+    tool.setExpanded(false);
+    assert.deepEqual(lines(tool),[]);
+  }
+  const failed = make("failed",{task_id:"T1"},"task_update");
+  failed.updateResult({content,isError:true});
+  assert.equal(lines(failed).join("").trim(),"更新进度失败  Ctrl+O 详情");
+  failed.setExpanded(true);
+  assert.match(lines(failed).join(" "),/pi-tasks resume/);
+  const forced = make("forced",{force_with_reason:"override"},"task_complete");
+  forced.updateResult({content});
+  assert.match(lines(forced).join(" "),/强制结束任务.*Ctrl\+O 详情/);
+});
+
 test("successful plan calls stay compact and validation details are available on expansion", async t => {
   const {make,lines}=await agentUI(t);
   const plan = make("plan",{title:"检查依赖"},"task_plan");
