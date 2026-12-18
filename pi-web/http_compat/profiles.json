@@ -1,0 +1,374 @@
+{
+  "_note": "Store of egress fingerprints. Per-record _confidence is authoritative: no record here is fully verified, accept sets lack a first-hand source.",
+  "profiles": [
+    {
+      "id": "chrome-143-windows",
+      "browser": "chrome",
+      "major": "143",
+      "os": "windows",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br, zstd",
+      "header_order": [
+        "host",
+        "connection",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "accept",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "sec-fetch-user",
+        "sec-fetch-dest",
+        "referer",
+        "accept-encoding",
+        "accept-language",
+        "cookie"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "Win32",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. major derived from the verified Edge 143 Chromium core; GREASE decoy brand unsourceable, two-brand list is a residual tell",
+      "sec_ch_ua": "\"Chromium\";v=\"143\", \"Google Chrome\";v=\"143\"",
+      "sec_ch_ua_mobile": "?0",
+      "sec_ch_ua_platform": "\"Windows\""
+    },
+    {
+      "id": "chrome-143-macos",
+      "browser": "chrome",
+      "major": "143",
+      "os": "macos",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br, zstd",
+      "header_order": [
+        "host",
+        "connection",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "accept",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "sec-fetch-user",
+        "sec-fetch-dest",
+        "referer",
+        "accept-encoding",
+        "accept-language",
+        "cookie"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "MacIntel",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. major derived from the verified Edge 143 Chromium core; GREASE decoy brand unsourceable, two-brand list is a residual tell",
+      "sec_ch_ua": "\"Chromium\";v=\"143\", \"Google Chrome\";v=\"143\"",
+      "sec_ch_ua_mobile": "?0",
+      "sec_ch_ua_platform": "\"macOS\""
+    },
+    {
+      "id": "chrome-143-linux",
+      "browser": "chrome",
+      "major": "143",
+      "os": "linux",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br, zstd",
+      "header_order": [
+        "host",
+        "connection",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "accept",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "sec-fetch-user",
+        "sec-fetch-dest",
+        "referer",
+        "accept-encoding",
+        "accept-language",
+        "cookie"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "Linux x86_64",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. major derived from the verified Edge 143 Chromium core; GREASE decoy brand unsourceable, two-brand list is a residual tell",
+      "sec_ch_ua": "\"Chromium\";v=\"143\", \"Google Chrome\";v=\"143\"",
+      "sec_ch_ua_mobile": "?0",
+      "sec_ch_ua_platform": "\"Linux\""
+    },
+    {
+      "id": "firefox-152-windows",
+      "browser": "firefox",
+      "major": "152",
+      "os": "windows",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br",
+      "header_order": [
+        "host",
+        "user-agent",
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "connection",
+        "referer",
+        "cookie",
+        "upgrade-insecure-requests",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "priority"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. third-party latest-version page; MDN Firefox reference reached only as summary"
+    },
+    {
+      "id": "firefox-152-linux",
+      "browser": "firefox",
+      "major": "152",
+      "os": "linux",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br",
+      "header_order": [
+        "host",
+        "user-agent",
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "connection",
+        "referer",
+        "cookie",
+        "upgrade-insecure-requests",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "priority"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. third-party latest-version page; MDN Firefox reference reached only as summary"
+    },
+    {
+      "id": "firefox-140-windows",
+      "browser": "firefox",
+      "major": "140",
+      "os": "windows",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br",
+      "header_order": [
+        "host",
+        "user-agent",
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "connection",
+        "referer",
+        "cookie",
+        "upgrade-insecure-requests",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "priority"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. third-party latest-version page; MDN Firefox reference reached only as summary"
+    },
+    {
+      "id": "firefox-140-linux",
+      "browser": "firefox",
+      "major": "140",
+      "os": "linux",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br",
+      "header_order": [
+        "host",
+        "user-agent",
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "connection",
+        "referer",
+        "cookie",
+        "upgrade-insecure-requests",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "priority"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "",
+      "_confidence": "inferred",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. third-party latest-version page; MDN Firefox reference reached only as summary"
+    },
+    {
+      "id": "safari-26-macos",
+      "browser": "safari",
+      "major": "26",
+      "os": "macos",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br",
+      "header_order": [
+        "host",
+        "sec-fetch-dest",
+        "user-agent",
+        "accept",
+        "referer",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "accept-language",
+        "priority",
+        "accept-encoding",
+        "cookie",
+        "connection"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "MacIntel",
+      "_confidence": "verified-partial",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. AppleWebKit/605.1.15 hardcoded in WebKit UserAgentMac.mm L33; accept set unsourceable"
+    },
+    {
+      "id": "edge-143-windows",
+      "browser": "edge",
+      "major": "143",
+      "os": "windows",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      "accept_language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "accept_encoding": "gzip, deflate, br, zstd",
+      "header_order": [
+        "host",
+        "connection",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "upgrade-insecure-requests",
+        "user-agent",
+        "accept",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "sec-fetch-user",
+        "sec-fetch-dest",
+        "referer",
+        "accept-encoding",
+        "accept-language",
+        "cookie"
+      ],
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "tls_versions": [
+        "1.3",
+        "1.2"
+      ],
+      "timezone": "Asia/Shanghai",
+      "locale": "zh-CN",
+      "platform": "Win32",
+      "_confidence": "verified-partial",
+      "_provenance": "user_agent/line_order measured; accept+encoding are browser defaults without a first-hand source in this session - whole record is inferred. MS Edge docs: UA frozen to Edg/<major>.0.0.0, full build via Sec-CH-UA-Full-Version",
+      "sec_ch_ua": "\"Chromium\";v=\"143\", \"Microsoft Edge\";v=\"143\"",
+      "sec_ch_ua_mobile": "?0",
+      "sec_ch_ua_platform": "\"Windows\""
+    }
+  ]
+}

@@ -13,12 +13,13 @@ import ssl
 import time
 import zlib
 from dataclasses import dataclass
-from urllib.parse import quote, unquote_plus, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies
 
 import certifi
 import urllib3
 import tor
+from egress import credential_query
 
 AGENT = "PiWeb/1.0"
 MAX_BYTES = 12 * 1024 * 1024
@@ -97,11 +98,7 @@ def clean_url(value, *, allow_onion=False):
         (".internal", ".local", ".localhost", ".home.arpa", ".onion")
     ):
         raise WebError("只接受公网域名或公网地址")
-    if re.search(
-        r"(?:^|&)(?:api[_-]?key|access_token|token|signature|x-amz-signature|password|secret)=",
-        unquote_plus(u.query).replace(";", "&"),
-        re.I,
-    ):
+    if credential_query(u.query):
         raise WebError("链接包含疑似凭据，请改用公开网址")
     return urlunsplit(
         (

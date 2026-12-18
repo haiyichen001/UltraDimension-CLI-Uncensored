@@ -137,6 +137,7 @@ To look up a format specification or license, run `ud web install` or point `ud 
 
 ## Local data and permissions
 
+- Pi Web checks search terms and redirect URLs for common credentials and redacts local paths and authentication data in error details. Use public queries and links only.
 - UD stores configuration and sessions in `~/.ud/agent` by default. Credentials in `auth.json` are plain text. Keep `UD_HOME` outside the repository.
 - Local error diagnostics are on by default. UD keeps daily records in the agent directory under `ud/errors` and never uploads them. Records contain categories, platform and version details, model tags and recognized source locations. They omit raw errors, credentials, prompts and command arguments. Set `UD_DIAGNOSTICS=0` to opt out. Temporary sessions and evaluations skip recording. Use `ud errors clear` to delete diagnostics while keeping sessions and settings.
 - `re_probe` reads bytes locally. Remote providers receive conversation content and relevant tool output. Check which results you can share before analyzing sensitive files.
