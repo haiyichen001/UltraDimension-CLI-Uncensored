@@ -74,12 +74,13 @@ npm --prefix cli run build
 node cli/ud.mjs doctor
 ```
 
-`doctor` checks your local installation without signing in. [Configure a provider](cli/README.md#模型接入与切换) and start a session. The interactive prompts and most linked guides are in Chinese.
+`doctor` checks your local installation without signing in. Start a session directly.
 
 ```sh
-node cli/ud.mjs login
 node cli/ud.mjs
 ```
+
+After installation, run `ud`. If you already linked an account, UD opens the chat. Otherwise, paste an API key from [UltraDimension](https://api.ultradimension.cn/console) or [CloudDream](https://api.tutorial.clouddreamai.com/keys) at the hidden prompt. UD loads the model list, selects a default and opens the chat. For any other provider, enter `3` before pasting a key. Run `ud login` to switch accounts. The prompts and [provider guide](cli/README.md#模型接入与切换) are in Chinese.
 
 Try the [copyright notice example](#which-copyright-notices-belong-in-a-release) in the repository you just cloned. All three files are included.
 

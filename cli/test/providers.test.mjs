@@ -1,4 +1,6 @@
 import test from "node:test";
+import {randomBytes} from "node:crypto";
+import {cloud,ultra} from "../lib/login.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,renameSync,readdirSync} from "node:fs";
@@ -20,7 +22,7 @@ function setup(t, launcher=entry) {
     assert.ifError(r.error);
     assert.equal(r.status,code,args.join(" ")+"\n"+r.stderr+"\n"+r.stdout.slice(-500));
     assert.doesNotMatch(r.stderr+r.stdout,/secret-test-/);
-    return r.stdout;
+    return extra.UD_TEST_LOGIN ? r.stderr+r.stdout : r.stdout;
   }
   const read=file=>JSON.parse(readFileSync(join(dir,"agent",file),"utf8"));
   const logs=()=>readFileSync(trace,"utf8").split("\n").filter(Boolean).map(s=>JSON.parse(s));
@@ -33,6 +35,140 @@ function setup(t, launcher=entry) {
   };
   return {run,read,logs,rpc,agent:join(dir,"agent")};
 }
+
+const ultraKey = () => "sk-ultra-open-" + randomBytes(32).toString("base64url");
+const cloudKey = () => "sk-" + randomBytes(24).toString("hex");
+const dev = join(import.meta.dirname,"../../pi-ud/refresh.mjs");
+
+function wizard(t,launcher=entry) {
+  const {agent,read,run,logs}=setup(t,launcher);
+  function start(answers,key="",args=[],extra={},code=0) {
+    const output = run(args,answers===null?key+"\n":"",{
+      PI_CODING_AGENT_DIR:agent,PI_OFFLINE:"0",
+      NODE_OPTIONS:"--import="+new URL("./login-transport.mjs",import.meta.url).href,
+      UD_TEST_LOGIN:JSON.stringify(answers),UD_TEST_KEY:key,...extra,
+    },code);
+    if (key) assert.ok(!output.includes(key),"key was echoed");
+    return output;
+  }
+  return {start,agent,read,logs};
+}
+
+for (const launcher of [entry,dev]) test("first login from "+(launcher===dev?"Pi":"UD")+" accepts one key and continues",t=>{
+  const {start,read,logs,agent}=wizard(t,launcher);
+  const key=ultraKey();
+  const output=start([key],key);
+  assert.match(output,/还没有登录/);
+  assert.match(output,/超维方程/);
+  assert.match(output,/云梦智联/);
+  assert.doesNotMatch(output,/协议 |服务地址|英文名/);
+  if (launcher===entry) assert.match(output,/ENTERED_EDITOR/);
+  assert.deepEqual(logs(),[{url:new URL("/v1/models",ultra.console).href,redirect:"error",expectedKey:true}]);
+  assert.equal(read("settings.json").defaultProvider,ultra.id);
+  assert.equal(read("settings.json").defaultModel,"code");
+  assert.ok(read("auth.json")[ultra.id].key===key);
+  for(const file of ["settings.json","models.json","ud/providers/"+ultra.id+".json"])
+    assert.ok(!JSON.stringify(read(file)).includes(key));
+  assert.doesNotMatch(start([]),/还没有登录/);
+  assert.equal(logs().length,0);
+  writeFileSync(join(agent,"auth.json"),"{}");
+  assert.match(start([key],key,["--resume"]),/还没有登录/);
+  start([],"",["logout"]);
+  const next=cloudKey();
+  assert.match(start([next],next),/已连接 云梦智联/);
+  assert.equal(read("settings.json").defaultProvider,cloud.id);
+  assert.deepEqual(logs(),[{url:new URL("/v1/models",cloud.console).href,redirect:"error",expectedKey:true}]);
+});
+
+test("login keeps portal credentials and does not probe a second host after failure",t=>{
+  const {start,read,logs,agent}=wizard(t);
+  const saved=ultraKey();
+  start([saved],saved,["login"]);
+  const prior=read("auth.json");
+  const settings=read("settings.json");
+  const state=read("ud/providers/"+ultra.id+".json");
+  const models=read("models.json");
+  const portal="ud-portal";
+  writeFileSync(join(agent,"settings.json"),JSON.stringify({...settings,defaultProvider:portal}));
+  writeFileSync(join(agent,"ud/providers/"+portal+".json"),JSON.stringify({...state,portal:true}));
+  models.providers[portal]=models.providers[ultra.id];
+  writeFileSync(join(agent,"models.json"),JSON.stringify(models));
+  writeFileSync(join(agent,"auth.json"),JSON.stringify({...prior,[portal]:prior[ultra.id]}));
+  assert.doesNotMatch(start([]),/还没有登录/);
+  assert.deepEqual(logs(),[]);
+  const key=cloudKey();
+  const output=start([key,"\x03"],key,["login"],{UD_TEST_REJECT:"401"},1);
+  assert.match(output,/HTTP 401/);
+  assert.match(output,/已取消登录/);
+  assert.equal(logs().length,1);
+  assert.equal(read("settings.json").defaultProvider,portal);
+  assert.ok(read("auth.json")[portal].key===saved);
+  assert.equal(read("auth.json")[cloud.id],undefined);
+  const replacement=cloudKey();
+  assert.match(start([key,replacement],replacement,["login"],{UD_TEST_REJECT:"403"}),/已连接 云梦智联/);
+  assert.deepEqual(logs().map(row=>row.expectedKey),[false,true]);
+  assert.ok(read("auth.json")[portal].key===saved);
+});
+
+test("first login protects keys on network failure, unsafe arguments and changed model destinations",t=>{
+  const {start,read,logs,agent}=wizard(t);
+  const key=ultraKey();
+  assert.match(start([],key,["login",key],{},1),/不要把密钥写进命令/);
+  assert.deepEqual(logs(),[]);
+  assert.match(start([key],key,[],{UD_TEST_REJECT:"timeout"},1),/连接超维方程超时/);
+  assert.equal(logs().length,1);
+  assert.match(start([key],key),/还没有登录/);
+  const models=read("models.json");
+  models.providers[ultra.id].models[0].baseUrl="https://custom.invalid/v1";
+  writeFileSync(join(agent,"models.json"),JSON.stringify(models));
+  const next=ultraKey();
+  assert.match(start([next],next,["login"],{},1),/尚未发送/);
+  assert.deepEqual(logs(),[]);
+  assert.ok(read("auth.json")[ultra.id].key===key);
+});
+
+test("ambiguous keys need an explicit destination and stdin is never sent on a guess",t=>{
+  const {start,logs}=wizard(t);
+  const key=randomBytes(30).toString("hex");
+  assert.match(start([key,"2"],key,["login"]),/尚未发送/);
+  assert.deepEqual(logs(),[{url:new URL("/v1/models",cloud.console).href,redirect:"error",expectedKey:true}]);
+  assert.match(start(null,cloudKey(),["login","--key-stdin"],{},1),/--provider ud-clouddream/);
+  assert.equal(logs().length,0);
+  start(null,key,["login","--key-stdin","--provider",cloud.id]);
+  assert.ok(logs()[0].expectedKey);
+  start(null,ultraKey(),["login","--key-stdin"]);
+  assert.equal(logs()[0].url,new URL("/v1/models",ultra.console).href);
+  start(null,ultraKey(),["login","--key-stdin","--base-url","https://custom.invalid/v1"],{},1);
+  assert.equal(logs().length,0);
+});
+
+test("other providers use built-in endpoints or custom settings",t=>{
+  const {start,read,logs}=wizard(t);
+  const key=randomBytes(24).toString("base64url");
+  for (const [n,id] of ["openai","anthropic","google","deepseek"].entries()) {
+    start(["3",String(n+1),key],key,["login"]);
+    assert.equal(read("settings.json").defaultProvider,"ud-"+id);
+    assert.equal(logs().length,1);
+    assert.ok(logs()[0].expectedKey);
+  }
+  start(["3","5","lab","","https://custom.invalid/v1",key],key,["login"]);
+  assert.equal(read("settings.json").defaultProvider,"lab");
+  assert.equal(logs()[0].url,"https://custom.invalid/v1/models");
+});
+
+test("cancellation stops launch and native auth, automation and offline commands skip the wizard",t=>{
+  const {start,logs}=wizard(t);
+  for(const exit of [null,"\x03"]) {
+    const output=start([exit],"",[],{},1);
+    assert.match(output,/取消登录/);
+    assert.doesNotMatch(output,/ENTERED_EDITOR/);
+    assert.deepEqual(logs(),[]);
+  }
+  for(const args of [["--offline"],["--mode","rpc"],["-p","fixture"],["--list-models"],["--help"],["doctor"]])
+    assert.doesNotMatch(start([],"",args),/还没有登录/);
+  assert.doesNotMatch(start([],"",[],{OPENAI_API_KEY:"fixture"}),/还没有登录/);
+  assert.doesNotMatch(start(null),/还没有登录/);
+});
 test("doctor reports memory policy once in both local Pi and packaged launchers",t=>{
   for (const launcher of [entry,join(import.meta.dirname,"../../pi-ud/refresh.mjs")]) {
     const {run,agent}=setup(t,launcher);

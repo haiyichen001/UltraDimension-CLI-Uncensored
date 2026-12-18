@@ -21,13 +21,13 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
 4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.21.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.21.0.tgz -- ud doctor` 临时运行。
-5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
-6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
+5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
+6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
 联网与媒体工具按需安装。已有 uv 可运行 `ud web install` 创建独立 Python 环境并下载 Firefox，Linux 需要系统具备 Firefox 所需动态库。已有环境可用 `ud web use <Python绝对路径> [PDF解释器] [视频解释器]`。核心对话无需 Python。
 
 配置和会话保存在 `~/.ud/agent`，可用绝对路径环境变量 `UD_HOME` 更改根目录。内置扩展和主题随发行版同步，其他配置保留。
-非交互登录请用 `--base-url` 指定地址，并用 `--key-stdin` 从标准输入读取密钥。更换目标地址前请先退出登录。
+脚本登录时将密钥通过标准输入传给 `ud login --provider ud-ultradimension --key-stdin` 或 `ud login --provider ud-clouddream --key-stdin`。超维专用密钥可省略服务名。云梦的格式也有其他厂商使用，管道输入时需要指定服务名。自定义服务使用 `--base-url` 和 `--key-stdin`。不要把密钥写入命令行。
 
 从旧版升级到 3.12.5 时，UD 会在本机核对旧服务的名称、地址和协议。匹配成功后，模型设置会按服务商分别保存，旧文件保留为同目录的 `.bak-…` 备份。凭据位置不变。出现配置冲突时，先核对两个配置的归属，再重试。请勿公开配置或备份。运行 `ud doctor` 只检查本地配置，服务的连通性需通过实际请求确认。
 
@@ -62,7 +62,13 @@ Linux 需要 cgroup v2 内存控制器、运行中的 systemd 用户管理器及
 
 ## 模型接入与切换
 
-首次使用运行 `ud login`。输入服务名称（如 `lab`），或直接回车使用 `ud-custom`。名称用小写字母开头，可含数字、连字符和下划线。请避开内置服务名。命令行可直接指定协议和地址，密钥在提示后输入。将示例中的地址和模型 ID 换成自己的配置。
+首次在终端运行 `ud` 会自动引导登录。已有账号要换密钥或服务时，运行 `ud login`。
+
+- 使用[超维方程](https://api.ultradimension.cn/console)或[云梦智联](https://api.tutorial.clouddreamai.com/keys)时，直接粘贴 API Key 并回车。超维专用密钥连接超维方程，`sk-` 后接 48 位字母或数字的密钥连接云梦。也可以先输入 `1` 或 `2` 明确选择平台。
+- 其他厂商请先输入 `3`，再选 OpenAI、Anthropic、Google Gemini、DeepSeek 或自定义接口。自定义服务名用小写字母开头，可含数字、连字符和下划线，留空使用 `ud-custom`。
+- 输入密钥时屏幕不回显。无法识别格式时，先选来源，无需再粘贴。UD 只向选定的平台请求模型清单，验证失败不会换平台试用同一把密钥。按 Ctrl+C 取消可保留原账号。
+
+登录成功后，UD 保留仍可用的默认模型，否则从清单选择对话模型。从 `ud` 启动会自动进入会话。也可在命令行指定协议和地址，在提示后输入密钥。将示例中的地址和模型 ID 换成自己的配置。
 
 ```sh
 ud login --provider lab --api chat --base-url https://example.invalid/v1

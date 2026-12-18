@@ -5,6 +5,26 @@ const protocols = {
   anthropic: "anthropic-messages", gemini: "google-generative-ai",
 };
 const builtins = builtinProviders();
+export function nativeEndpoint(id) {
+  const model = builtins.find(p=>p.id===id)?.getModels()[0];
+  if (!model?.baseUrl) throw Error("内置服务暂不可用，请选择自定义接口");
+  return {base:model.baseUrl,api:model.api};
+}
+
+export async function nativeLogin(id) {
+  const {defaultProviderAuthContext} = await import("@earendil-works/pi-ai");
+  const ctx = defaultProviderAuthContext();
+  const signal = new AbortController().signal;
+  for (const provider of builtins) {
+    if (id && provider.id!==id) continue;
+    const api = provider.auth?.apiKey;
+    if (!api) continue;
+    try {
+      if ((await api.resolve({ctx,signal}))?.auth?.apiKey) return true;
+    } catch { /* Missing optional platform credentials. */ }
+  }
+  return false;
+}
 export function checkProvider(id) {
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || Object.hasOwn(Object.prototype, id) ||
       id === "ud-a100" || builtins.some(p => p.id === id))
@@ -50,7 +70,10 @@ export async function discover(base, api, key, timeout = 15000) {
       url.searchParams.set(google ? "pageToken" : "after_id", cursor);
     }
     const response = await fetch(url.href, {headers, redirect:"error", signal});
-    if (!response.ok) throw Error("模型清单请求失败 HTTP " + response.status);
+    if (!response.ok) {
+      const hint = [401,403].includes(response.status) ? "，请确认密钥和平台匹配，账号有模型访问权限。" : "";
+      throw Object.assign(Error("模型清单请求失败 HTTP " + response.status + hint), {status:response.status});
+    }
     const body = await response.json().catch(()=>{throw Error("模型清单不是有效 JSON，请检查服务地址或使用 --manual --model");});
     const data = google ? body.models : body.data;
     if (!Array.isArray(data)) throw Error("无法解析模型清单，请检查协议或使用 --manual --model");
