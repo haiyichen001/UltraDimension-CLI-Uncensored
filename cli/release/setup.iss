@@ -35,10 +35,30 @@ begin
   Result := ExpandConstant('{param:UDTEST|0}') = '1';
 end;
 
+procedure ConnectPortal;
+var Name, Prefix, Ref, Args: String; I, ResultCode: Integer;
+begin
+  if WizardSilent then exit;
+  Name := ExtractFileName(ExpandConstant('{srcexe}'));
+  Prefix := 'ud-{#Version}-win32-x64-setup-';
+  if Copy(Name, 1, Length(Prefix)) <> Prefix then exit;
+  Ref := Copy(Name, Length(Prefix) + 1, 32);
+  if Length(Ref) <> 32 then exit;
+  for I := 1 to Length(Ref) do
+    if Pos(Copy(Ref,I,1), '0123456789abcdef') = 0 then exit;
+  WizardForm.StatusLabel.Caption := 'Connecting to your UltraDimension account in the browser...';
+  Args := '"' + ExpandConstant('{app}\package\lib\portal.mjs') + '" ' + Ref;
+  if not Exec(ExpandConstant('{app}\node.exe'), Args, ExpandConstant('{app}'),
+              SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    MsgBox('UD is installed. Account linking did not finish. Download again while signed in or run ud login.', mbInformation, MB_OK);
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 var P, Dir: String;
 begin
-  if (Step <> ssPostInstall) or IsSmokeTest or not WizardIsTaskSelected('addpath') then exit;
+  if (Step <> ssPostInstall) or IsSmokeTest then exit;
+  ConnectPortal;
+  if not WizardIsTaskSelected('addpath') then exit;
   Dir := ExpandConstant('{app}\bin');
   RegQueryStringValue(HKCU, 'Environment', 'Path', P);
   if Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(P) + ';') = 0 then begin

@@ -12,13 +12,15 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 
 ## 安装与启动
 
+登录官网下载 Windows 安装包后，请在 30 分钟内安装并保留原文件名。安装时会打开浏览器，用下载账号绑定默认 API Key。同一浏览器保持登录即可自动完成。安装包不含 API Key。更换密钥后可重新下载安装。GitHub 版本仍可使用 `ud login` 手动配置。
+
 选择适合当前系统的安装方式。使用 Windows 安装程序或便携包无需预装 Node.js 或 Pi。
 建议先运行 `where.exe ud` 或 `command -v ud` 检查旧命令。已有同名入口时使用便携包的完整路径，避免覆盖旧版。
 
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.20.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.20.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.21.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.21.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud login` 配置服务商和模型。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 运行 `ud` 开始，`ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 

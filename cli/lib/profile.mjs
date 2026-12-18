@@ -171,6 +171,26 @@ async function mergeCatalog(p, rows, requested) {
   if (requested && !existing.has(requested)) throw Error("清单中没有所选模型，指定已知 ID 可加 --manual");
 }
 
+// The installer can update only its own pinned provider. Rebuild its catalog
+// rather than inheriting user-supplied endpoint or header overrides.
+export async function configurePortal(key, model, baseUrl) {
+  const {checkId} = await import("./catalog.mjs");
+  checkId(model);
+  const id = "ud-portal", p = profile(id);
+  if ((p.config || p.auth[id]) && (!p.state.portal || p.state.baseUrl !== baseUrl))
+    throw Error("ud-portal 名称已占用，请先检查本机配置");
+  const api = "openai-completions";
+  p.state = {portal:true,baseUrl,api,loginAt:Date.now()};
+  p.config = {name:"UltraDimension",api,baseUrl,models:[]};
+  (p.models.providers ??= {})[id] = p.config;
+  await mergeCatalog(p,[{id:model,discovered:false}],model);
+  p.settings.defaultProvider = id;
+  p.settings.defaultModel = model;
+  p.auth[id] = {type:"api_key",key};
+  saveProfile(p);
+  save("auth.json",p.auth);
+}
+
 export async function login(args) {
   const {v,overrides} = loginOptions(args);
   const {checkProvider,checkId,protocol,endpoint,discover} = await import("./catalog.mjs");

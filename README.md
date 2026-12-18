@@ -62,6 +62,8 @@ re_probe 观察（只读实测）：sample.bin
 
 ## 快速开始
 
+登录官网下载 Windows 安装包后，请在 30 分钟内安装并保留原文件名。安装时会打开浏览器，用下载账号绑定默认 API Key。同一浏览器保持登录即可自动完成。安装包不含 API Key。更换密钥后可重新下载安装。GitHub 版本仍可使用 `ud login` 手动配置。
+
 [下载最新稳定版及 SHA256SUMS](../../releases/latest) · [历史版本](../../releases)
 
 维护者将新版的 `cli/package.json` 和对应代码推送到 `main` 后，GitHub Actions 在 Windows、macOS 和 Linux 构建并测试安装包。四个构建任务及离线安装检查通过后发布 `ud-vX.Y.Z`，官网按正式发布的版本和安装包摘要同步。Apple 芯片版复用同一份 macOS 应用代码，使用校验过的官方 ARM64 Node.js 运行时，检查原生模块架构。独立的 Apple 芯片测试任务验证实际发布包，排队不影响其他平台发布。已发布的版本不会被同版本提交覆盖。
@@ -198,7 +200,7 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
-<summary>3.20.0 更新 · 命令内存保护</summary>
+<summary>3.21.0 更新 · 命令内存保护</summary>
 
 - Windows x64 默认限制 Bash、PowerShell 命令及其子进程的合计内存。多个命令还受单代理和会话总额约束。主会话保留在命令进程组之外。
 - 支持 systemd 用户作用域和 cgroup v2 的 Linux 环境可限制单条命令。各平台在可用内存偏低时降低并发。
