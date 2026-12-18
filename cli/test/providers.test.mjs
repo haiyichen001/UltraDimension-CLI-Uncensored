@@ -44,7 +44,7 @@ function wizard(t,launcher=entry) {
   const {agent,read,run,logs}=setup(t,launcher);
   function start(answers,key="",args=[],extra={},code=0) {
     const output = run(args,answers===null?key+"\n":"",{
-      PI_CODING_AGENT_DIR:agent,PI_OFFLINE:"0",
+      PI_CODING_AGENT_DIR:agent,PI_OFFLINE:"0",UD_AUTO_UPDATE:"0",
       NODE_OPTIONS:"--import="+new URL("./login-transport.mjs",import.meta.url).href,
       UD_TEST_LOGIN:JSON.stringify(answers),UD_TEST_KEY:key,...extra,
     },code);

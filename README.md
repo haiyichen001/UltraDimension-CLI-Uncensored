@@ -66,6 +66,8 @@ re_probe 观察（只读实测）：sample.bin
 
 [下载最新稳定版及 SHA256SUMS](../../releases/latest) · [历史版本](../../releases)
 
+使用 3.21.0 或更早版本时，请先安装一次最新正式版。从 3.22.0 起，发行包在交互启动时自动检查 GitHub，后台下载并校验新版，下次启动生效。用 `ud update --check` 查看版本，`ud update` 立即更新。详见[自动更新与回退](cli/README.md#自动更新)。
+
 维护者将新版的 `cli/package.json` 和对应代码推送到 `main` 后，GitHub Actions 在 Windows、macOS 和 Linux 构建并测试安装包。四个构建任务及离线安装检查通过后发布 `ud-vX.Y.Z`，官网按正式发布的版本和安装包摘要同步。Apple 芯片版复用同一份 macOS 应用代码，使用校验过的官方 ARM64 Node.js 运行时，检查原生模块架构。独立的 Apple 芯片测试任务验证实际发布包，排队不影响其他平台发布。已发布的版本不会被同版本提交覆盖。
 
 需要 Git、npm 和 Node.js 24.13.0 或更高版本。Windows 源码构建还需 Go 1.23 或更高版本。使用安装包无需 Go。克隆后，在仓库根目录构建并检查 CLI。

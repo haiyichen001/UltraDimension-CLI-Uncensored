@@ -57,5 +57,5 @@ jobs:
           python-version: '3.11'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
-      - run: node --test test/command-memory.test.mjs
+      - run: node --test test/command-memory.test.mjs test/update.test.mjs
       - run: node --test --test-name-pattern "Windows shell memory|delegated shell|read-only reviewers" test/suite.test.mjs

@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { agent, home, pkg, prepare, startSession, migrateProviderState, diagnostics,
   commandHelp, modelHelp, modelCommand } from "./lib/profile.mjs";
 import { update } from "./lib/update.mjs";
+import { launchUpdate } from "./lib/auto-update.mjs";
 import { web } from "./lib/web.mjs";
 import { diagnostics as localErrors, errorCommand, observeFatalErrors } from "./assets/extensions/ultradimension/errors.mjs";
 import { observedWindow } from "./assets/extensions/ultradimension/runtime.mjs";
@@ -21,13 +22,15 @@ ud errors               查看本机最近 7 天的错误
 ud --ud-lab             在独立 Git 目录启用自动实验
 ud web install          用 uv 安装可选的联网、PDF 和视频工具
 ud web use <python>     使用已有的 Python 环境
-ud update               查看更新方式
+ud update               立即更新到 GitHub 最新正式版
+ud update --check       只检查版本
 ud --help               显示此帮助
 
 UD CLI 开源仓库  ${pkg.repository.url}
 会话中输入 /ud repo 查看仓库地址。`;
 
 async function main([command, ...rest]) {
+  if (await launchUpdate(process.argv.slice(2))) return;
   if (["--version","-v"].includes(command)) return console.log(title);
   if (["--help","-h","help"].includes(command)) return console.log(title + "\n" + help);
   if (command === "errors") return console.log(errorCommand(agent, rest));
@@ -58,6 +61,7 @@ async function main([command, ...rest]) {
   process.env.PI_CODING_AGENT_SESSION_DIR = join(agent, "sessions");
   process.env.PI_PACKAGE_DIR = pi;
   process.env.PI_SELF_UPDATE_COMMAND = "ud update";
+  process.env.PI_SKIP_VERSION_CHECK = "1";
   process.argv[1] = bin;
   await import(pathToFileURL(bin).href);
 }

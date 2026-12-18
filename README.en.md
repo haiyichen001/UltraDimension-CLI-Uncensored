@@ -64,6 +64,8 @@ In this repository, the [project license](LICENSE) identifies UltraDimension as 
 
 ## Quickstart
 
+If you use 3.21.0 or earlier, install the [latest stable release](../../releases/latest) once. Starting with 3.22.0, interactive launches check GitHub for stable releases in the background. The next launch uses the new version after checksum and startup checks pass. Run `ud update --check` to compare versions or `ud update` to update immediately. Set `UD_AUTO_UPDATE=0` to disable automatic checks.
+
 You'll need Git, Node.js 24.13.0 or later, and npm. Building from source on Windows also requires Go 1.23 or later. The packaged CLI includes the compiled helper. Build and run the CLI from the repository root.
 
 ```sh

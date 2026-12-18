@@ -2,13 +2,12 @@ import { spawnSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
+import { upgrade } from "./auto-update.mjs";
 
 // Never install a same-named package from a public registry.
 export async function update(args) {
-  if (!args.length) {
-    console.log("从可信的发布渠道获取新版和 SHA256SUMS。运行 ud update <安装程序.exe 或 npm 包.tgz> <SHA256>。便携版请解压到新目录后切换启动路径。");
-    return;
-  }
+  if (!args.length) return upgrade();
+  if (args.length===1 && args[0]==="--check") return upgrade({check:true});
   if (args.length !== 2 || !/^[0-9a-f]{64}$/i.test(args[1])) throw Error("用法  ud update <文件> <SHA256>");
   const file = resolve(args[0]);
   const hash = createHash("sha256");
