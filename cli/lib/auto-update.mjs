@@ -126,7 +126,9 @@ async function install(release,prior) {
     mkdirSync(dir);
     // Use the OS archiver, never a tar executable in the user's project.
     const tar = windows ? join(process.env.SystemRoot,"System32","tar.exe") : "/usr/bin/tar";
-    const extracted = spawnSync(tar,["-xf",file,"-C",dir],{cwd:work,windowsHide:true,stdio:"ignore"});
+    // Some Windows tar builds convert argv through the system code page.
+    // Pass the Unicode parent only through the native working directory.
+    const extracted = spawnSync(tar,["-xf",name,"-C","bundle"],{cwd:work,windowsHide:true,stdio:"ignore"});
     if (extracted.status!==0) throw Error("无法解压已校验的 UD 发行包，请检查系统 tar 和可用空间");
     validate(dir,version,join(work,"probe"));
     writeFileSync(join(dir,".ud-install-"+id),"",{flag:"wx",mode:0o600});

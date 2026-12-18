@@ -99,7 +99,8 @@ test("real archive, failed health check, one-shot update, cached offline dispatc
     'else if (command==="doctor") process.exitCode=process.env.UD_TEST_SCENARIO==="broken"?1:0;',
     'else { console.log(JSON.stringify(rest)); process.exitCode=7; }'
   ].join("\n"));
-  const tar=spawnSync("tar",[process.platform==="win32"?"-acf":"-czf",archive,binary,"package"],{cwd:source,encoding:"utf8"});
+  const tar=spawnSync("tar",[process.platform==="win32"?"-acf":"-czf",archiveName(version),"-C","release",binary,"package"],
+    {cwd:dir,encoding:"utf8"});
   assert.equal(tar.status,0,tar.stderr);
   writeFileSync(archive+".sha",createHash("sha256").update(readFileSync(archive)).digest("hex"));
   mkdirSync(join(home,"agent"),{recursive:true});
