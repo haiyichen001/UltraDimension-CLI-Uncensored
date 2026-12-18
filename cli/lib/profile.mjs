@@ -459,7 +459,7 @@ export function commandHelp([command,...args]) {
       const use = "ud web use <Python 绝对路径> [PDF Python] [视频 Python]    使用已有环境";
       return args[0] === "use" ? use : args[0] === "install" ? install : install + "\n" + use;
     }
-    case "update": return "ud update    查看更新方式\nud update <安装程序.exe 或 npm 包.tgz> <SHA256>    核对文件后安装";
+    case "update": return "ud update    下载并切换到 GitHub 最新正式版，下次启动生效\nud update --check    只查看版本\nud update <安装程序.exe 或 npm 包.tgz> <SHA256>    核对文件后安装\n设置 UD_AUTO_UPDATE=0 可关闭启动时的自动更新。";
   }
 }
 export async function modelCommand([command,...args]) {

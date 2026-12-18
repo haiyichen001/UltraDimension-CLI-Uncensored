@@ -1,0 +1,128 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, unlinkSync, utimesSync, writeFileSync} from "node:fs";
+import {rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {archiveName, newer, stable} from "../lib/releases.mjs";
+import {distributed, eligible} from "../lib/auto-update.mjs";
+import {app, pkg} from "../lib/profile.mjs";
+
+test("stable release ordering, native archives and update eligibility",()=>{
+  assert.ok(newer("3.100.1","3.99.9"));
+  for (const v of ["3.2.1-beta","03.2.1","3.2","../../3.2.1","3.2.1+test","3.2.1/"]) assert.ok(!stable(v));
+  assert.ok(!newer("1.2.3","1.2.3") && !newer("1.2.3","1.3.0"));
+  assert.equal(archiveName("1.2.3","win32","x64"),"ud-1.2.3-win32-x64.zip");
+  for (const os of ["darwin","linux"]) for (const arch of ["x64","arm64"])
+    assert.equal(archiveName("1.2.3",os,arch),"ud-1.2.3-"+os+"-"+arch+".tar.gz");
+  assert.throws(()=>archiveName("1.2.3","linux","ia32"));
+  assert.ok(!distributed(app));
+  assert.ok(distributed(join("node_modules","@ultradimension","cli")));
+  for (const args of [[],["--resume"],["-c"],["--model","example"]]) assert.ok(eligible(args,{},true));
+  assert.ok(!eligible(["--model","example","--offline"],{},true));
+  for (const env of [{CI:"1"},{UD_AUTO_UPDATE:"0"},{PI_OFFLINE:"1"},{PI_SUBAGENT_CHILD:"1"}])
+    assert.ok(!eligible([],env,true));
+  for (const a of ["--help","--version","-p","--offline","--mode","doctor","update"])
+    assert.ok(!eligible([a],{},true));
+  assert.ok(!eligible([],{},false));
+});
+
+const version = "99.2.0";
+const binary = process.platform==="win32" ? "node.exe" : "node";
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(),"ud upgrade 中文 "));
+  t.after(()=>rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const dist=join(dir,"node_modules","@ultradimension","cli");
+  const home=join(dir,"profile");
+  const root=join(home,"updates",process.platform+"-"+process.arch);
+  const archive=join(dir,archiveName(version));
+  const requests=join(dir,"requests");
+  const env={...process.env,UD_HOME:home,UD_TEST_VERSION:version,PI_OFFLINE:"0",NODE_OPTIONS:"",
+    UD_TEST_ARCHIVE:archive,UD_TEST_REQUESTS:requests};
+  const modules = readdirSync(join(app,"lib")).map(file=>join("lib",file));
+  for (const file of ["package.json","ud.mjs",...modules,"assets/extensions/ultradimension/errors.mjs",
+    "assets/extensions/ultradimension/runtime.mjs"]) cpSync(join(app,file),join(dist,file),{recursive:true});
+  function run(args=[],scenario="",code=0,extra={}) {
+    writeFileSync(requests,"");
+    const entry=args ? "ud.mjs" : "lib/update-once.mjs";
+    const result=spawnSync(process.execPath,["--import",new URL("./release-transport.mjs",import.meta.url).href,
+      join(dist,entry),...args??[]],{cwd:dir,encoding:"utf8",timeout:90000,
+      env:{...env,UD_TEST_SCENARIO:scenario,...extra}});
+    assert.ifError(result.error);
+    assert.equal(result.status,code,result.stderr+result.stdout);
+    return result.stdout+result.stderr;
+  }
+  const calls=()=>readFileSync(requests,"utf8").split("\n").filter(Boolean);
+  return {dir,archive,root,home,run,calls};
+}
+
+test("update checks do not install, follow arbitrary redirects, downgrade or accept damaged releases",t=>{
+  const {run,calls,root,archive}=fixture(t);
+  assert.match(run(["update","--check"]),/99\.2\.0/);
+  assert.equal(calls().length,1);
+  assert.ok(!existsSync(root));
+  assert.match(run(["update"],"",0,{UD_TEST_VERSION:"1.0.0"}),/无需更新/);
+  assert.equal(calls().length,1);
+  writeFileSync(archive+".sha","0".repeat(64));
+  for (const [scenario,hint] of [["foreign",/无法确认/],["offline",/无法连接/],["duplicate",/校验清单/],
+    ["oversize",/清单过大/],["redirect",/未知/],["truncated",/SHA256/],["api-preview",/正式版/]]) {
+    assert.match(run(["update"],scenario,1),hint);
+    assert.ok(!calls().some(s=>s.includes("foreign.invalid")));
+    assert.deepEqual(readdirSync(root),["last-check"]);
+    assert.ok(run(["--version"]).includes(pkg.version));
+  }
+  const earlier=new Date(Date.now()-6*60000);
+  utimesSync(join(root,"last-check"),earlier,earlier);
+  run(null,"offline",1);
+  assert.equal(calls().length,2);
+  run(null);
+  assert.deepEqual(calls(),[]);
+  writeFileSync(join(root,"update.lock"),String(process.pid));
+  assert.match(run(["update"]),/另一个终端/);
+  assert.deepEqual(calls(),[]);
+  assert.match(run(["update"],"",1,{PI_OFFLINE:"1"}),/离线模式/);
+  assert.deepEqual(calls(),[]);
+});
+
+test("real archive, failed health check, one-shot update, cached offline dispatch and fallback",t=>{
+  const {run,calls,dir,root,home,archive}=fixture(t);
+  const source=join(dir,"release");
+  mkdirSync(join(source,"package"),{recursive:true});
+  copyFileSync(process.execPath,join(source,binary));
+  writeFileSync(join(source,"package","package.json"),JSON.stringify({name:pkg.name,version}));
+  writeFileSync(join(source,"package","ud.mjs"),[
+    'const [command,...rest]=process.argv.slice(2);',
+    'if (command==="--version") console.log("UltraDimension "+'+JSON.stringify(version)+');',
+    'else if (command==="doctor") process.exitCode=process.env.UD_TEST_SCENARIO==="broken"?1:0;',
+    'else { console.log(JSON.stringify(rest)); process.exitCode=7; }'
+  ].join("\n"));
+  const tar=spawnSync("tar",[process.platform==="win32"?"-acf":"-czf",archive,binary,"package"],{cwd:source,encoding:"utf8"});
+  assert.equal(tar.status,0,tar.stderr);
+  writeFileSync(archive+".sha",createHash("sha256").update(readFileSync(archive)).digest("hex"));
+  mkdirSync(join(home,"agent"),{recursive:true});
+  const auth=join(home,"agent","auth.json");
+  writeFileSync(auth,"{}");
+  assert.match(run(["update"],"broken",1),/自检失败/);
+  assert.deepEqual(readdirSync(root),["last-check"]);
+  assert.ok(run(["--version"]).includes(pkg.version));
+  unlinkSync(join(root,"last-check"));
+  assert.equal(run(null,"api"),"");
+  assert.equal(calls().length,4);
+  assert.match(calls().at(-1),/assets\/2/);
+  assert.equal(run(null),"");
+  assert.deepEqual(calls(),[]);
+  assert.equal(run(["--version"],"",0,{PI_OFFLINE:"1"}).trim(),"UltraDimension "+version);
+  const args=["空 格","--option","a&b"];
+  assert.deepEqual(JSON.parse(run(["example",...args],"",7)),args);
+  assert.equal(readFileSync(auth,"utf8"),"{}");
+  const pointer=join(root,"current.json");
+  const previous=JSON.parse(readFileSync(pointer,"utf8"));
+  writeFileSync(pointer,JSON.stringify({id:"missing",version:"100.0.0",previous}));
+  assert.ok(run(["--version"]).includes(version));
+  writeFileSync(pointer,JSON.stringify({id:"../../outside",version}));
+  assert.ok(run(["--version"]).includes(pkg.version));
+  assert.deepEqual(calls(),[]);
+});

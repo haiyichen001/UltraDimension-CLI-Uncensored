@@ -20,7 +20,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.21.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.21.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.22.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.22.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -31,7 +31,19 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 
 从旧版升级到 3.12.5 时，UD 会在本机核对旧服务的名称、地址和协议。匹配成功后，模型设置会按服务商分别保存，旧文件保留为同目录的 `.bak-…` 备份。凭据位置不变。出现配置冲突时，先核对两个配置的归属，再重试。请勿公开配置或备份。运行 `ud doctor` 只检查本地配置，服务的连通性需通过实际请求确认。
 
-核对新版文件来源后运行 `ud update <setup.exe或tgz文件> <SHA256>`，或将新版便携包解压到独立目录，测试后切换 PATH。回退时安装旧版。
+## 自动更新
+
+3.21.0 及更早的版本需要先从 [GitHub 正式版](../../releases/latest) 升级一次。Windows 用户运行新版安装程序，便携版用户解压到新目录并切换启动路径，npm 用户重新安装新版 tgz。沿用原配置目录即可保留账号和会话。
+
+从 3.22.0 开始，Windows 安装版、便携版、macOS、Linux 和 npm 发行包在交互启动时自动检查 GitHub 最新正式版。成功后 1 小时内不重复检查，失败后等 5 分钟再在下次交互启动时重试。更新在后台下载，核对 SHA256 并在临时配置中运行版本检查和 `doctor`。全部通过后，下次启动自动使用新版。当前会话可以继续工作，网络失败或自检失败会保留原版。
+
+- `ud update --check` 只对比当前版本和 GitHub 最新正式版。
+- `ud update` 立即检查并安装。完成后用 `ud --version` 查看实际运行的版本。
+- 设置 `UD_AUTO_UPDATE=0` 可关闭自动检查。`ud --offline`、非交互调用和子代理不会触发后台下载。源码检出目录和 Pi 开发别名由开发者自行同步。
+- 离线安装可继续使用 `ud update <setup.exe或tgz文件> <SHA256>`。请先核对文件来源和摘要。
+
+新版独立保存在配置根目录的 `updates` 下，按系统和处理器分开。原安装文件和系统安装列表中的版本号不会随之改动。若需回退，关闭 UD，设置 `UD_AUTO_UPDATE=0`，将 `updates` 改名备份后再使用原安装包。个人配置和会话在独立的 `agent` 目录中。
+
 卸载使用 Windows 已安装应用或 `npm uninstall -g @ultradimension/cli`。便携版移除解压目录及相关 PATH 项。卸载保留个人数据。
 
 ## 命令内存保护
