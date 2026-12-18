@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { agent, home, pkg, login, prepare, read, signedIn, syncLaunch, migrateProviderState, diagnostics,
+import { agent, home, pkg, prepare, startSession, migrateProviderState, diagnostics,
   commandHelp, modelHelp, modelCommand } from "./lib/profile.mjs";
 import { update } from "./lib/update.mjs";
 import { web } from "./lib/web.mjs";
@@ -51,12 +51,7 @@ async function main([command, ...rest]) {
     ].join("\n"));
     return;
   }
-  const auth = signedIn();
-  await syncLaunch(process.argv.slice(2), {log, observedWindow});
-  if ((!command || command === "--resume") && !auth && !read("settings.json").defaultProvider && process.stdin.isTTY && process.stdout.isTTY) {
-    console.log(title + "\n首次使用请选择服务商，也可以按 Ctrl+C 退出。");
-    await login([]);
-  }
+  await startSession(process.argv.slice(2), {log, observedWindow});
   if (command === "--pi-help") process.argv[2] = "--help";
   process.env.PI_CODING_AGENT_DIR = agent;
   process.env.BRAID_HOME = join(agent,"ud","braid");

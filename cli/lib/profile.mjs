@@ -3,8 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
-import { Writable } from "node:stream";
+import { chooseLogin, question, readKey, checkDestination, pickDefault } from "./login.mjs";
 import { team } from "./team.mjs";
 import { describeMemory } from "./command-memory.mjs";
 import { applyModelContext, clearManagedBudget } from "./context.mjs";
@@ -54,14 +53,6 @@ export function prepare() {
     ...settings,
   });
   save(stamp, { version: pkg.version });
-}
-async function question(prompt, hidden = false) {
-  if (!process.stdin.isTTY) throw Error("非交互登录请提供 --base-url 并使用 --key-stdin");
-  const output = hidden ? new Writable({ write(_data, _enc, cb) { cb(); } }) : process.stderr;
-  const rl = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
-  process.stderr.write(prompt);
-  try { return (await rl.question("")).trim(); }
-  finally { rl.close(); if (hidden) process.stderr.write("\n"); }
 }
 const stateFile = id => "ud/providers/" + id + ".json";
 
@@ -125,12 +116,13 @@ function saveProfile(p) {
 const usage = 'ud login [--provider 名称] [--base-url 地址] [--api chat|responses|anthropic|gemini] [--model ID] [--manual] [--key-stdin]';
 const providerFlag = {provider:{type:"string"}};
 function loginOptions(args) {
-  const {values:v} = parseArgs({args, options:{...providerFlag,
+  const {values:v,positionals} = parseArgs({args, allowPositionals:true, options:{...providerFlag,
     "base-url":{type:"string"},api:{type:"string"},model:{type:"string"},
     "key-stdin":{type:"boolean"},manual:{type:"boolean"},"no-key":{type:"boolean"},
     tools:{type:"string"},vision:{type:"string"},reasoning:{type:"string"},
     "context-window":{type:"string"},"max-output":{type:"string"},
   }});
+  if (positionals.length) throw Error("请在登录提示中粘贴密钥，或通过 --key-stdin 输入。不要把密钥写进命令。");
   const overrides = {};
   for (const field of ["vision","tools","reasoning"]) if (v[field] !== undefined) {
     const value = v[field];
@@ -193,44 +185,54 @@ export async function configurePortal(key, model, baseUrl) {
 
 export async function login(args) {
   const {v,overrides} = loginOptions(args);
-  const {checkProvider,checkId,protocol,endpoint,discover} = await import("./catalog.mjs");
-  if (!args.length && process.stdin.isTTY) {
-    v.provider = await question("服务商名称（回车使用 " + defaultProvider + "）  ") || defaultProvider;
-    checkProvider(v.provider);
-    if (!read(stateFile(v.provider)).api)
-      v.api = await question("协议 chat / responses / anthropic / gemini（默认 chat）  ") || "chat";
+  for (;;) {
+    const service = await chooseLogin(v);
+    try { return await connect(v,overrides,service); }
+    catch (error) {
+      if (error.name==="TimeoutError" || error.message==="fetch failed")
+        throw Error("连接" + (service.name ?? "模型服务") + (error.name==="TimeoutError" ? "超时" : "失败") +
+          "，请检查网络和服务地址后重试。已有账号未更改。");
+      if (args.length || !process.stdin.isTTY || ![401,403].includes(error.status)) throw error;
+      process.stderr.write(error.message + " 未更改已有账号，请重新选择或按 Ctrl+C 退出。\n");
+    }
   }
-  const id = checkProvider(v.provider ?? defaultProvider);
+}
+
+async function connect(v,overrides,service) {
+  const {checkProvider,checkId,protocol,endpoint,discover} = await import("./catalog.mjs");
+  const id = checkProvider(service.provider ?? v.provider ?? defaultProvider);
   const p = profile(id);
+  const snapshot = JSON.stringify(p);
   if (v.model !== undefined) checkId(v.model);
   if (!p.state.baseUrl && (p.config || p.auth[id])) throw Error("此名称已有独立配置，请使用其他 --provider 名称");
-  const api = protocol(v.api ?? p.state.api ?? "chat");
-  const raw = v["base-url"] || p.state.baseUrl || await question("服务地址  ");
+  const api = protocol(service.api ?? v.api ?? p.state.api ?? "chat");
+  const raw = service.base || v["base-url"] || p.state.baseUrl || await question("服务地址（Base URL）  ");
   const baseUrl = endpoint(raw,api);
   if (p.state.baseUrl && (baseUrl !== p.state.baseUrl || api !== (p.state.api ?? "openai-completions")))
     throw Error("服务地址和协议已固定，换用新名称或先注销该服务");
+  if (service.name && p.config) {
+    assertPin(p);
+    if (p.config.models?.some(model=>model.baseUrl && model.baseUrl!==baseUrl))
+      throw Error("已有模型指向其他服务地址。请先检查模型配置，尚未发送密钥。");
+  }
   let key = "";
   if (v["no-key"]) {
     if (v["key-stdin"] || !["localhost","127.0.0.1","[::1]"].includes(new URL(baseUrl).hostname))
       throw Error("--no-key 仅供本机无密钥服务使用");
     key = "local";
-  } else if (v["key-stdin"]) {
-    if (process.stdin.isTTY) throw Error("请通过管道输入密钥，或直接运行 ud login");
-    for await (const chunk of process.stdin) key += chunk;
-    key = key.trim();
-  } else key = await question("API Key（输入隐藏）  ",true);
-  if (!/^[!-~]+$/.test(key)) throw Error("密钥为空或含非法字符");
+  } else key = service.key ?? await readKey(v["key-stdin"]);
+  checkDestination(key,api,baseUrl);
+  if (service.name && process.stdin.isTTY) process.stderr.write("正在连接 " + service.name + "，读取可用模型…\n");
   const rows = v.manual ? [{id:v.model,discovered:false}] : await discover(baseUrl,api,key);
-  if (JSON.stringify(p) !== JSON.stringify(profile(id))) throw Error("登录期间配置已变化，请重试");
   const current = p.settings.defaultProvider === id ? p.settings.defaultModel : undefined;
-  const pick = v.model ?? (rows.some(row=>row.id===current) ? current : rows[0].id);
+  const pick = v.model ?? pickDefault(rows,current,service);
   if (!rows.some(row=>row.id===pick)) throw Error("清单中没有所选模型，指定已知 ID 可加 --manual");
   Object.assign(p.state,{baseUrl,api,manual:v.manual===true && (!p.config || !!p.state.manual)});
   if (Object.keys(overrides).length) {
     const custom = p.state.overrides ??= {};
     custom[pick] = {...custom[pick],...overrides};
   }
-  p.config = {...p.config,name:id,api,baseUrl,models:p.config?.models??[]};
+  p.config = {...p.config,name:service.name ?? p.config?.name ?? id,api,baseUrl,models:p.config?.models??[]};
   (p.models.providers ??= {})[id] = p.config;
   await mergeCatalog(p,rows,pick);
   // A new login may target a different deployment behind the same endpoint.
@@ -238,14 +240,43 @@ export async function login(args) {
   p.settings.defaultModel = pick;
   p.settings.defaultProvider = id;
   p.auth[id] = {type:"api_key",key};
+  if (snapshot !== JSON.stringify(profile(id))) throw Error("登录期间配置已变化，请重试");
   saveProfile(p);
   save("auth.json",p.auth);
-  console.log((v.manual?"已手动配置，未验证连接":"已连接") + " " + id + " · " + p.config.models.length + " 个模型 · 默认 " + pick);
+  console.log((v.manual?"已手动配置，未验证连接":"已连接") + " " + (service.name ?? id) + " · " + rows.length + " 个模型 · 默认 " + pick);
 }
 
 export function mayRefresh(args) {
   return process.env.PI_OFFLINE !== "1" &&
     !args.some(a => /^(?:--offline|--ud-eval|--list-models|--agent-dir|--help|-h|--version|-v|--pi-help|--provider|--model)(?:=|$)/.test(a));
+}
+
+// Pi can also be configured outside UD. Keep its native logins and
+// environment-based providers usable without taking ownership of them.
+const nonempty = value => typeof value==="string" && !!value.trim();
+async function hasNativeLogin() {
+  const current = read("settings.json").defaultProvider;
+  const auth = read("auth.json");
+  const providers = read("models.json").providers ?? {};
+  if (current && /^[a-z][a-z0-9_-]{0,63}$/.test(current) && read(stateFile(current)).baseUrl)
+    return false;
+  const ids = current ? [current] : Object.keys({...auth,...providers});
+  if (ids.some(id=>nonempty(auth[id]?.key) || nonempty(auth[id]?.refresh) || nonempty(auth[id]?.access) ||
+    nonempty(providers[id]?.apiKey))) return true;
+  const {nativeLogin} = await import("./catalog.mjs");
+  return nativeLogin(current);
+}
+
+export async function startSession(args,options={}) {
+  const managed = signedIn();
+  const interactive = args.length===0 ||
+    (args.length===1 && ["--resume","-r","--continue","-c"].includes(args[0]));
+  if (interactive && process.stdin.isTTY && process.stdout.isTTY && process.env.PI_OFFLINE!=="1" &&
+      !managed && !await hasNativeLogin()) {
+    process.stderr.write("还没有登录。连上模型后会自动进入对话。\n");
+    await login([]);
+  }
+  await syncLaunch(options.offline ? ["--offline"] : args,options);
 }
 
 // Load all managed models before Pi builds its registry, including models
@@ -346,7 +377,7 @@ export function signedIn() {
     const state = read(stateFile(id));
     if (!state.baseUrl) continue;
     assertPin({id,config,state});
-    if (id === current) active = Boolean(auth[id]?.key);
+    if (id === current) active = nonempty(auth[id]?.key);
   }
   return active;
 }
@@ -409,6 +440,8 @@ const modelUsage = {
   logout: "ud logout [--provider 名称]    注销指定服务，省略名称时注销当前默认服务",
 };
 const loginFlags = [
+  "直接运行 ud login，粘贴超维方程或云梦智联的 API Key。其他厂商先输入 3。",
+  "通过管道登录请指定 --provider ud-ultradimension 或 --provider ud-clouddream 并加 --key-stdin。",
   "登录时可用 --model ID 配合 --vision on|off、--tools on|off、--reasoning on|off|xhigh、--context-window N、--max-output N",
   "--manual 跳过模型清单，--no-key 仅限无认证的本机接口",
 ];

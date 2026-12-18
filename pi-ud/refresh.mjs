@@ -1,5 +1,5 @@
 // Local Pi launchers use the existing .pi profile. Do not bootstrap the
-// distribution or change the user's default provider, sessions or credentials.
+// distribution. Share the first-run login with the packaged CLI.
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { diagnostics, errorCommand } from "./errors.mjs";
@@ -43,7 +43,7 @@ UD CLI 开源仓库  ${profile.pkg.repository.url}
         console.log(["UltraDimension " + profile.pkg.version, "Node " + process.version, ...await profile.diagnostics({observedWindow})].join("\n"));
       else if (command) await profile.modelCommand(args);
       else if (!args.some(a => /^--(?:agent-dir|ud-eval)(?:=|$)/.test(a)))
-        await profile.syncLaunch(custom ? ["--offline"] : args, {log, observedWindow});
+        await profile.startSession(args, {log, observedWindow, offline:!!custom});
     }
   } catch(error) {
     if (args[0] !== "errors") log.record(command && args[0] !== "doctor" ? "models" : "cli", error);

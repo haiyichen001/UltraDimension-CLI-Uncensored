@@ -78,12 +78,13 @@ npm --prefix cli run build
 node cli/ud.mjs doctor
 ```
 
-`doctor` 会检查本地安装，无需登录。按提示[配置服务](cli/README.md#模型接入与切换)后，启动第一个会话。
+`doctor` 会检查本地安装，无需登录。直接启动第一个会话即可。
 
 ```sh
-node cli/ud.mjs login
 node cli/ud.mjs
 ```
+
+安装后直接运行 `ud`。已绑定账号会进入会话，未登录时会显示[超维方程](https://api.ultradimension.cn/console)和[云梦智联](https://api.tutorial.clouddreamai.com/keys)的取 Key 入口。粘贴对应的 API Key 并回车，UD 会读取模型列表、选择默认模型并进入对话。其他厂商请先输入 `3`。更换账号用 `ud login`，详见[模型接入与切换](cli/README.md#模型接入与切换)。
 
 首次使用可以直接复制上面的[版权声明研究示例](#发布软件时需要保留哪些版权声明)，所需材料都在仓库里。
 
