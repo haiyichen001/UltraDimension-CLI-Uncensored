@@ -18,6 +18,7 @@ import discovery
 import github_public
 import site_index
 from extract import read, flat
+from egress import text as scrub, unsafe_search
 from network import WebError, request, require_ok, clean_url, origin, CrawlPolicy, CrawlWait
 from passages import constraints, evaluate, next_link, select_pages
 from retrieval import (
@@ -52,9 +53,10 @@ def report(message):
 
 
 def safe_detail(e):
+    detail = flat(scrub(str(e)[:2048], home=os.path.expanduser("~")))
     if isinstance(e, (WebError, ValueError, OSError)):
-        return flat(str(e))[:320]
-    return type(e).__name__ + " " + flat(str(e))[:200]
+        return detail[:320]
+    return type(e).__name__ + " " + detail[:200]
 
 
 def exa(query, count):
@@ -135,16 +137,7 @@ def query_text(query):
     text = flat(query)
     if not 1 <= len(text) <= 500:
         raise WebError("搜索词长度为 1 到 500 个字符")
-    if re.search(
-        r"(?i)(?:bearer |(?:password|api[_-]?key|access_token|secret|token|cookie)\s*[:=]|-----BEGIN |[a-z]:\\users\\|"
-        r"\b(?:gh[pousr]_|github_pat_)[a-z0-9_]{12,}|https?://[^\s/]+@)",
-        text,
-    ):
-        raise WebError("请去掉凭据或本机路径后再搜索")
-    if re.search(
-        r"(?i)(?:\blocalhost\b|(?:\b[a-z]:[\\/]|/home/|/users/)|\b(?:127|10)\.\d+\.\d+\.\d+|\b(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|\bsk-[\w-]{16,})",
-        text,
-    ):
+    if unsafe_search(text):
         raise WebError("请去掉本机路径、内网地址或凭据后再搜索")
     return text
 

@@ -79,6 +79,7 @@ for (const [base, installed, names] of [
       "extract.py",
       "research.py",
       "network.py",
+      "egress.py",
       "tor.py",
       "worker.py",
       "pdf_text.py",
