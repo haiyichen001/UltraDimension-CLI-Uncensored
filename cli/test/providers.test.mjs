@@ -372,9 +372,13 @@ for(const [api,host,path,model] of [
   assert.equal(call.identity,true);
   assert.equal(call.specialties,true);
   assert.equal(call.plainLanguage,true);
-  if (api==="chat" || api==="gemini") {
+  if (api==="gemini") {
     assert.equal(call.tools,undefined);assert.equal(call.toolConfig,false);
   } else assert.ok(call.tools>0);
+  // chat 模型清单标记 supports_tools:false, but the login probe returned a
+  // real ping call, so the probe result overrides the metadata and the
+  // answer request carries tools. Gemini passes --tools off, which skips
+  // the probe and keeps tools absent.
   if (api==="chat") assert.equal(call.effort,"high");
 });
 
