@@ -113,12 +113,12 @@ function saveProfile(p) {
   save("models.json",p.models);
   save("settings.json",p.settings);
 }
-const usage = 'ud login [--provider 名称] [--base-url 地址] [--api chat|responses|anthropic|gemini] [--model ID] [--manual] [--key-stdin]';
+const usage = 'ud login [--provider 名称] [--base-url 地址] [--api chat|responses|anthropic|gemini] [--model ID] [--manual] [--probe-tools] [--key-stdin]';
 const providerFlag = {provider:{type:"string"}};
 function loginOptions(args) {
   const {values:v,positionals} = parseArgs({args, allowPositionals:true, options:{...providerFlag,
     "base-url":{type:"string"},api:{type:"string"},model:{type:"string"},
-    "key-stdin":{type:"boolean"},manual:{type:"boolean"},"no-key":{type:"boolean"},
+    "key-stdin":{type:"boolean"},manual:{type:"boolean"},"no-key":{type:"boolean"},"probe-tools":{type:"boolean"},
     tools:{type:"string"},vision:{type:"string"},reasoning:{type:"string"},
     "context-window":{type:"string"},"max-output":{type:"string"},
   }});
@@ -151,7 +151,12 @@ async function mergeCatalog(p, rows, requested) {
     const overrides = state.overrides?.[row.id] ?? {};
     const info = describe(row,config.api,previous,overrides);
     const target = info.model;
-    if (info.tools !== undefined) tools[row.id] = info.tools;
+    // A definitive probe (or an explicit --tools choice) outranks catalog
+    // metadata, which relays often claim without implementing tool calls.
+    const probed = state.probes?.[row.id];
+    if (info.tools !== undefined &&
+        (state.overrides?.[row.id]?.tools !== undefined || !probed || probed.ok === null))
+      tools[row.id] = info.tools;
     if (config.api === "openai-completions" && target.reasoning)
       target.compat = {supportsReasoningEffort:true,...target.compat};
     const holder = {context:contexts[row.id]};
@@ -162,6 +167,25 @@ async function mergeCatalog(p, rows, requested) {
   config.models = [...existing.values()];
   if (requested && !existing.has(requested)) throw Error("清单中没有所选模型，指定已知 ID 可加 --manual");
 }
+
+// Record one forced tool-call probe. Only a definitive result rewrites the
+// tools flag, and an explicit --tools on|off choice always wins. The record
+// keeps time, protocol, outcome and HTTP status only, never the key.
+async function runProbe(p, baseUrl, api, key, model) {
+  const {probeTools} = await import("./catalog.mjs");
+  const result = await probeTools(baseUrl, api, key, model)
+    .catch(() => ({ ok: null, reason: "network-error" }));
+  const probes = p.state.probes ??= {};
+  probes[model] = { at: Date.now(), api, ok: result.ok, reason: result.reason,
+    ...(result.status ? { status: result.status } : {}) };
+  if (result.ok !== null && p.state.overrides?.[model]?.tools === undefined) {
+    const tools = p.state.tools ??= {};
+    tools[model] = result.ok;
+  }
+  return result;
+}
+const probeText = result => result.ok === true ? "工具探针 通过" :
+  result.ok === false ? "工具探针 未通过（工具标记为关）" : "工具探针 未确认（保留模型原标记）";
 
 // The installer can update only its own pinned provider. Rebuild its catalog
 // rather than inheriting user-supplied endpoint or header overrides.
@@ -235,6 +259,14 @@ async function connect(v,overrides,service) {
   p.config = {...p.config,name:service.name ?? p.config?.name ?? id,api,baseUrl,models:p.config?.models??[]};
   (p.models.providers ??= {})[id] = p.config;
   await mergeCatalog(p,rows,pick);
+  // Custom gateways are the case metadata cannot be trusted: probe the
+  // selected model once. Preset/official services keep catalog capability
+  // unless --probe-tools is given; --manual stays unverified unless forced.
+  // An explicit --tools on|off already decided, so probing would only cost.
+  let probe;
+  if ((v["probe-tools"] || !service.name) && (!v.manual || v["probe-tools"]) &&
+      !v["no-key"] && overrides.tools === undefined)
+    probe = await runProbe(p, baseUrl, api, key, pick);
   // A new login may target a different deployment behind the same endpoint.
   p.state.loginAt = Date.now();
   p.settings.defaultModel = pick;
@@ -243,7 +275,8 @@ async function connect(v,overrides,service) {
   if (snapshot !== JSON.stringify(profile(id))) throw Error("登录期间配置已变化，请重试");
   saveProfile(p);
   save("auth.json",p.auth);
-  console.log((v.manual?"已手动配置，未验证连接":"已连接") + " " + (service.name ?? id) + " · " + rows.length + " 个模型 · 默认 " + pick);
+  console.log((v.manual?"已手动配置，未验证连接":"已连接") + " " + (service.name ?? id) + " · " + rows.length + " 个模型 · 默认 " + pick +
+    (probe ? " · " + probeText(probe) : ""));
 }
 
 export function mayRefresh(args) {
@@ -291,7 +324,7 @@ export async function syncLaunch(args, options) {
   }
 }
 
-export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, {log, observedWindow} = {}) {
+export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, {log, observedWindow, probeTools: probeToolsFlag = false} = {}) {
   if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) return;
   const p = profile(id);
   if (!p.state.baseUrl) {
@@ -324,6 +357,8 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
     if (rows) {
       await mergeCatalog(p,rows);
       delete state.failedAt;
+      if (probeToolsFlag && key && !state.manual && rows.some(row=>row.id===name))
+        await runProbe(p, endpoint(state.baseUrl, protocol(config.api)), protocol(config.api), key, name);
     }
     if (!rows?.some(row=>row.id===name)) {
       state.failedAt = Date.now();
@@ -400,23 +435,26 @@ export async function diagnostics(options) {
 }
 
 export async function modelsCommand(args) {
-  const {values:v} = parseArgs({args,options:{...providerFlag,refresh:{type:"boolean"}}});
+  const {values:v} = parseArgs({args,options:{...providerFlag,refresh:{type:"boolean"},"probe-tools":{type:"boolean"}}});
   const settings = read("settings.json");
   if (v.refresh) {
     const id = v.provider ?? settings.defaultProvider;
     if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) throw Error("请用 --provider 指定服务");
-    await syncContext(true,id,true);
+    await syncContext(true,id,true,{probeTools:v["probe-tools"]});
   }
   const lines = [];
   for (const [id,config] of Object.entries(read("models.json").providers ?? {})) {
     if (v.provider && id !== v.provider) continue;
-    const tools = /^[a-z][a-z0-9_-]{0,63}$/.test(id) ? read(stateFile(id)).tools : undefined;
+    const state = /^[a-z][a-z0-9_-]{0,63}$/.test(id) ? read(stateFile(id)) : {};
+    const tools = state.tools, probes = state.probes;
     for (const item of config.models ?? []) {
       const active = id===settings.defaultProvider && item.id===settings.defaultModel;
       const support = tools?.[item.id];
+      const probe = probes?.[item.id];
       lines.push((active?"* ":"  ") + id + "/" + item.id + "  " + (item.api ?? config.api) +
         "  上下文 " + (item.contextWindow??"?") + "  视觉 " + (item.input?.includes("image")?"开":"关") +
         "  工具 " + (support===undefined?"自动":support?"开":"关") +
+        (probe ? "  探针 " + (probe.ok===true?"通过":probe.ok===false?"未通过":"未确认") : "") +
         "  推理 " + (item.reasoning?(item.thinkingLevelMap?.xhigh?"xhigh":"开"):"关"));
     }
   }
@@ -435,7 +473,7 @@ export function useModel(args) {
 }
 const modelUsage = {
   login: usage,
-  models: "ud models [--provider 名称] [--refresh]    查看或刷新模型",
+  models: "ud models [--provider 名称] [--refresh] [--probe-tools]    查看或刷新模型；--refresh 时 --probe-tools 对该服务默认模型做工具探针",
   use: "ud use 服务商/模型ID    切换默认模型",
   logout: "ud logout [--provider 名称]    注销指定服务，省略名称时注销当前默认服务",
 };
@@ -444,6 +482,7 @@ const loginFlags = [
   "通过管道登录请指定 --provider ud-ultradimension 或 --provider ud-clouddream 并加 --key-stdin。",
   "登录时可用 --model ID 配合 --vision on|off、--tools on|off、--reasoning on|off|xhigh、--context-window N、--max-output N",
   "--manual 跳过模型清单，--no-key 仅限无认证的本机接口",
+  "自定义网关登录后自动对默认模型做一次强制工具调用探针；内置官方服务可用 --probe-tools 强制探针，手动模型同样。--tools on|off 优先于探针且跳过探针",
 ];
 export const modelHelp = [...Object.values(modelUsage), ...loginFlags].join("\n");
 // Help must run before any profile migration, network request or installer.
