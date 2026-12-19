@@ -20,7 +20,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.23.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.23.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.25.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.25.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -39,7 +39,8 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 
 - `ud update --check` 只对比当前版本和 GitHub 最新正式版。
 - `ud update` 立即检查并安装。完成后用 `ud --version` 查看实际运行的版本。
-- 设置 `UD_AUTO_UPDATE=0` 可关闭自动检查。`ud --offline`、非交互调用和子代理不会触发后台下载。源码检出目录和 Pi 开发别名由开发者自行同步。
+- 设置 `UD_AUTO_UPDATE=0` 可关闭自动检查。`ud --offline`、非交互调用和子代理不会触发后台下载。源码检出目录本身不会被改写，发行包由 Git 同步。
+- 开发入口（pi-ud/refresh.mjs）会在交互启动时后台检查新版，下载校验完成后于下一次启动把扩展副本同步到当前配置目录；也可运行 `ud update` 立即检查并同步，`ud update --check` 只查看版本。
 - 离线安装可继续使用 `ud update <setup.exe或tgz文件> <SHA256>`。请先核对文件来源和摘要。
 
 新版独立保存在配置根目录的 `updates` 下，按系统和处理器分开。原安装文件和系统安装列表中的版本号不会随之改动。若需回退，关闭 UD，设置 `UD_AUTO_UPDATE=0`，将 `updates` 改名备份后再使用原安装包。个人配置和会话在独立的 `agent` 目录中。

@@ -8,7 +8,7 @@ import {rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {archiveName, newer, stable} from "../lib/releases.mjs";
-import {distributed, eligible} from "../lib/auto-update.mjs";
+import {distributed, eligible, devRevision, syncDevCache} from "../lib/auto-update.mjs";
 import {app, pkg} from "../lib/profile.mjs";
 
 test("stable release ordering, native archives and update eligibility",()=>{
@@ -126,4 +126,29 @@ test("real archive, failed health check, one-shot update, cached offline dispatc
   writeFileSync(pointer,JSON.stringify({id:"../../outside",version}));
   assert.ok(run(["--version"]).includes(pkg.version));
   assert.deepEqual(calls(),[]);
+});
+
+test("dev cache sync updates the extension copy, backs up replaced files and is idempotent",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"ud dev sync "));
+  t.after(()=>rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const agentDir=join(dir,"agent"), cached=join(dir,"cache"), backup=join(dir,"backup");
+  const core=join(agentDir,"extensions","ultradimension","core.ts");
+  mkdirSync(join(agentDir,"extensions","ultradimension"),{recursive:true});
+  writeFileSync(core,'export const revision = "1.0.0";\nOLD\n');
+  const staged=join(cached,"package","assets","extensions","ultradimension","core.ts");
+  mkdirSync(join(cached,"package","assets","extensions","ultradimension"),{recursive:true});
+  mkdirSync(join(cached,"package","assets","extensions","ud-suite"),{recursive:true});
+  mkdirSync(join(cached,"package","assets","ud"),{recursive:true});
+  writeFileSync(staged,'export const revision = "99.2.0";\nNEW\n');
+  writeFileSync(join(cached,"package","assets","extensions","ud-suite","index.ts"),"suite\n");
+  writeFileSync(join(cached,"package","assets","ud","data.txt"),"data\n");
+  assert.equal(devRevision(agentDir),"1.0.0");
+  assert.equal(syncDevCache(cached,agentDir,backup),true);
+  assert.equal(devRevision(agentDir),"99.2.0");
+  assert.match(readFileSync(core,"utf8"),/NEW/);
+  assert.equal(readFileSync(join(agentDir,"extensions","ud-suite","index.ts"),"utf8"),"suite\n");
+  assert.equal(readFileSync(join(agentDir,"ud","data.txt"),"utf8"),"data\n");
+  assert.match(readFileSync(join(backup,"extensions","ultradimension","core.ts"),"utf8"),/OLD/);
+  assert.equal(syncDevCache(cached,agentDir,backup),false);
+  assert.equal(devRevision(join(dir,"missing")),undefined);
 });
