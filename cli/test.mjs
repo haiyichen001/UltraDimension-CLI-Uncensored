@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import pkg from "./package.json" with { type: "json" };
 import { applyModelContext, clearManagedBudget, endpointLimits } from "./lib/context.mjs";
+import { createStreamJsonLineGuard } from "./lib/stdout-guard.mjs";
 
 const entry = resolve(process.env.UD_TEST_ENTRY || join(import.meta.dirname, "ud.mjs"));
 const node = process.env.UD_TEST_NODE || process.execPath;
@@ -25,6 +26,16 @@ function run(args, opts = {}, expected = 0) {
   assert.doesNotMatch(r.stdout + r.stderr, /mock-secret/);
   return r.stdout;
 }
+test("stream-json stdout guard keeps NDJSON lines and diverts plain text", () => {
+  const json = [], diverted = [];
+  const guard = createStreamJsonLineGuard(line => json.push(line), line => diverted.push(line));
+  guard.write('{"type":"agent_end"}\nplain log\n{"part');
+  guard.write('ial":true}\n');
+  guard.write("tail without newline");
+  guard.flush();
+  assert.deepEqual(json, ['{"type":"agent_end"}\n', '{"partial":true}\n']);
+  assert.deepEqual(diverted, ["[stdout-guard] plain log\n", "[stdout-guard] tail without newline\n"]);
+});
 test("help and version do not write user files", () => {
   const help = run(["--help"]);
   assert.match(help,/ud --resume/);

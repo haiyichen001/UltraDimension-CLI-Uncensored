@@ -7,6 +7,7 @@ import { chooseLogin, question, readKey, checkDestination, pickDefault } from ".
 import { team } from "./team.mjs";
 import { describeMemory } from "./command-memory.mjs";
 import { applyModelContext, clearManagedBudget } from "./context.mjs";
+import { installStreamJsonGuardForArgs } from "./stdout-guard.mjs";
 
 export const app = resolve(import.meta.dirname, "..");
 export const pkg = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
@@ -301,6 +302,7 @@ async function hasNativeLogin() {
 }
 
 export async function startSession(args,options={}) {
+  installStreamJsonGuardForArgs(args);
   const managed = signedIn();
   const interactive = args.length===0 ||
     (args.length===1 && ["--resume","-r","--continue","-c"].includes(args[0]));
