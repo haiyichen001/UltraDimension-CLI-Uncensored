@@ -93,6 +93,66 @@ export async function discover(base, api, key, timeout = 15000) {
   return [...rows.values()];
 }
 
+// Force one structured tool call and require it back by name. Metadata in a
+// model list only claims support; relays that return text imitating a call,
+// or no channel at all, must not be recorded as tool-capable. Definitive
+// answers are ok true/false; transient failures stay null (inconclusive) so
+// callers keep the previous marking instead of learning a false negative.
+export async function probeTools(base, api, key, model, timeout = 15000) {
+  if (!key || key === "local") return { ok: null, reason: "inconclusive" };
+  const ping = { name: "ping", description: "Connectivity probe tool", parameters: { type: "object", properties: {} } };
+  let path, body;
+  if (api === protocols.anthropic) {
+    path = base + "/v1/messages";
+    body = { model, max_tokens: 64, messages: [{ role: "user", content: "Call the ping tool." }],
+      tools: [{ name: ping.name, description: ping.description, input_schema: ping.parameters }],
+      tool_choice: { type: "tool", name: ping.name } };
+  } else if (api === protocols.gemini) {
+    path = base + "/models/" + encodeURIComponent(model) + ":generateContent";
+    body = { contents: [{ role: "user", parts: [{ text: "Call the ping tool." }] }],
+      tools: [{ functionDeclarations: [ping] }],
+      toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [ping.name] } },
+      generationConfig: { maxOutputTokens: 64 } };
+  } else if (api === protocols.responses) {
+    path = base + "/responses";
+    body = { model, input: "Call the ping tool.", max_output_tokens: 64, tools: [ping],
+      tool_choice: { type: "function", name: ping.name } };
+  } else {
+    path = base + "/chat/completions";
+    body = { model, max_tokens: 64, messages: [{ role: "user", content: "Call the ping tool." }],
+      tools: [{ type: "function", function: ping }],
+      tool_choice: { type: "function", function: { name: ping.name } } };
+  }
+  const headers = api === protocols.anthropic
+    ? { "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" }
+    : api === protocols.gemini
+      ? { "x-goog-api-key": key, "Content-Type": "application/json" }
+      : { Authorization: "Bearer " + key, "Content-Type": "application/json" };
+  let response;
+  try {
+    response = await fetch(path, { method: "POST", headers, body: JSON.stringify(body),
+      redirect: "error", signal: AbortSignal.timeout(timeout) });
+  } catch { return { ok: null, reason: "network-error" }; }
+  const text = await response.text().catch(() => "");
+  let json;
+  try { json = JSON.parse(text.slice(0, 1_000_000)); } catch { json = undefined; }
+  if (!response.ok) {
+    const definitive = [400, 401, 403, 404, 422].includes(response.status) ||
+      /no available channels|tools? (?:is )?(?:not )?supported|unsupported[^.]*tools?|function calling[^.]*not supported/i.test(text);
+    return { ok: definitive ? false : null, reason: definitive ? "http-error" : "inconclusive", status: response.status };
+  }
+  if (!json) return { ok: null, reason: "invalid-response", status: response.status };
+  const called =
+    json.choices?.[0]?.message?.tool_calls?.some(tc => tc.function?.name === ping.name || tc.name === ping.name) ||
+    json.output?.some(item => (item.type === "function_call" || item.type === "tool_call") &&
+      (item.name === ping.name || item.function?.name === ping.name || item.call_id)) ||
+    json.content?.some(block => block.type === "tool_use" && block.name === ping.name) ||
+    json.candidates?.[0]?.content?.parts?.some(part => part.functionCall?.name === ping.name || part.function_call?.name === ping.name);
+  return called
+    ? { ok: true, reason: "tool-call", status: response.status }
+    : { ok: false, reason: "no-tool-call", status: response.status };
+}
+
 // Inherit capabilities only, never credentials, host, headers or protocol from a namesake.
 const native = new Map();
 for (const p of builtins) {

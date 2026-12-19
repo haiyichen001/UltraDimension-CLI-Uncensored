@@ -41,6 +41,15 @@ globalThis.fetch = async (href,options)=>{
   if (process.env.UD_TEST_REJECT==="timeout") throw new DOMException("timeout","TimeoutError");
   if (++requests===1 && process.env.UD_TEST_REJECT)
     return new Response(null,{status:Number(process.env.UD_TEST_REJECT)});
+  if (!url.pathname.endsWith("/models")) {
+    if (url.pathname.endsWith("/messages"))
+      return Response.json({content:[{type:"tool_use",name:"ping",input:{}}],stop_reason:"tool_use"});
+    if (url.pathname.endsWith("/responses"))
+      return Response.json({output:[{type:"function_call",name:"ping",arguments:"{}"}]});
+    if (url.pathname.includes(":generateContent"))
+      return Response.json({candidates:[{content:{parts:[{functionCall:{name:"ping",args:{}}}]}}]});
+    return Response.json({choices:[{message:{tool_calls:[{function:{name:"ping",arguments:"{}"}}]},finish_reason:"tool_calls"}]});
+  }
   return Response.json({data:[{id:"text-embedding-3",is_default:true},{id:"embed",type:"embedding"},{id:"text",supports_tools:false},
     {id:"code",supports_tools:true}], models:[{name:"models/code"}]});
 };

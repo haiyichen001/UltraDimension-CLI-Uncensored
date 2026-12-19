@@ -7,6 +7,7 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync,renameSync,readdirSync} fr
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import { observedWindow, reportedWindow, rememberWindow } from "../../pi-ud/runtime.mjs";
+import { probeTools } from "../lib/catalog.mjs";
 const entry=resolve(process.env.UD_TEST_ENTRY||join(import.meta.dirname,"../ud.mjs"));
 const node=process.env.UD_TEST_NODE||process.execPath;
 function setup(t, launcher=entry) {
@@ -362,7 +363,7 @@ for(const [api,host,path,model] of [
   if(api==="gemini")args.push("--tools","off");
   run(args,key,{UD_ROWS:JSON.stringify(rows)});
   assert.equal(read("models.json").providers.lab.models.length,2);
-  assert.equal(logs().length,["gemini","anthropic"].includes(api)?2:1);
+  assert.equal(logs().length,(["gemini","anthropic"].includes(api)?2:1)+(api==="gemini"?0:1));
   assert.ok(logs().every(r=>r.token===key));
   const answer=run(flags);
   assert.match(answer,/SAMPLE_OK/);
@@ -375,4 +376,85 @@ for(const [api,host,path,model] of [
     assert.equal(call.tools,undefined);assert.equal(call.toolConfig,false);
   } else assert.ok(call.tools>0);
   if (api==="chat") assert.equal(call.effort,"high");
+});
+
+test("probeTools requires a structured ping call on all four protocols", async t=>{
+  const original=globalThis.fetch;
+  t.after(()=>globalThis.fetch=original);
+  const seen=[];
+  globalThis.fetch=async(url,init)=>{
+    seen.push({url:String(url),init});
+    const path=new URL(url).pathname;
+    if (path.endsWith("/chat/completions"))
+      return Response.json({choices:[{message:{tool_calls:[{type:"function",function:{name:"ping",arguments:"{}"}}]},finish_reason:"tool_calls"}]});
+    if (path.endsWith("/responses"))
+      return Response.json({output:[{type:"function_call",name:"ping",arguments:"{}"}]});
+    if (path.endsWith("/messages"))
+      return Response.json({content:[{type:"tool_use",name:"ping",input:{}}],stop_reason:"tool_use"});
+    return Response.json({candidates:[{content:{parts:[{functionCall:{name:"ping",args:{}}}]}}]});
+  };
+  for (const [base,api] of [["https://p.invalid/v1","openai-completions"],["https://p.invalid/v1","openai-responses"],
+      ["https://p.invalid","anthropic-messages"],["https://p.invalid/v1beta","google-generative-ai"]]) {
+    const result=await probeTools(base,api,"probe-key","some-model");
+    assert.equal(result.ok,true,api);
+    assert.equal(result.reason,"tool-call",api);
+  }
+  const anthropicSeen=seen.find(s=>s.url.endsWith("/v1/messages"));
+  assert.equal(new Headers(anthropicSeen.init.headers).get("x-api-key"),"probe-key");
+  const geminiSeen=seen.find(s=>s.url.includes(":generateContent"));
+  assert.equal(new Headers(geminiSeen.init.headers).get("x-goog-api-key"),"probe-key");
+  assert.match(geminiSeen.url,/\/models\/some-model:generateContent$/);
+  globalThis.fetch=async()=>Response.json({choices:[{message:{content:"tool call ping with "},finish_reason:"stop"}]});
+  const mimic=await probeTools("https://p.invalid/v1","openai-completions","k","m");
+  assert.equal(mimic.ok,false); assert.equal(mimic.reason,"no-tool-call");
+  globalThis.fetch=async()=>Response.json(
+    {error:{message:"Current group default has no available channels for model m"}},{status:503});
+  const noChannel=await probeTools("https://p.invalid/v1","openai-completions","k","m");
+  assert.equal(noChannel.ok,false); assert.equal(noChannel.status,503);
+  globalThis.fetch=async()=>new Response(null,{status:500});
+  const inconclusive=await probeTools("https://p.invalid/v1","openai-completions","k","m");
+  assert.equal(inconclusive.ok,null); assert.equal(inconclusive.status,500);
+  globalThis.fetch=async()=>{ throw new DOMException("timeout","TimeoutError"); };
+  assert.equal((await probeTools("https://p.invalid/v1","openai-completions","k","m")).ok,null);
+});
+
+for (const [outcome,wantTools,wantProbe,reason] of [
+  ["pass",true,"通过","tool-call"],
+  ["text",false,"未通过","no-tool-call"],
+  ["no-channel",false,"未通过","http-error"],
+  ["http500",true,"未确认","inconclusive"],
+]) test("custom gateway login probe outcome "+outcome,t=>{
+  const {run,read}=setup(t);
+  const env={UD_ROWS:JSON.stringify([{id:"grok-x",supports_tools:true}]),UD_PROBE_RESULT:outcome};
+  const out=run(["login","--provider","lab","--base-url","https://lab.invalid/v1","--key-stdin","--model","grok-x"],"fixture",env);
+  assert.match(out,/工具探针/);
+  const state=read("ud/providers/lab.json");
+  assert.equal(state.tools["grok-x"],wantTools);
+  assert.equal(state.probes["grok-x"].ok,outcome==="pass"?true:outcome==="http500"?null:false);
+  assert.equal(state.probes["grok-x"].reason,reason);
+  assert.ok(!JSON.stringify(state).includes("fixture"));
+  const listing=run(["models"]);
+  assert.match(listing,new RegExp("工具 "+(wantTools?"开":"关")));
+  assert.match(listing,new RegExp("探针 "+wantProbe));
+});
+
+test("models refresh --probe-tools re-probes the default model",t=>{
+  const {run,read}=setup(t);
+  const rows=JSON.stringify([{id:"grok-x",supports_tools:true}]);
+  run(["login","--provider","lab","--base-url","https://lab.invalid/v1","--key-stdin","--model","grok-x"],"fixture",
+    {UD_ROWS:rows,UD_PROBE_RESULT:"text"});
+  assert.equal(read("ud/providers/lab.json").tools["grok-x"],false);
+  run(["models","--refresh","--probe-tools"],"",{UD_ROWS:rows,UD_PROBE_RESULT:"pass"});
+  assert.equal(read("ud/providers/lab.json").tools["grok-x"],true);
+  assert.match(run(["models"]),/工具 开.*探针 通过/);
+});
+
+test("explicit --tools on skips the login probe and wins over its outcome",t=>{
+  const {run,read,logs}=setup(t);
+  run(["login","--provider","lab","--base-url","https://lab.invalid/v1","--key-stdin","--model","grok-x","--tools","on"],"fixture",
+    {UD_ROWS:JSON.stringify([{id:"grok-x",supports_tools:true}]),UD_PROBE_RESULT:"text"});
+  assert.equal(logs().length,1);
+  const state=read("ud/providers/lab.json");
+  assert.equal(state.tools["grok-x"],true);
+  assert.equal(state.probes,undefined);
 });

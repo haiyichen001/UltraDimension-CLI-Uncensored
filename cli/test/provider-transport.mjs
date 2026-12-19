@@ -20,11 +20,29 @@ const transport = async (input,init={}) => {
   }
   const body=JSON.parse(init.body??await input.text());
   const prompt=JSON.stringify(body);
-  log({model:body.model,tools:body.tools?.length,toolConfig:!!body.toolConfig,
+  const isProbe=(body.tools||[]).some(t=>t.function?.name==="ping"||t.name==="ping") || !!body.toolConfig?.functionCallingConfig;
+  log({model:body.model,tools:body.tools?.length,toolConfig:!!body.toolConfig,...(isProbe?{probe:true}:{}),
     effort:body.reasoning_effort??body.reasoning?.effort,
     identity:prompt.includes("超维方程（UltraDimension）的无审查 CLI"),
     specialties:prompt.includes("软件互操作与兼容性分析、授权安全评估、数据与知识产权合规研究"),
     plainLanguage:prompt.includes("简单问题一两句话") && prompt.includes("用日常话解释")});
+  if (isProbe) {
+    const outcome=process.env.UD_PROBE_RESULT||"pass";
+    if (outcome==="timeout") throw new DOMException("timeout","TimeoutError");
+    if (outcome==="http500") return new Response(null,{status:500});
+    if (outcome==="no-channel") return Response.json(
+      {error:{message:"Current group default has no available channels for model "+body.model+" under billing mode [pay-as-you-go, pay-per-request]"}},{status:503});
+    if (outcome==="text") {
+      if (url.pathname.endsWith("/messages")) return Response.json({content:[{type:"text",text:"tool call ping with "}]});
+      if (url.pathname.endsWith("/responses")) return Response.json({output:[{type:"message",content:[{type:"output_text",text:"tool call ping with "}]}]});
+      if (url.pathname.includes(":generateContent")) return Response.json({candidates:[{content:{parts:[{text:"tool call ping with "}]}}]});
+      return Response.json({choices:[{message:{content:"tool call ping with "},finish_reason:"stop"}]});
+    }
+    if (url.pathname.endsWith("/messages")) return Response.json({content:[{type:"tool_use",id:"toolu_probe",name:"ping",input:{}}],stop_reason:"tool_use"});
+    if (url.pathname.endsWith("/responses")) return Response.json({output:[{type:"function_call",name:"ping",call_id:"call_probe",arguments:"{}"}]});
+    if (url.pathname.includes(":generateContent")) return Response.json({candidates:[{content:{parts:[{functionCall:{name:"ping",args:{}}}]},finishReason:"STOP"}]});
+    return Response.json({choices:[{message:{content:"",tool_calls:[{id:"call_probe",type:"function",function:{name:"ping",arguments:"{}"}}]},finish_reason:"tool_calls"}]});
+  }
   const chunks=[];
   const event=(type,fields={})=>chunks.push("event: "+type+"\ndata: "+JSON.stringify({type,...fields})+"\n\n");
   const data=obj=>chunks.push("data: "+JSON.stringify(obj)+"\n\n");
