@@ -46,8 +46,22 @@ export function commandShell(pi) {
         if (!manual && blocked.has(key)) throw Error("该命令已触发内存上限，先修改代码或减少数据量，未再次执行。");
         const local = name === "bash" ? createLocalBashOperations({shellPath}) : createLocalPowerShellOperations();
         const context = {kind, limits, session, owner:owners.getStore() ?? id, dir};
-        const result = await execution.run(context, () => local.exec(command, cwd, options));
-        if (kind === "job" && result.exitCode === limitExit) {
+        // A capped child can abort on its own heap ceiling before the job
+        // helper reports the limit exit. Detect the V8 out-of-memory abort
+        // in the streamed output so the model gets the limit notice (and
+        // the repeat guard) instead of a raw GC dump, on either backend.
+        let tail = "", outOfMemory = false;
+        const seen = {...options, onData(chunk) {
+          tail = (tail + chunk.toString()).slice(-8192);
+          const text = tail.toLowerCase();
+          if (text.includes("mark-compact") || text.includes("heap out of memory") ||
+              text.includes("external memory pressure") || text.includes("allocation failed") ||
+              /fatal error:[^\n]*(heap|memory|allocation)/.test(text)) outOfMemory = true;
+          return options.onData(chunk);
+        }};
+        const result = await execution.run(context, () => local.exec(command, cwd, seen));
+        if ((kind === "job" && result.exitCode === limitExit) ||
+            (outOfMemory && result.exitCode !== 0)) {
           if (!manual) blocked.add(key);
           options.onData(Buffer.from("\nUD 已停止超出内存上限的命令（" + limits.command +
             " MiB，含子进程）。请排查无限循环、生成器和一次性加载的数据，修复后再试。\n"));
