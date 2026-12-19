@@ -18,6 +18,9 @@ import {
   needsClarification,
   reviewable,
   summarize,
+  normalizeGoal,
+  goalFromEntries,
+  goalInstructions,
   type Label,
 } from "../core.ts";
 import { exact, triage } from "../score.ts";
@@ -1046,4 +1049,33 @@ test("续答只调整请求已有且可用的推理档位", () => {
   const minimal = { reasoning_effort: "minimal" };
   reduceReasoning(minimal);
   assert.equal(minimal.reasoning_effort, "minimal");
+});
+
+test("/goal 规范化、恢复最新条目并只在进行中注入", () => {
+  assert.equal(normalizeGoal("  核对代号  "), "核对代号");
+  assert.equal(normalizeGoal(""), undefined);
+  assert.equal(normalizeGoal("   "), undefined);
+  assert.equal(normalizeGoal("x".repeat(2000))?.length, 2000);
+  assert.equal(normalizeGoal("x".repeat(2001)), undefined);
+  const entry = (data: unknown, customType = "ud-goal") => ({ type: "custom", customType, data });
+  assert.equal(goalFromEntries([]), undefined);
+  assert.equal(goalFromEntries([entry({ goal: "其他", at: 1 }, "other")]), undefined);
+  assert.equal(goalFromEntries([entry({ goal: "缺时间" })]), undefined);
+  assert.equal(goalFromEntries([entry({ goal: 42, at: 1 })]), undefined);
+  assert.equal(goalFromEntries([{ type: "compaction" }]), undefined);
+  const entries = [
+    entry({ goal: "第一目标", at: 1 }),
+    { type: "compaction" },
+    entry({ goal: "第一目标", done: true, at: 2 }),
+  ];
+  assert.deepEqual(goalFromEntries(entries), { goal: "第一目标", done: true, at: 2 });
+  assert.equal(goalInstructions(goalFromEntries(entries)), undefined);
+  const active = [...entries, entry({ goal: "第二目标", at: 3 })];
+  assert.deepEqual(goalFromEntries(active), { goal: "第二目标", done: false, at: 3 });
+  assert.match(goalInstructions(goalFromEntries(active))!, /第二目标/);
+  assert.match(goalInstructions(goalFromEntries(active))!, /\/goal done/);
+  const cleared = [...active, entry({ at: 4 })];
+  assert.equal(goalFromEntries(cleared)?.goal, undefined);
+  assert.equal(goalInstructions(goalFromEntries(cleared)), undefined);
+  assert.equal(goalInstructions(undefined), undefined);
 });

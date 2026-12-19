@@ -116,6 +116,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
 | `/btw question` | Ask a quick question while the main task continues. Closing the overlay clears the exchange. Run `/btw` to start another question |
+| `/goal goal text` | Set the current session goal. Every request carries it, including after compaction and resume. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
 | `/web wide open source speech recognition` | [Search across public indexes](pi-web/README.md#扩大公开网页覆盖面) and prioritize distinct hosts |
 | `/web site developer.mozilla.org AbortSignal` | Match terms locally against the site's sitemap, feeds and home page |
 | `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |

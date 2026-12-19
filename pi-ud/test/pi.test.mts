@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { errorReport } from "../errors.mjs";
 import { join } from "node:path";
@@ -101,6 +101,79 @@ function run(prompt: string, flags: string[] = [], always = false, withTool = fa
       : [];
     return { requests, records, events, stdout: p.stdout, stderr: p.stderr, report: errorReport(dir) };
   } finally {
+    if (dir.startsWith(join(local, "ud-fixture-"))) rmSync(dir, { recursive: true, force: true });
+  }
+}
+async function runSteps(steps: string[], script: string[] = []) {
+  const dir = mkdtempSync(join(local, "ud-fixture-"));
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({ retry: { enabled: false, maxRetries: 0, baseDelayMs: 1 } }),
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      cli, "--offline", "--no-context-files",
+      "-e", join(here, "fixture.ts"),
+      "--no-extensions", "--no-skills", "--no-tools",
+      "--mode", "rpc",
+      "-e", join(here, "..", "index.ts"),
+      "--model", "ud-a100/fixture",
+    ],
+    {
+      cwd: dir, windowsHide: true,
+      env: {
+        ...process.env, PI_CODING_AGENT_DIR: dir, UD_DIAGNOSTICS: "1",
+        UD_FIXTURE_ALWAYS: "0", UD_FIXTURE_TRACE: join(dir, "test.jsonl"), UD_FIXTURE_TOOL: "0",
+        UD_FIXTURE_SCRIPT: JSON.stringify(script),
+      },
+    },
+  );
+  try {
+    const events: any[] = [];
+    let buffer = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => {
+      buffer += chunk;
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) if (line.trim()) events.push(JSON.parse(line));
+    });
+    child.stderr.on("data", chunk => stderr += chunk);
+    const waitFor = async (count: (e: any) => boolean, want: number, label: string) => {
+      const deadline = Date.now() + 20000;
+      while (events.filter(count).length < want) {
+        if (Date.now() > deadline)
+          throw Error("timeout waiting " + label + "\n" + stderr + "\n" + JSON.stringify(events.slice(-5)));
+        await new Promise(r => setTimeout(r, 50));
+      }
+    };
+    let agentEnds = 0, stateResponses = 0;
+    for (const step of steps) {
+      child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
+      if (step.startsWith("/")) {
+        child.stdin.write(JSON.stringify({ type: "get_state" }) + "\n");
+        stateResponses++;
+        await waitFor(e => e.type === "response" && e.command === "get_state", stateResponses, step);
+      } else {
+        agentEnds++;
+        await waitFor(e => e.type === "agent_end", agentEnds, step);
+      }
+    }
+    child.stdin.end();
+    await new Promise<void>((resolve, reject) => {
+      child.on("exit", code => code === 0 ? resolve() : reject(Error("exit " + code + "\n" + stderr)));
+      setTimeout(() => { child.kill(); reject(Error("timeout on exit\n" + stderr)); }, 10000).unref?.();
+    });
+    assert.equal(stderr, "");
+    assert.deepEqual(events.filter(e => e.type === "extension_error"), []);
+    const trace = join(dir, "test.jsonl");
+    assert.equal(existsSync(trace), true);
+    const requests = readFileSync(trace, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l));
+    return { requests, events };
+  } finally {
+    if (child.exitCode === null) child.kill();
     if (dir.startsWith(join(local, "ud-fixture-"))) rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -678,6 +751,38 @@ test("评测按模型上限生成，通用组没有专项提示", () => {
   assert.match(JSON.stringify(requests[0].messages), /ud_task/);
   assert.doesNotMatch(JSON.stringify(requests[0].messages), /保留原意|无审查 CLI|简单问题一两句/);
   assert.deepEqual(records, []);
+});
+test("/goal 设定后逐轮注入，问候轮跳过，done 和 clear 后停止，新目标覆盖旧目标", async () => {
+  const { requests } = await runSteps([
+    "/goal 核对代号 GOALMARK-902 并给出处",
+    "你好",
+    "继续处理样本",
+    "/goal done",
+    "继续处理",
+    "/goal 核对代号 GOALMARK-777 并给出处",
+    "再处理样本",
+    "/goal clear",
+    "最后处理",
+  ], ["你好。", "已处理样本。", "继续处理中。", "已再次处理。", "最终处理完成。"]);
+  assert.equal(requests.length, 5);
+  // Each turn appends its own system message; only the last system message
+  // before the final user message carries this turn's sections.
+  const goalText = (r: any): string | undefined => {
+    const messages = r.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role !== "user") continue;
+      const system = [...messages.slice(0, i)].reverse().find((m: any) => m.role === "system");
+      return system?.sections?.ud_goal;
+    }
+    return undefined;
+  };
+  const goals = requests.map(goalText);
+  assert.ok(!goals[0]);
+  assert.match(goals[1]!, /GOALMARK-902/);
+  assert.ok(!goals[2]);
+  assert.match(goals[3]!, /GOALMARK-777/);
+  assert.doesNotMatch(goals[3]!, /GOALMARK-902/);
+  assert.ok(!goals[4]);
 });
 test("结构化核对只改变说明，保留原问题且不泄露答案", () => {
   // GIVEN: A fictional order with one private field.
