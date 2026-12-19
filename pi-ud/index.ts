@@ -43,7 +43,11 @@ import {
   needsClarification,
   reviewable,
   reviewNote,
+  goalFromEntries,
+  goalInstructions,
+  normalizeGoal,
   summarize,
+  type GoalState,
   type Profile,
   type Task,
   type Assessment,
@@ -116,6 +120,10 @@ function countCompactions(ctx: ExtensionContext, start: string | null) {
 }
 const help = [
   "/clear   新建空白会话，旧会话保留",
+  "/goal <目标>   设定当前会话目标，之后每轮生效",
+  "/goal   查看当前会话目标",
+  "/goal done   标记当前目标完成并停止注入",
+  "/goal clear   清除当前会话目标",
   "/ud continue on|off   开关本地任务和纯文字任务自动续做",
   "/ud status   当前模型、模式和复核开关",
   "/ud repo   显示 UD CLI 官方开源仓库地址",
@@ -176,6 +184,7 @@ export default async function init(pi: ExtensionAPI) {
     autoContinue = true,
     review = true,
     benchmark = false;
+  let goal: GoalState | undefined;
   let run: Turn | undefined, last: Turn | undefined;
   const log = diagnostics(getAgentDir(), revision);
   const canLog = (ctx: ExtensionContext) => !!ctx.sessionManager.getSessionFile() && !pi.getFlag("ud-eval");
@@ -192,11 +201,15 @@ export default async function init(pi: ExtensionAPI) {
   const phase = () => compacting ?? run?.phase ?? (last ? "空闲 · 上轮" + last.phase : "空闲");
   let records: RecordRow[] = [];
   const active = (ctx: ExtensionContext) => isUdModel(ctx.model);
+  const restoreGoal = (ctx: ExtensionContext) => {
+    goal = goalFromEntries(ctx.sessionManager.getBranch());
+  };
   const status = (ctx: ExtensionContext) => {
     if (ctx.mode !== "tui") return;
     // The loader and settlement row already report the current phase. Keep
     // exceptions in the footer and full diagnostics in /ud status and /ud analyze.
-    const details = [mode !== "auto" && profiles[mode], !review && "复核关", compacting ?? run?.compactFailure];
+    const details = [mode !== "auto" && profiles[mode], !review && "复核关",
+      goal?.goal && !goal.done && "目标中", compacting ?? run?.compactFailure];
     ctx.ui.setStatus("ud", active(ctx) ? details.filter(Boolean).join(" · ") || undefined : undefined);
   };
   pi.registerFlag("ud-profile", {
@@ -213,6 +226,40 @@ export default async function init(pi: ExtensionAPI) {
       if (result.cancelled) ctx.ui.notify("新会话已取消，原会话保留", "warning");
     },
   });
+  pi.registerCommand("goal", {
+    description: "设定当前会话目标，之后每轮生效；/goal 查看，/goal done 完成，/goal clear 清除",
+    handler: async (args, ctx) => {
+      const say = (s: string, level: "info" | "warning" = "info") => ctx.ui.notify(s, level);
+      const save = () => { pi.appendEntry("ud-goal", goal); status(ctx); };
+      const text = args.trim();
+      if (text === "clear") {
+        if (!goal?.goal) return say("当前没有会话目标。");
+        goal = { at: Date.now() };
+        save();
+        return say("会话目标已清除，后续请求不再注入目标。");
+      }
+      if (text === "done") {
+        if (!goal?.goal) return say("当前没有会话目标。");
+        if (goal.done) return say("当前目标已标记完成。");
+        goal = { goal: goal.goal, done: true, at: Date.now() };
+        save();
+        return say("目标已标记完成，后续请求不再注入：\n" + goal.goal);
+      }
+      if (!text) {
+        if (!goal?.goal)
+          return say("尚未设置会话目标。用法：/goal <目标> 设定，/goal done 标记完成，/goal clear 清除。");
+        const when = new Date(goal.at).toLocaleString("zh-CN");
+        return say((goal.done ? "上一个目标已标记完成：" : "当前会话目标：") + "\n" + goal.goal +
+          "\n" + (goal.done ? "完成时间 " : "设定或更新时间 ") + when +
+          "。输入新目标可直接覆盖，/goal clear 清除。");
+      }
+      const normalized = normalizeGoal(text);
+      if (!normalized) return say("目标不能为空，也不要超过 2000 个字符。", "warning");
+      goal = { goal: normalized, at: Date.now() };
+      save();
+      return say("会话目标已设置，之后每轮生效（/goal done 完成，/goal clear 清除）：\n" + normalized);
+    },
+  });
   pi.registerFlag("ud-eval", { type: "boolean", description: "对照评测用的固定输出与采样设置" });
   pi.on("session_start", (_event, ctx) => {
     if (canLog(ctx)) {
@@ -224,6 +271,7 @@ export default async function init(pi: ExtensionAPI) {
     run = last = undefined;
     compacting = undefined;
     records = [];
+    restoreGoal(ctx);
     const flag = String(pi.getFlag("ud-profile") ?? "auto");
     mode = isProfile(flag) ? flag : "auto";
     review = pi.getFlag("ud-review") !== "off";
@@ -250,6 +298,10 @@ export default async function init(pi: ExtensionAPI) {
   pi.on("model_select", (_event, ctx) => {
     run = last = undefined;
     compacting = undefined;
+    status(ctx);
+  });
+  pi.on("session_tree", (_event, ctx) => {
+    restoreGoal(ctx);
     status(ctx);
   });
   pi.on("input", async (event, ctx) => {
@@ -291,8 +343,12 @@ export default async function init(pi: ExtensionAPI) {
       requestErrors: 0,
     };
     status(ctx);
-    if (task === "off") return;
     const evaluation = pi.getFlag("ud-eval");
+    const goalText = evaluation ? undefined : goalInstructions(goal);
+    if (task === "off") {
+      if (goalText) event.systemPromptOptions.sections.ud_goal = goalText;
+      return;
+    }
     if (!evaluation && event.prompt !== reviewNote) {
       run.greeting = !event.images?.length && greetingOnly(event.prompt);
       if (!run.greeting) {
@@ -308,6 +364,7 @@ export default async function init(pi: ExtensionAPI) {
     event.systemPromptOptions.sections.ud_task = run.greeting
       ? greetingNote
       : instructions(task) + (run.work ? "\n" + workInstructions : "");
+    if (goalText && !run.greeting) event.systemPromptOptions.sections.ud_goal = goalText;
   });
   // Pi reserves the preamble. Replacing customPrompt would also drop its
   // generated tool list, rules and docs. Change only the request-time copy,
@@ -1158,6 +1215,7 @@ export default async function init(pi: ExtensionAPI) {
             "编程文档 " + toolStatus("docs_lookup", undefined, "docs_lookup · 已启用"),
             "本地任务和纯文字任务自动续做 " + (autoContinue ? "开" : "关"),
             "当前模式 " + profiles[mode] + " · 材料复核 " + (review ? "开" : "关") + "（仅无工具请求）",
+            "会话目标 " + (goal?.goal ? (goal.done ? "已完成：" : "进行中：") + goal.goal : "未设置（/goal 设定）"),
             "当前会话 " + records.length + " 条 · /ud help 查看命令",
           ].join("\n"),
         );

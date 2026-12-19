@@ -20,7 +20,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.22.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.22.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.23.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.23.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -114,6 +114,8 @@ ud logout --provider lab
 想临时问一句时，输入 `/btw 什么是灰度发布？`。主任务继续运行。每次提问会向当前模型单独发送问题和最近的主对话文字，按服务商规则计费。随口问不会调用工具，也不会把问答写进主会话或输入历史。
 
 用上下键滚动查看长回答。按 `Esc` 取消提问或关闭弹窗，回答完成后也可按回车或空格关闭。退出即清空本次问答。再次输入 `/btw` 会打开新的提问框。
+
+当前会话有明确交付目标时，输入 `/goal <目标>` 设定目标，之后每轮请求都会带上目标。单独输入 `/goal` 查看当前目标和设定时间，`/goal done` 标记完成并停止注入，`/goal clear` 清除。目标保存在会话记录中，上下文压缩和恢复会话后仍生效，新建会话不带入。目标最长 2000 个字符，输入新目标直接覆盖。
 
 会话默认收起思考块。Pi 会把选择保存在 `settings.json` 的 `hideThinkingBlock` 中。升级会保留已有选择。显示偏好不影响推理强度。
 

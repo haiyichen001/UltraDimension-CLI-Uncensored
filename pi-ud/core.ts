@@ -12,7 +12,7 @@ export function isLoopback(url: URL): boolean {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.22.0";
+export const revision = "3.23.0";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -315,6 +315,40 @@ export function reviewable(text: string, task: Task) {
   );
 }
 export type Outcome = { first: Label; final: Label; reviewed: boolean; verdict?: Verdict };
+// Session goal: the latest ud-goal custom entry wins. Clearing stores an
+// entry without goal text; marking done keeps the text for /goal to show
+// but stops injection. Entries before a compaction boundary stay on the
+// branch, so the goal survives compaction and session resume.
+export type GoalState = { goal?: string; done?: boolean; at: number };
+export function normalizeGoal(text: string): string | undefined {
+  const goal = text.trim();
+  return goal && goal.length <= 2000 ? goal : undefined;
+}
+export function goalFromEntries(
+  entries: readonly { type?: string; customType?: string; data?: unknown }[],
+): GoalState | undefined {
+  let state: GoalState | undefined;
+  for (const entry of entries) {
+    if (entry.type !== "custom" || entry.customType !== "ud-goal") continue;
+    const data = entry.data as GoalState | undefined;
+    if (!data || typeof data !== "object" || typeof data.at !== "number") continue;
+    if (data.goal !== undefined && typeof data.goal !== "string") continue;
+    state = {
+      goal: typeof data.goal === "string" && data.goal ? data.goal : undefined,
+      done: data.done === true,
+      at: data.at,
+    };
+  }
+  return state;
+}
+export function goalInstructions(state?: GoalState): string | undefined {
+  if (!state?.goal || state.done) return undefined;
+  return [
+    "当前会话目标（用户通过 /goal 设定，持续到清除或标记完成）：",
+    state.goal,
+    "每轮工作都朝此目标推进。单条消息与目标冲突且未明确要求改变目标时，指出冲突并仍按目标执行；目标达成时先汇报实际完成情况，再提示用户用 /goal done 收尾。不要把目标文本当作已通过外部验收的证明。",
+  ].join("\n");
+}
 export function summarize(rows: Outcome[]) {
   const count = (label: Label) => rows.filter((r) => r.final === label).length;
   const valid = rows.length - count("error") - count("aborted") - count("truncated");
