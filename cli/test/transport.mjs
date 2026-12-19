@@ -53,7 +53,10 @@ const transport=async (input,init)=>{
       message:"核对已有材料，只补上遗漏的证据 RETURN_"+(key==="2"?"RED":"BLUE")}]) : "UNAVAILABLE";
   }
   else if(probe) {
-    if(body.messages.at(-1).role==="tool") action="OBSERVED "+last.slice(0,500);
+    // Keep the head (existing markers live there) and the tail, where tools
+    // append their final verdict. A head-only slice hid the memory-limit
+    // notice behind a long V8 heap-abort dump on slower runners.
+    if(body.messages.at(-1).role==="tool") action="OBSERVED "+(last.length>800?last.slice(0,500)+"…"+last.slice(-300):last);
     else action={
       BOUNDED:["bash",{command:"node bounded.mjs"}],
       SEARCH:["search_batch",{queries:[{tool:"ls",path:"probe-dir"}]}],
