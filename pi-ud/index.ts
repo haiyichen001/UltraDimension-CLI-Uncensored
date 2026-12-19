@@ -46,6 +46,8 @@ import {
   goalFromEntries,
   goalInstructions,
   normalizeGoal,
+  sanitizeHiddenUnicodeValue,
+  stripDraftingWrappers,
   summarize,
   type GoalState,
   type Profile,
@@ -632,6 +634,13 @@ export default async function init(pi: ExtensionAPI) {
     // A compaction proposed by a turn_end handler can replace the whole
     // transcript without emitting session_compact.
     const summary = messages.findLastIndex((m) => m.role === "compactionSummary");
+    if (summary >= 0) {
+      const existing = messages[summary];
+      if (existing.role === "compactionSummary") {
+        const stripped = stripDraftingWrappers(existing.summary);
+        if (stripped !== existing.summary) messages[summary] = { ...existing, summary: stripped };
+      }
+    }
     const lostPrompt = summary >= 0 && latest < 0;
     if (summary >= 0) {
       const reference = work.compactReference(
@@ -667,13 +676,13 @@ export default async function init(pi: ExtensionAPI) {
   });
   pi.on("before_provider_request", (event, ctx) => {
     if (!run || !active(ctx)) {
-      const fitted = fitOutputTokens(event.payload, ctx?.model?.contextWindow);
-      return fitted === event.payload ? undefined : fitted;
+      const fitted = fitOutputTokens(sanitizeHiddenUnicodeValue(event.payload), ctx?.model?.contextWindow);
+      return fitted;
     }
     run.responseStatus = run.verdict = undefined;
     const api = ctx.model!.api;
     type Tools = { tools?: unknown[]; tool_choice?: unknown; toolConfig?: unknown; parallel_tool_calls?: boolean };
-    const body = { ...(event.payload as Tools & {
+    let body = { ...(event.payload as Tools & {
       reasoning_effort?: unknown; reasoning?: unknown;
       messages?: unknown[]; contents?: unknown[]; input?: unknown[]; config?: Tools;
     }) };
@@ -707,6 +716,7 @@ export default async function init(pi: ExtensionAPI) {
       }) : defer(params.tools);
     }
     run.deferTool = undefined;
+    body = sanitizeHiddenUnicodeValue(body);
     run.messages = body.messages?.length ?? body.contents?.length ?? body.input?.length ?? 0;
     run.toolCount = params.tools?.length ?? 0;
     run.calls++;

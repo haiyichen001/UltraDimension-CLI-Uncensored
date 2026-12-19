@@ -1,9 +1,20 @@
 import type { AssistantMessage, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { Assessment } from "./core.ts";
 
+const RAW_TOOL_PREFIXES = ["<｜｜DSML｜｜", "<|DSML|", "<||DSML||"];
+
+// Raw model tool syntax that reached visible text is neither an executable
+// tool call nor a user-facing answer (ported from the original CLI).
+export function hasRawProtocolText(text: string): boolean {
+  return RAW_TOOL_PREFIXES.some((prefix) => text.includes(prefix));
+}
+
 // Pi normalizes providers' finish reasons and parses tool arguments before
 // dispatch. Do not infer truncation from prose, model names or token counts.
 export function incompleteOutput(message: AssistantMessage): Assessment | undefined {
+  const rawText = message.content.filter(b => b.type === "text").map(b => b.text).join("");
+  if (rawText && hasRawProtocolText(rawText))
+    return { label: "error", reason: "模型返回未解析的工具协议文本（DSML），已拒绝作为成功答复" };
   if (message.stopReason === "length") {
     const { output, reasoning } = message.usage;
     const visible = message.content.some(b => b.type === "text" && b.text.trim());

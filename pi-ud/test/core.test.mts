@@ -5,6 +5,11 @@ import {
   provider,
   isUdModel,
   failureKind,
+  identityPrompt,
+  sanitizeHiddenUnicodeText,
+  sanitizeHiddenUnicodeValue,
+  stripDraftingWrappers,
+  stripHtmlErrorText,
   greetingOnly,
   assess,
   textSignals,
@@ -25,7 +30,7 @@ import {
 } from "../core.ts";
 import { exact, triage } from "../score.ts";
 import { Work, localWork, maxContinuations, testFailureText } from "../work.ts";
-import { reduceReasoning } from "../output.ts";
+import { hasRawProtocolText, incompleteOutput, reduceReasoning } from "../output.ts";
 import { ToolLoop } from "../tool-loop.ts";
 import { directConfig, directFetch, sshFailure } from "../direct.ts";
 import { checkEndpoint } from "../endpoint.ts";
@@ -161,6 +166,55 @@ test("诊断只保留固定分类，不写入完整错误或请求数据", () =>
   assert.equal(failureKind("unable to attach to process"), "插桩失败");
   assert.equal(failureKind("pcap capture is corrupt"), "抓包解析失败");
   assert.equal(failureKind("unexpected EOF reading header"), "数据截断");
+  // 网关 HTML 错误页只保留正文文本再分类，不把标签当内容。
+  assert.equal(failureKind("<html><body><h1>502</h1><p>connect ECONNREFUSED 127.0.0.1:11434</p></body></html>"), "连接错误 ECONNREFUSED");
+  assert.equal(failureKind("<div>gateway &amp; timeout</div>"), "模型请求失败");
+  assert.equal(stripHtmlErrorText("<p>a</p>  b"), "a b");
+});
+
+test("隐藏 Unicode 在模型边界被剥离，普通文本不变", () => {
+  assert.equal(sanitizeHiddenUnicodeText("a\u200bb\u202ec\ufeffd"), "abcd");
+  assert.equal(sanitizeHiddenUnicodeText("\ue000x"), "x");
+  assert.equal(sanitizeHiddenUnicodeText("\ufb01le"), "ﬁle");
+  assert.equal(sanitizeHiddenUnicodeText("const answer = 42;\n"), "const answer = 42;\n");
+  assert.equal(sanitizeHiddenUnicodeText("你好，世界"), "你好，世界");
+  assert.deepEqual(sanitizeHiddenUnicodeValue({ "ke\u200by": ["v\u202ealue", { ok: true }] }), { key: ["value", { ok: true }] });
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  const cleaned = sanitizeHiddenUnicodeValue(cyclic);
+  assert.equal(cleaned.self, cleaned);
+});
+
+test("压缩摘要剥离草稿包装只留正文", () => {
+  assert.equal(stripDraftingWrappers("<analysis>推理草稿</analysis>摘要正文"), "摘要正文");
+  assert.equal(stripDraftingWrappers("<thinking>x</thinking><summary>要点</summary>"), "要点");
+  assert.equal(stripDraftingWrappers("普通摘要\n\n\n多余空行"), "普通摘要\n\n多余空行");
+});
+
+test("系统提示包含运行平台和 shell 提示", () => {
+  const prompt = identityPrompt(["read", "bash"]);
+  assert.match(prompt, /运行环境 (win32|linux|darwin)\//);
+  assert.match(prompt, /bash 工具/);
+});
+
+test("原始 DSML 协议文本不作为成功答复", () => {
+  const leaked = {
+    role: "assistant",
+    content: [{ type: "text", text: "answer <|DSML|>invoke" }],
+    stopReason: "stop",
+    usage: { output: 8, reasoning: 0 },
+  } as never;
+  assert.equal(incompleteOutput(leaked)?.label, "error");
+  assert.match(incompleteOutput(leaked)?.reason ?? "", /工具协议文本/);
+  assert.equal(hasRawProtocolText("normal text"), false);
+  assert.equal(hasRawProtocolText("<\uff5c\uff5cDSML\uff5c\uff5cx"), true);
+  const clean = {
+    role: "assistant",
+    content: [{ type: "text", text: "正常答复" }],
+    stopReason: "stop",
+    usage: { output: 3, reasoning: 0 },
+  } as never;
+  assert.equal(incompleteOutput(clean), undefined);
 });
 
 test("仅规范化 SSH 重置或管道中断，保留原文且不把认证和主机密钥问题当作断线", () => {
