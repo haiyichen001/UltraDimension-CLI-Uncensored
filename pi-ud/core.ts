@@ -85,6 +85,62 @@ export function evaluationBudget(model?: { maxTokens: number; contextWindow: num
   return model.maxTokens;
 }
 
+// Pi estimates prompt tokens as ceil(chars / 4). Mirror that here so the
+// output clamp below uses the same ruler Pi compacts with.
+export function estimateRequestTokens(payload: unknown): number {
+  const chars = (value: unknown): number => typeof value === "string" ? value.length
+    : Array.isArray(value) ? value.reduce((sum, item) => sum + chars(item), 0)
+    : value && typeof value === "object"
+      ? Object.values(value as Record<string, unknown>).reduce((sum, item) => sum + chars(item), 0)
+      : 0;
+  return Math.ceil(chars(payload) / 4);
+}
+
+// Pi generates compaction summaries with the model's own output limit and
+// ignores reserveTokens, so near a full window the limit alone can push
+// input + output over the window (247809 + 8192 > 256000) and recovery
+// fails before any summary exists. Clamp every output-limit field on the
+// outgoing payload to what remains after the estimated input, with a
+// margin for tokenizer drift. Only ever lowers a value; unknown windows
+// and payloads without an output field pass through untouched.
+export function fitOutputTokens<T>(payload: T, contextWindow?: number): T {
+  if (!payload || typeof payload !== "object" ||
+      !Number.isSafeInteger(contextWindow) || !(contextWindow! > 0)) return payload;
+  const margin = Math.max(512, Math.floor(contextWindow! * 0.005));
+  const cap = Math.max(256, contextWindow! - estimateRequestTokens(payload) - margin);
+  let result = payload as Record<string, unknown>;
+  let changed = false;
+  const at = (path: string[]): Record<string, unknown> | undefined =>
+    path.reduce<unknown>((node, key) =>
+      node && typeof node === "object" ? (node as Record<string, unknown>)[key] : undefined, result) as
+      Record<string, unknown> | undefined;
+  const setAt = (path: string[], key: string, value: number) => {
+    const root = { ...result };
+    let source: Record<string, unknown> = result;
+    let target: Record<string, unknown> = root;
+    for (const part of path) {
+      target[part] = { ...(source[part] as Record<string, unknown>) };
+      source = source[part] as Record<string, unknown>;
+      target = target[part] as Record<string, unknown>;
+    }
+    target[key] = value;
+    result = root;
+    changed = true;
+  };
+  for (const path of [[], ["config"], ["generationConfig"], ["config", "generationConfig"]]) {
+    const node = at(path);
+    if (!node || typeof node !== "object") continue;
+    const fields = path.includes("generationConfig")
+      ? ["max_tokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens"]
+      : ["max_tokens", "max_completion_tokens", "max_output_tokens"];
+    for (const field of fields) {
+      const value = node[field];
+      if (typeof value === "number" && Number.isFinite(value) && value > cap) setAt(path, field, cap);
+    }
+  }
+  return changed ? result as T : payload;
+}
+
 export const profiles = {
   auto: "自动",
   common: "通用说明",
