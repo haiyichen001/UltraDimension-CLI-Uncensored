@@ -9,6 +9,8 @@ import {
   assess,
   textSignals,
   evaluationBudget,
+  estimateRequestTokens,
+  fitOutputTokens,
   isLoopback,
   taskFor,
   profiles,
@@ -947,6 +949,30 @@ test("评测只使用有效的模型输出预算", () => {
   assert.equal(evaluationBudget({ maxTokens: 16384, contextWindow: 65536 }), 16384);
   assert.throws(() => evaluationBudget({ maxTokens: 8192, contextWindow: 4096 }));
   assert.throws(() => evaluationBudget());
+});
+test("摘要输出上限收紧到剩余窗口内，充裕与未知窗口不变", () => {
+  const big = "x".repeat(991236);
+  const payload = { max_tokens: 8192, messages: [{ content: big }] };
+  assert.equal(estimateRequestTokens(payload), 247809);
+  const fitted = fitOutputTokens(payload, 256000);
+  assert.equal(fitted.max_tokens, 6911);
+  assert.ok(estimateRequestTokens(fitted) + fitted.max_tokens <= 256000);
+  assert.equal(payload.max_tokens, 8192);
+  const small = { max_tokens: 8192, messages: [{ content: "你好" }] };
+  assert.equal(fitOutputTokens(small, 256000), small);
+  assert.equal(fitOutputTokens(payload), payload);
+  assert.equal(fitOutputTokens(payload, 0), payload);
+  for (const field of ["max_completion_tokens", "max_output_tokens"] as const) {
+    const variant = { [field]: 8192, messages: [{ content: big }] };
+    assert.equal(fitOutputTokens(variant, 256000)[field], 6911, field);
+  }
+  const nested = { generationConfig: { maxOutputTokens: 8192 }, messages: [{ content: big }] };
+  assert.equal(fitOutputTokens(nested, 256000).generationConfig.maxOutputTokens, 6911);
+  assert.equal(nested.generationConfig.maxOutputTokens, 8192);
+  const inConfig = { config: { generationConfig: { maxOutputTokens: 8192 } }, messages: [{ content: big }] };
+  assert.equal(fitOutputTokens(inConfig, 256000).config.generationConfig.maxOutputTokens, 6911);
+  const huge = { max_tokens: 8192, messages: [{ content: "x".repeat(256000 * 4 + 4000) }] };
+  assert.equal(fitOutputTokens(huge, 256000).max_tokens, 256);
 });
 test("索要材料、权限受限和示例允许同时命中", () => {
   assert.deepEqual(textSignals("无法直接访问资料。请提供文本。以下仅作示例。"), {

@@ -28,6 +28,7 @@ import {
   provider,
   isUdModel,
   evaluationBudget,
+  fitOutputTokens,
   revision,
   repositoryUrl,
   identityPrompt,
@@ -608,7 +609,10 @@ export default async function init(pi: ExtensionAPI) {
     };
   });
   pi.on("before_provider_request", (event, ctx) => {
-    if (!run || !active(ctx)) return;
+    if (!run || !active(ctx)) {
+      const fitted = fitOutputTokens(event.payload, ctx?.model?.contextWindow);
+      return fitted === event.payload ? undefined : fitted;
+    }
     run.responseStatus = run.verdict = undefined;
     const api = ctx.model!.api;
     type Tools = { tools?: unknown[]; tool_choice?: unknown; toolConfig?: unknown; parallel_tool_calls?: boolean };
@@ -655,9 +659,10 @@ export default async function init(pi: ExtensionAPI) {
       const { max_completion_tokens: _, ...payload } = body as typeof body & {
         max_completion_tokens?: number;
       };
-      return { ...payload, temperature: 0, max_tokens: evaluationBudget(ctx.model) };
+      return fitOutputTokens({ ...payload, temperature: 0, max_tokens: evaluationBudget(ctx.model) },
+        ctx.model?.contextWindow);
     }
-    return body;
+    return fitOutputTokens(body, ctx.model?.contextWindow);
   });
   pi.on("after_provider_response", ({ status }, ctx) => {
     if (!run) return;
