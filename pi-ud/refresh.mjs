@@ -24,6 +24,7 @@ ud --thinking <level>  选择推理档位
 ud --offline           跳过联网检查
 ud doctor              检查本地配置
 ud errors              查看本机最近 7 天的错误
+ud update              开发入口同步到 GitHub 最新正式版
 ud --version           显示版本
 ${profile.modelHelp}
 
@@ -41,9 +42,21 @@ UD CLI 开源仓库  ${profile.pkg.repository.url}
       profile.migrateProviderState();
       if (args[0] === "doctor")
         console.log(["UltraDimension " + profile.pkg.version, "Node " + process.version, ...await profile.diagnostics({observedWindow})].join("\n"));
+      else if (args[0] === "update") {
+        const {applyDevCache, upgrade} = await import("../cli/lib/auto-update.mjs");
+        await upgrade({dev:true, check:args[1]==="--check"});
+        if (args[1] !== "--check") {
+          const synced = applyDevCache(agent);
+          if (synced) console.log("UD 已更新到 "+synced+"，开发入口已同步，下次启动生效。");
+        }
+      }
       else if (command) await profile.modelCommand(args);
-      else if (!args.some(a => /^--(?:agent-dir|ud-eval)(?:=|$)/.test(a)))
+      else if (!args.some(a => /^--(?:agent-dir|ud-eval)(?:=|$)/.test(a))) {
+        const {devLaunch} = await import("../cli/lib/auto-update.mjs");
+        const synced = devLaunch(args, agent);
+        if (synced) console.log("UD 已更新到 "+synced+"，开发入口已同步。");
         await profile.startSession(args, {log, observedWindow, offline:!!custom});
+      }
     }
   } catch(error) {
     if (args[0] !== "errors") log.record(command && args[0] !== "doctor" ? "models" : "cli", error);

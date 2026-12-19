@@ -2,11 +2,11 @@
 // running executable, run a downloaded installer or write the user's profile.
 import {spawn, spawnSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
-import {basename, dirname, join} from "node:path";
+import {basename, dirname, join, relative} from "node:path";
 import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
   statSync, unlinkSync, writeFileSync} from "node:fs";
 import {rm} from "node:fs/promises";
-import {app, home, pkg} from "./profile.mjs";
+import {agent, app, home, pkg} from "./profile.mjs";
 import {archiveName, download, latest, newer, stable} from "./releases.mjs";
 
 const windows = process.platform==="win32";
@@ -47,6 +47,53 @@ function active() {
     const current = json(pointer);
     return cachedRelease(current) ?? cachedRelease(current.previous ?? {});
   } catch { return undefined; }
+}
+
+export function devRevision(agentDir=agent) {
+  try {
+    const text = readFileSync(join(agentDir,"extensions","ultradimension","core.ts"),"utf8");
+    return text.match(/export const revision = "([^"]+)"/)?.[1];
+  } catch { return undefined; }
+}
+function walk(dir, out=[]) {
+  for (const entry of readdirSync(dir,{withFileTypes:true})) {
+    const file = join(dir,entry.name);
+    if (entry.isDirectory()) walk(file,out); else out.push(file);
+  }
+  return out;
+}
+// The dev launcher runs the installed extension copy, not this source tree.
+// Syncing a verified cached release into that copy keeps the entry current
+// without rewriting the checkout or hijacking the launch to the package.
+export function syncDevCache(cachedDir, agentDir=agent,
+    backupRoot=join(root,"backups",new Date().toISOString().replace(/[:.]/g,"-"))) {
+  const assets = join(cachedDir,"package","assets");
+  let changed = false;
+  for (const name of ["extensions/ultradimension","extensions/ud-suite","ud"]) {
+    const source = join(assets,...name.split("/"));
+    if (!existsSync(source)) continue;
+    for (const file of walk(source)) {
+      const rel = relative(source,file);
+      const dest = join(agentDir,...name.split("/"),rel);
+      const data = readFileSync(file);
+      if (existsSync(dest) && readFileSync(dest).equals(data)) continue;
+      if (existsSync(dest)) {
+        const backup = join(backupRoot,...name.split("/"),rel);
+        mkdirSync(dirname(backup),{recursive:true});
+        writeFileSync(backup,readFileSync(dest));
+      }
+      mkdirSync(dirname(dest),{recursive:true});
+      atomic(dest,data);
+      changed = true;
+    }
+  }
+  return changed;
+}
+export function applyDevCache(agentDir=agent) {
+  const cached = active();
+  const current = devRevision(agentDir);
+  if (!cached || (current && !newer(cached.version,current))) return undefined;
+  return syncDevCache(cached.dir,agentDir) ? cached.version : undefined;
 }
 
 function atomic(file, contents) {
@@ -143,12 +190,13 @@ async function install(release,prior) {
   }
 }
 
-export async function upgrade({background=false,check=false}={}) {
+export async function upgrade({background=false,check=false,dev=false}={}) {
   if (process.env.PI_OFFLINE==="1") throw Error("离线模式已启用，未连接 GitHub");
-  if (check || !distributed()) {
+  const installed = dev ? devRevision(agent) : undefined;
+  if (check || (!distributed() && !dev)) {
     const {version} = await latest();
-    console.log("当前 "+pkg.version+" · GitHub 最新正式版 "+version);
-    if (!check) console.log("源码目录不会自动改写，请通过 Git 同步源码或安装正式发行包。");
+    console.log("当前 "+(installed ?? pkg.version)+" · GitHub 最新正式版 "+version);
+    if (!check && !dev) console.log("源码目录不会自动改写，请通过 Git 同步源码或安装正式发行包。");
     return;
   }
   mkdirSync(root,{recursive:true,mode:0o700});
@@ -162,7 +210,8 @@ export async function upgrade({background=false,check=false}={}) {
     const release = await latest();
     const {version} = release;
     const cached = active();
-    const current = cached && newer(cached.version,pkg.version) ? cached.version : pkg.version;
+    const current = dev ? installed ?? pkg.version
+      : cached && newer(cached.version,pkg.version) ? cached.version : pkg.version;
     if (!newer(version,current)) {
       atomic(stamp,"ok");
       if (!background) console.log("当前 "+current+" · GitHub 最新正式版 "+version+"，无需更新。");
@@ -181,16 +230,23 @@ export function eligible(args, env=process.env, tty=process.stdin.isTTY && proce
   return !args.length || /^(?:--resume|-r|--continue|-c|--model|--thinking|--ud-foreground)(?:=|$)/.test(args[0]);
 }
 
-function schedule() {
+function schedule(dev=false) {
   try {
     if (!due()) return;
     // Exactly one bounded job per check. No recurring service, task or timer.
     const child = spawn(process.execPath,[join(import.meta.dirname,"update-once.mjs")],{
-      detached:true,stdio:"ignore",windowsHide:true,cwd:app,env:{...process.env,NODE_OPTIONS:""},
+      detached:true,stdio:"ignore",windowsHide:true,cwd:app,
+      env:{...process.env,NODE_OPTIONS:"",...(dev?{UD_DEV_UPDATE:"1"}:{})},
     });
     child.on("error",()=>{});
     child.unref();
   } catch { /* Missing permissions or resources must not block chat. */ }
+}
+
+export function devLaunch(args, agentDir=agent) {
+  const synced = applyDevCache(agentDir);
+  if (eligible(args)) schedule(true);
+  return synced;
 }
 
 export async function launchUpdate(args) {
