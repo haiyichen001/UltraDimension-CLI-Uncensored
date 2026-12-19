@@ -7,6 +7,7 @@ import { agent, home, pkg, prepare, startSession, migrateProviderState, diagnost
 import { update } from "./lib/update.mjs";
 import { launchUpdate } from "./lib/auto-update.mjs";
 import { web } from "./lib/web.mjs";
+import { mobile } from "./lib/mobile.mjs";
 import { diagnostics as localErrors, errorCommand, observeFatalErrors } from "./assets/extensions/ultradimension/errors.mjs";
 import { observedWindow } from "./assets/extensions/ultradimension/runtime.mjs";
 
@@ -22,6 +23,7 @@ ud errors               查看本机最近 7 天的错误
 ud --ud-lab             在独立 Git 目录启用自动实验
 ud web install          用 uv 安装可选的联网、PDF 和视频工具
 ud web use <python>     使用已有的 Python 环境
+ud mobile               启动手机端（本机服务，手机浏览器访问）
 ud update               立即更新到 GitHub 最新正式版
 ud update --check       只检查版本
 ud --help               显示此帮助
@@ -47,6 +49,7 @@ async function main([command, ...rest]) {
   prepare();
   if (command === "login") return modelCommand([command,...rest]);
   if (command === "web") return web(rest);
+  if (command === "mobile") return mobile(rest);
   if (command === "doctor") {
     console.log([title, "Node " + process.version + " / " + process.platform + "-" + process.arch,
       "运行时 " + pkg.dependencies["@earendil-works/pi-coding-agent"], "UD_HOME " + home,

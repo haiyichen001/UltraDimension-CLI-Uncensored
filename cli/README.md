@@ -20,7 +20,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.26.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.26.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.27.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.27.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -200,6 +200,15 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 升级时只有 UD 3.12 原样生成的 `extensions/subagent/config.json` 会自动移除旧的 3 路并发和 6 次派发限制。手动修改的文件保持原样。要启用动态调度，可删除自行设置的 `globalConcurrencyLimit` 和 `maxSubagentSpawnsPerRun` 字段。显式配置的会话预算和环境变量仍然生效。组件版本和许可见 `assets/ud/components.json` 和 `assets/ud/licenses/`。
 
 本地可要求「同时查找配置入口、调用点和相关测试」。`search_batch` 接受多条 `grep`、`find`、`ls` 查询，重复项只执行一次，失败项单独标注。离线搜索内容和文件名分别需要可用的 `rg` 和 `fd`。联网多问题搜索见 [Pi Web](../pi-web/README.md#核对多条线索)。
+
+## 手机端
+
+在电脑上运行 `ud mobile`，终端会打印带访问令牌的本机地址。用安卓手机浏览器打开该地址即可对话，建议添加到主屏幕以便像应用一样打开。默认只监听 `127.0.0.1`。
+
+- 安卓模拟器或 USB 连接后，先在电脑执行 `adb reverse tcp:18765 tcp:18765`，再用同一地址打开。端口不同时把两处数字替换为启动时使用的端口。
+- 每条消息在本机当前 Pi 会话中顺序执行，工具调用、错误和回复实时显示。会话、模型、记忆和工具设置与终端里的 UD 相同。令牌只保存在当前页面会话中，链接不要转发给他人；需要交互确认的扩展对话框在手机端会自动取消，避免回合卡住。
+- 需要局域网其他设备访问时使用 `ud mobile --host 0.0.0.0 --port <端口>`，终端会打印警告。只在可信网络使用，并妥善保管链接；公网直曝前请自行增加反向代理与鉴权。
+- 停止服务按 `Ctrl+C`。页面文件随安装包发布，无需单独安装依赖。
 
 ## 许可证
 

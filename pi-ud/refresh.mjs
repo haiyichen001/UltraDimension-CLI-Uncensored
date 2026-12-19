@@ -40,7 +40,11 @@ UD CLI 开源仓库  ${profile.pkg.repository.url}
       if (command) throw Error("开发入口的自定义配置目录需以 agent 结尾");
     } else {
       profile.migrateProviderState();
-      if (args[0] === "doctor")
+      if (args[0] === "mobile") {
+        const {mobile} = await import("../cli/lib/mobile.mjs");
+        await mobile(args.slice(1));
+      }
+      else if (args[0] === "doctor")
         console.log(["UltraDimension " + profile.pkg.version, "Node " + process.version, ...await profile.diagnostics({observedWindow})].join("\n"));
       else if (args[0] === "update") {
         const {applyDevCache, upgrade} = await import("../cli/lib/auto-update.mjs");

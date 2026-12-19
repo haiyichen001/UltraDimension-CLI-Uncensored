@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>UD 手机端</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="title">UD 手机端</div>
+  <div id="status" class="status"><span id="dot" class="dot"></span><span id="statusText">未连接</span></div>
+</header>
+<div id="errorBar" class="error-bar" hidden></div>
+<main id="messages" aria-live="polite"></main>
+<form id="composer">
+  <textarea id="input" rows="1" placeholder="输入消息…" enterkeyhint="send" aria-label="输入消息"></textarea>
+  <button id="send" type="submit">发送</button>
+</form>
+<script src="app.js"></script>
+</body>
+</html>

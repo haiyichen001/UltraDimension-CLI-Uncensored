@@ -137,6 +137,8 @@ Write acceptance criteria in a project file. UD tracks completed steps and outst
 
 To look up a format specification or license, run `ud web install` or point `ud web use` at an existing Python environment. Use `/web evidence` to [trace citations to pages and line numbers](pi-web/README.md#检索证据). Start a new turn before returning to local files.
 
+Continue on your phone: run `ud mobile` on the computer and open the printed address in an Android browser. For an emulator or USB connection, run `adb reverse tcp:18765 tcp:18765` first. Details are in the mobile section of [cli/README.md](cli/README.md#手机端).
+
 [Tasks, memory, and parallel review](cli/README.md#扩展用法) · [Local knowledge base](knowledge/README.md)
 
 </details>
