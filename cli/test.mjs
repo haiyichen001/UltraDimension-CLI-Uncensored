@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import pkg from "./package.json" with { type: "json" };
 import { applyModelContext, clearManagedBudget, endpointLimits } from "./lib/context.mjs";
 import { createStreamJsonLineGuard } from "./lib/stdout-guard.mjs";
+import { createMobileServer } from "./lib/mobile.mjs";
 
 const entry = resolve(process.env.UD_TEST_ENTRY || join(import.meta.dirname, "ud.mjs"));
 const node = process.env.UD_TEST_NODE || process.execPath;
@@ -35,6 +36,85 @@ test("stream-json stdout guard keeps NDJSON lines and diverts plain text", () =>
   guard.flush();
   assert.deepEqual(json, ['{"type":"agent_end"}\n', '{"partial":true}\n']);
   assert.deepEqual(diverted, ["[stdout-guard] plain log\n", "[stdout-guard] tail without newline\n"]);
+});
+test("mobile server serves the app and completes a mock RPC turn over SSE", async () => {
+  const transport = new URL("./test/transport.mjs", import.meta.url).href;
+  const mobileEnv = { ...env, UD_HOME: join(scratch, "mobile-profile") };
+  const loginEnv = { ...mobileEnv, NODE_OPTIONS: "--import=" + transport, UD_TEST_ACTIONS: "[]",
+    UD_TEST_TRACE: join(scratch, "mobile-login-trace.jsonl") };
+  writeFileSync(loginEnv.UD_TEST_TRACE, "");
+  const login = spawnSync(node, [entry, "login", "--base-url", "https://example.invalid/v1", "--key-stdin"],
+    { env: loginEnv, cwd: scratch, encoding: "utf8", timeout: 60000, input: "fake-key\n" });
+  assert.equal(login.status, 0, login.stderr + login.stdout);
+
+  const traceFile = join(scratch, "mobile-trace.jsonl");
+  writeFileSync(traceFile, "");
+  const server = createMobileServer({
+    port: 0, host: "127.0.0.1", token: "test-token", entry, cwd: scratch, captureStderr: true,
+    piArgs: ["--offline", "--no-context-files", "--no-mcp", "--no-skills", "--ud-continue", "off"],
+    env: { ...mobileEnv, NODE_OPTIONS: "--import=" + transport,
+      UD_TEST_ACTIONS: JSON.stringify(Array(8).fill("UD_MOBILE_OK")), UD_TEST_TRACE: traceFile },
+  });
+  await server.listen();
+  const base = "http://127.0.0.1:" + server.port;
+  const reader = { cancel: async () => {} };
+  try {
+    const page = await (await fetch(base + "/")).text();
+    assert.match(page, /UD 手机端/);
+    assert.match(page, /viewport/);
+    assert.match(await (await fetch(base + "/app.js")).text(), /EventSource/);
+    assert.equal((await fetch(base + "/api/status")).status, 401);
+    const status = await (await fetch(base + "/api/status", { headers: { "x-ud-token": "test-token" } })).json();
+    assert.equal(status.version, pkg.version);
+    assert.equal((await fetch(base + "/nope")).status, 404);
+    assert.equal((await fetch(base + "/%2e%2e/package.json")).status, 404);
+
+    const eventsRes = await fetch(base + "/api/events", { headers: { "x-ud-token": "test-token" } });
+    assert.equal(eventsRes.status, 200);
+    const bodyReader = eventsRes.body.getReader();
+    reader.cancel = () => bodyReader.cancel().catch(() => {});
+    const decoder = new TextDecoder();
+    const events = [];
+    let buffer = "";
+    const pump = (async () => {
+      for (;;) {
+        const { value, done } = await bodyReader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) >= 0) {
+          const chunk = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          for (const line of chunk.split("\n"))
+            if (line.startsWith("data: ")) events.push(JSON.parse(line.slice(6)));
+        }
+      }
+    })();
+    const waitFor = async (pred, ms = 90000) => {
+      const start = Date.now();
+      while (Date.now() - start < ms) {
+        if (events.some(pred)) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.fail("mobile SSE timeout: " + JSON.stringify({ events: events.slice(-6), stderr: server.bridge.stderrTail }));
+    };
+
+    const posted = await fetch(base + "/api/prompt", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ud-token": "test-token" },
+      body: JSON.stringify({ message: "请回复确认标记" }),
+    });
+    assert.equal(posted.status, 202);
+    await waitFor((e) => e.type === "assistant" && e.text.includes("UD_MOBILE_OK"));
+    await waitFor((e) => e.type === "done");
+    assert.ok(events.some((e) => e.type === "user" && e.text.includes("确认标记")));
+    assert.ok(!events.some((e) => e.type === "error"), JSON.stringify(events));
+    await reader.cancel();
+    await pump.catch(() => {});
+  } finally {
+    await server.close();
+  }
+  assert.equal(server.bridge.child, null);
 });
 test("help and version do not write user files", () => {
   const help = run(["--help"]);

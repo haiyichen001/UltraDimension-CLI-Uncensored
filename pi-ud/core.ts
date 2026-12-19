@@ -105,7 +105,7 @@ export function stripDraftingWrappers(summary: string): string {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.26.0";
+export const revision = "3.27.0";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [

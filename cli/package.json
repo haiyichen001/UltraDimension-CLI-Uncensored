@@ -1,6 +1,6 @@
 {
   "name": "@ultradimension/cli",
-  "version": "3.26.0",
+  "version": "3.27.0",
   "description": "UltraDimension 终端助手",
   "license": "MIT",
   "repository": {
@@ -20,6 +20,7 @@
     "ud.mjs",
     "team-runtime.mjs",
     "lib",
+    "mobile",
     "assets",
     "README.md",
     "LICENSE",
