@@ -45,6 +45,12 @@ import {
   reviewNote,
   goalFromEntries,
   goalInstructions,
+  goalArgumentCompletions,
+  goalCompleteClaim,
+  goalContinuation,
+  goalStatusText,
+  parseGoalArgs,
+  GOAL_MAX_CONTINUATIONS,
   normalizeGoal,
   sanitizeHiddenUnicodeValue,
   stripDraftingWrappers,
@@ -69,6 +75,7 @@ type Turn = {
   reviewed: boolean;
   first?: Assessment;
   last?: Assessment;
+  answerText?: string;
   calls: number;
   tokens: number;
   messages: number;
@@ -122,8 +129,10 @@ function countCompactions(ctx: ExtensionContext, start: string | null) {
 }
 const help = [
   "/clear   新建空白会话，旧会话保留",
-  "/goal <目标>   设定当前会话目标，之后每轮生效",
-  "/goal   查看当前会话目标",
+  "/goal <目标>   设定当前会话目标，未达成时自动续跑",
+  "/goal   查看目标状态（未设置时在终端弹出输入框）",
+  "/goal status   查看目标状态",
+  "/goal pause   暂停自动续跑，/goal resume   继续",
   "/goal done   标记当前目标完成并停止注入",
   "/goal clear   清除当前会话目标",
   "/ud continue on|off   开关本地任务和纯文字任务自动续做",
@@ -211,8 +220,13 @@ export default async function init(pi: ExtensionAPI) {
     // The loader and settlement row already report the current phase. Keep
     // exceptions in the footer and full diagnostics in /ud status and /ud analyze.
     const details = [mode !== "auto" && profiles[mode], !review && "复核关",
-      goal?.goal && !goal.done && "目标中", compacting ?? run?.compactFailure];
+      compacting ?? run?.compactFailure];
     ctx.ui.setStatus("ud", active(ctx) ? details.filter(Boolean).join(" · ") || undefined : undefined);
+    const goalText = goalStatusText(goal);
+    ctx.ui.setStatus("ud-goal", goalText);
+    const snippet = goal?.goal ? goal.goal.replace(/\s+/gu, " ").slice(0, 48) : "";
+    ctx.ui.setWidget("ud-goal", goalText ? [`会话${goalText}${snippet ? "：" + snippet : ""}`] : undefined,
+      { placement: "aboveEditor" });
   };
   pi.registerFlag("ud-profile", {
     type: "string",
@@ -229,37 +243,69 @@ export default async function init(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("goal", {
-    description: "设定当前会话目标，之后每轮生效；/goal 查看，/goal done 完成，/goal clear 清除",
+    description: "设定当前会话目标并自动续跑到达成；/goal 查看，/goal pause 同时暂停，/goal resume 继续，/goal done|clear 收尾",
+    getArgumentCompletions: (prefix: string) => goalArgumentCompletions(prefix),
     handler: async (args, ctx) => {
       const say = (s: string, level: "info" | "warning" = "info") => ctx.ui.notify(s, level);
       const save = () => { pi.appendEntry("ud-goal", goal); status(ctx); };
-      const text = args.trim();
-      if (text === "clear") {
+      const setGoal = (raw: string) => {
+        const normalized = normalizeGoal(raw);
+        if (!normalized) return say("目标不能为空，也不要超过 2000 个字符。", "warning");
+        goal = { goal: normalized, at: Date.now() };
+        save();
+        return say("会话目标已设置，未达成时自动续跑，达成后停止（/goal 查看，/goal pause 暂停，/goal done 完成，/goal clear 清除）：\n" + normalized);
+      };
+      const show = () => {
+        if (!goal?.goal)
+          return say("尚未设置会话目标。用法：/goal <目标> 设定，/goal done 标记完成，/goal clear 清除。");
+        const when = new Date(goal.at).toLocaleString("zh-CN");
+        const stateText = goal.done
+          ? "已标记完成"
+          : goal.paused
+            ? "已暂停（自动续跑停止，/goal resume 继续）"
+            : `进行中（已自动续跑 ${goal.attempts ?? 0}/${GOAL_MAX_CONTINUATIONS} 次）`;
+        return say((goal.done ? "上一个目标" : "当前会话目标") + "：" + stateText + "\n" + goal.goal +
+          "\n设定或更新时间 " + when + "。输入新目标可直接覆盖，/goal clear 清除。");
+      };
+      const parsed = parseGoalArgs(args);
+      if (parsed.action === "set") return setGoal(parsed.text);
+      if (parsed.action === "show") {
+        // Selecting /goal in the TUI menu submits the bare command before any
+        // argument can be typed, so open an input prompt instead of dead-ending.
+        if (!goal?.goal && ctx.mode === "tui") {
+          const entered = await ctx.ui.input("设定会话目标", "输入目标后回车，留空取消");
+          if (entered?.trim()) return setGoal(entered);
+        }
+        return show();
+      }
+      if (parsed.action === "status") return show();
+      if (parsed.action === "clear") {
         if (!goal?.goal) return say("当前没有会话目标。");
         goal = { at: Date.now() };
         save();
         return say("会话目标已清除，后续请求不再注入目标。");
       }
-      if (text === "done") {
+      if (parsed.action === "done") {
         if (!goal?.goal) return say("当前没有会话目标。");
         if (goal.done) return say("当前目标已标记完成。");
         goal = { goal: goal.goal, done: true, at: Date.now() };
         save();
         return say("目标已标记完成，后续请求不再注入：\n" + goal.goal);
       }
-      if (!text) {
-        if (!goal?.goal)
-          return say("尚未设置会话目标。用法：/goal <目标> 设定，/goal done 标记完成，/goal clear 清除。");
-        const when = new Date(goal.at).toLocaleString("zh-CN");
-        return say((goal.done ? "上一个目标已标记完成：" : "当前会话目标：") + "\n" + goal.goal +
-          "\n" + (goal.done ? "完成时间 " : "设定或更新时间 ") + when +
-          "。输入新目标可直接覆盖，/goal clear 清除。");
+      if (parsed.action === "pause") {
+        if (!goal?.goal) return say("当前没有会话目标。");
+        if (goal.done) return say("当前目标已标记完成。");
+        if (goal.paused) return say("当前目标已暂停。");
+        goal = { ...goal, paused: true, at: Date.now() };
+        save();
+        return say("会话目标已暂停，自动续跑停止（/goal resume 继续）：\n" + goal.goal);
       }
-      const normalized = normalizeGoal(text);
-      if (!normalized) return say("目标不能为空，也不要超过 2000 个字符。", "warning");
-      goal = { goal: normalized, at: Date.now() };
+      if (!goal?.goal) return say("当前没有会话目标。");
+      if (goal.done) return say("当前目标已标记完成。");
+      if (!goal.paused) return say("当前目标正在进行中。");
+      goal = { goal: goal.goal, at: Date.now() };
       save();
-      return say("会话目标已设置，之后每轮生效（/goal done 完成，/goal clear 清除）：\n" + normalized);
+      return say("会话目标已恢复自动续跑：\n" + goal.goal);
     },
   });
   pi.registerFlag("ud-eval", { type: "boolean", description: "对照评测用的固定输出与采样设置" });
@@ -866,6 +912,7 @@ export default async function init(pi: ExtensionAPI) {
     run.overflow = message.stopReason === "error" && isContextOverflow(message);
     run.tokens += message.usage?.totalTokens ?? 0;
     const text = message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    run.answerText = text;
     const verdict = run.verdict ?? verdictOf({ rawStopReason: message.rawStopReason }, message.provider, run.responseStatus);
     if (verdict && message.stopReason !== "aborted") {
       run.last = assess(text, message.stopReason, verdict);
@@ -1032,6 +1079,53 @@ export default async function init(pi: ExtensionAPI) {
           ],
         };
       }
+    }
+    if (
+      goal?.goal && !goal.done && !goal.paused && !run.greeting && !run.delegated &&
+      !pi.getFlag("ud-eval") && run.last?.label === "answer"
+    ) {
+      if (goalCompleteClaim(run.answerText)) {
+        goal = { goal: goal.goal, done: true, ...(goal.attempts ? { attempts: goal.attempts } : {}), at: Date.now() };
+        pi.appendEntry("ud-goal", goal);
+        status(ctx);
+        if (ctx.mode === "print") process.stderr.write("UD 会话目标已完成。\n");
+        else ctx.ui.notify("会话目标已完成，后续请求不再注入：\n" + goal.goal, "info");
+        return {
+          entries: [
+            ...event.entries,
+            { type: "custom_message" as const, customType: "ud-goal-done", display: true,
+              content: "UD 会话目标已完成：" + goal.goal },
+          ],
+        };
+      }
+      const content = goalContinuation(goal);
+      if (content) {
+        goal = { ...goal, attempts: (goal.attempts ?? 0) + 1, at: Date.now() };
+        pi.appendEntry("ud-goal", goal);
+        status(ctx);
+        return {
+          entries: [
+            ...event.entries,
+            { type: "custom_message" as const, customType: "ud-goal-continue", content, display: false },
+          ],
+          continue: true,
+        };
+      }
+      goal = { ...goal, paused: true, at: Date.now() };
+      pi.appendEntry("ud-goal", goal);
+      status(ctx);
+      const notice = `UD 已暂停。会话目标连续续跑 ${GOAL_MAX_CONTINUATIONS} 次仍未达成，已暂停以避免无限消耗。输入 /goal resume 继续，/goal done 标记完成。`;
+      if (ctx.mode === "print") {
+        process.stderr.write(notice + "\n");
+        return;
+      }
+      ctx.ui.notify(notice, "warning");
+      return {
+        entries: [
+          ...event.entries,
+          { type: "custom_message" as const, customType: "ud-goal-paused", display: true, content: notice },
+        ],
+      };
     }
     // A final assistant message alone cannot continue. The new entry below supplies the next input.
     if (

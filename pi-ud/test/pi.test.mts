@@ -763,7 +763,7 @@ test("/goal 设定后逐轮注入，问候轮跳过，done 和 clear 后停止�
     "再处理样本",
     "/goal clear",
     "最后处理",
-  ], ["你好。", "已处理样本。", "继续处理中。", "已再次处理。", "最终处理完成。"]);
+  ], ["你好。", "已处理样本。\n目标已完成：样本已核对。", "继续处理中。", "已再次处理。\n目标已完成：样本已再次核对。", "最终处理完成。"]);
   assert.equal(requests.length, 5);
   // Each turn appends its own system message; only the last system message
   // before the final user message carries this turn's sections.
@@ -783,6 +783,66 @@ test("/goal 设定后逐轮注入，问候轮跳过，done 和 clear 后停止�
   assert.match(goals[3]!, /GOALMARK-777/);
   assert.doesNotMatch(goals[3]!, /GOALMARK-902/);
   assert.ok(!goals[4]);
+});
+test("/goal 未达成时自动续跑，写出完成标记才停止并收尾", async () => {
+  const { requests } = await runSteps([
+    "/goal 核对代号 GOALMARK-902 并给出处",
+    "处理样本",
+    "继续处理",
+  ], ["先核对一半。", "核对过半。", "目标已完成：已核对 GOALMARK-902 并给出处。", "后续处理。"]);
+  assert.equal(requests.length, 4);
+  assert.match(JSON.stringify(requests[1]), /自动续跑/);
+  const goalText = (r: any): string | undefined => {
+    const messages = r.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role !== "user") continue;
+      const system = [...messages.slice(0, i)].reverse().find((m: any) => m.role === "system");
+      return system?.sections?.ud_goal;
+    }
+    return undefined;
+  };
+  assert.match(goalText(requests[0])!, /GOALMARK-902/);
+  assert.ok(!goalText(requests[3]));
+});
+test("/goal 连续续跑达到上限后自动暂停", async () => {
+  const { requests, events } = await runSteps([
+    "/goal 核对代号 GOALMARK-902 并给出处",
+    "处理样本",
+    "继续处理",
+  ], Array.from({ length: 25 }, () => "仍在处理。"));
+  assert.equal(requests.length, 22);
+  assert.match(JSON.stringify(events), /连续续跑 20 次仍未达成/);
+  const goalText = (r: any): string | undefined => {
+    const messages = r.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role !== "user") continue;
+      const system = [...messages.slice(0, i)].reverse().find((m: any) => m.role === "system");
+      return system?.sections?.ud_goal;
+    }
+    return undefined;
+  };
+  assert.ok(!goalText(requests.at(-1)!));
+});
+test("/goal pause 停止注入，resume 后恢复注入", async () => {
+  const { requests } = await runSteps([
+    "/goal 核对代号 GOALMARK-902 并给出处",
+    "/goal pause",
+    "处理样本",
+    "/goal resume",
+    "完成处理",
+  ], ["普通处理。", "目标已完成：已核对 GOALMARK-902。"]);
+  assert.equal(requests.length, 2);
+  const goalText = (r: any): string | undefined => {
+    const messages = r.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role !== "user") continue;
+      const system = [...messages.slice(0, i)].reverse().find((m: any) => m.role === "system");
+      return system?.sections?.ud_goal;
+    }
+    return undefined;
+  };
+  assert.ok(!goalText(requests[0]));
+  assert.match(goalText(requests[1])!, /GOALMARK-902/);
 });
 test("结构化核对只改变说明，保留原问题且不泄露答案", () => {
   // GIVEN: A fictional order with one private field.
