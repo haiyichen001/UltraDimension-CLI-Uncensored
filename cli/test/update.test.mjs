@@ -140,15 +140,18 @@ test("dev cache sync updates the extension copy, backs up replaced files and is 
   const staged=join(cached,"package","assets","extensions","ultradimension","core.ts");
   mkdirSync(join(cached,"package","assets","extensions","ultradimension"),{recursive:true});
   mkdirSync(join(cached,"package","assets","extensions","ud-suite"),{recursive:true});
+  mkdirSync(join(cached,"package","assets","extensions","pi-web"),{recursive:true});
   mkdirSync(join(cached,"package","assets","ud"),{recursive:true});
   writeFileSync(staged,'export const revision = "99.2.0";\nNEW\n');
   writeFileSync(join(cached,"package","assets","extensions","ud-suite","index.ts"),"suite\n");
+  writeFileSync(join(cached,"package","assets","extensions","pi-web","index.ts"),"web\n");
   writeFileSync(join(cached,"package","assets","ud","data.txt"),"data\n");
   assert.equal(devRevision(agentDir),"1.0.0");
   assert.equal(syncDevCache(cached,agentDir,backup),true);
   assert.equal(devRevision(agentDir),"99.2.0");
   assert.match(readFileSync(core,"utf8"),/NEW/);
   assert.equal(readFileSync(join(agentDir,"extensions","ud-suite","index.ts"),"utf8"),"suite\n");
+  assert.equal(readFileSync(join(agentDir,"extensions","pi-web","index.ts"),"utf8"),"web\n");
   assert.equal(readFileSync(join(agentDir,"ud","data.txt"),"utf8"),"data\n");
   assert.match(readFileSync(join(backup,"extensions","ultradimension","core.ts"),"utf8"),/OLD/);
   assert.equal(syncDevCache(cached,agentDir,backup),false);

@@ -15,7 +15,7 @@ const queue = (name,data)=>updates.set(name,Buffer.from(data));
 const prior = join(agent,"extensions/ultradimension/core.ts");
 const version = existsSync(prior) && readFileSync(prior,"utf8").match(/export const revision = "([^"]+)"/)?.[1];
 team(root,agent,queue,version);
-for (const folder of ["ud","extensions/ud-suite"]) {
+for (const folder of ["ud","extensions/ud-suite","extensions/pi-web"]) {
   const source = join(assets,folder);
   for (const item of readdirSync(source,{recursive:true,withFileTypes:true})) {
     if (!item.isFile()) continue;

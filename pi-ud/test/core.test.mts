@@ -1197,8 +1197,10 @@ test("auto-update cache helpers resolve releases, honor stamp windows and sync a
     const srcCore = join(cachedDir, "package", "assets", "extensions", "ultradimension", "core.ts");
     mkdirSync(dirname(srcCore), { recursive: true });
     mkdirSync(join(cachedDir, "package", "assets", "extensions", "ud-suite"), { recursive: true });
+    mkdirSync(join(cachedDir, "package", "assets", "extensions", "pi-web"), { recursive: true });
     writeFileSync(srcCore, 'export const revision = "9.9.9";\nNEW\n');
     writeFileSync(join(cachedDir, "package", "assets", "extensions", "ud-suite", "index.ts"), "suite\n");
+    writeFileSync(join(cachedDir, "package", "assets", "extensions", "pi-web", "index.ts"), "web\n");
     assert.deepEqual(resolveCachedRelease(updatesRoot, { version: "9.9.9", id }), { version: "9.9.9", dir: cachedDir });
     assert.equal(resolveCachedRelease(updatesRoot, { version: "9.9.9", id: "../outside" }), undefined);
     assert.equal(resolveCachedRelease(updatesRoot, { version: "9.9", id }), undefined);
@@ -1211,6 +1213,7 @@ test("auto-update cache helpers resolve releases, honor stamp windows and sync a
     assert.equal(syncCachedAssets(cachedDir, agentDir, backupRoot), true);
     assert.match(readFileSync(destCore, "utf8"), /9\.9\.9/);
     assert.equal(readFileSync(join(agentDir, "extensions", "ud-suite", "index.ts"), "utf8"), "suite\n");
+    assert.equal(readFileSync(join(agentDir, "extensions", "pi-web", "index.ts"), "utf8"), "web\n");
     assert.match(readFileSync(join(backupRoot, "extensions", "ultradimension", "core.ts"), "utf8"), /OLD/);
     assert.equal(syncCachedAssets(cachedDir, agentDir, backupRoot), false);
   } finally {
