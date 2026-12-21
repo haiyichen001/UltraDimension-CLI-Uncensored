@@ -116,7 +116,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
 | `/btw question` | Ask a quick question while the main task continues. Closing the overlay clears the exchange. Run `/btw` to start another question |
-| `/goal goal text` | Set the current session goal. Every request carries it, including after compaction and resume. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
+| `/goal goal text` | Set the current session goal and start it right away when idle. Every request carries it, including after compaction and resume. `/goal pause` stops injection and auto-continuation; `/goal resume` restarts it keeping the used count. Auto-continuation runs only while `/ud continue` is on and pauses the goal at the 20-continuation cap. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
 | `/web wide open source speech recognition` | [Search across public indexes](pi-web/README.md#扩大公开网页覆盖面) and prioritize distinct hosts |
 | `/web site developer.mozilla.org AbortSignal` | Match terms locally against the site's sitemap, feeds and home page |
 | `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |
@@ -193,6 +193,18 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.0.0 · Goal mode, subagent delegation and output recovery</summary>
+
+- Setting `/goal` starts execution right away when idle instead of waiting for the next message, and the goal continues automatically after a whole subagent batch settles. `/goal pause` stops injection and auto-continuation; `/goal resume` keeps the used count. Auto-continuation only runs while `/ud continue` is on, and pauses the goal at the 20-continuation cap. Completion is only recognized from an explicit completion claim on the last non-empty line.
+- Parallel delegation arguments are normalized to structured task objects: string tasks gain the default role, JSON-string arrays are expanded, and a single task without a role gets one. The prompt shows the exact `tasks:[{"agent":"role","task":"text"}]` shape, and validation errors describe it too.
+- Empty or truncated replies now retry with the visible fragment already received, up to three consecutive attempts; any real tool execution resets the counter. UD only pauses after consecutive empty replies or when the shared continuation budget is exhausted, and says why.
+- Offline mode keeps knowledge lookup and official-docs lookup strictly local, and the evidence review now blocks unverified delivery. Writing local files after a web turn requires web intent and save intent in the same text, goal text included. `web_save` can write a page into a directory the user named.
+- Launchers are unified: packaged and dev entries share help text, `--version` and a read-only `doctor`. Profile sync mirrors managed directories exactly, backs up replaced files and preserves permission bits. Update sync covers every managed directory and regenerates the team wrapper; the startup probe now runs against both a pristine home and the real profile, and a cache that fails to spawn is demoted automatically.
+- Mobile: slash commands end their turn cleanly and extension notifications reach the phone. Tool status updates one chip per execution id. Connecting loads a read-only history of the newest local session, labeled as such, because the phone session is a separate new session. A missing token shows an input field and the token persists in the local browser; a failed send marks the user bubble. LAN binds print a reachable LAN address.
+
+</details>
+
+<details>
 <summary>3.21.0 · Command memory limits</summary>
 
 - Windows x64 groups each Bash or PowerShell command with its descendants. Jobs enforce command, agent and session budgets while the main session stays outside the command group.
@@ -321,7 +333,7 @@ UD only lists DNS names from complete questions and flags invalid timestamps or 
 
 - Ask UD to compare two copies and allow only four changed bytes starting at offset 1024. `re_verify` checks the entire file. Without an allowed range, any difference fails the check. Both files must be under the working directory and at most 64 MiB each.
 - `re_pcap` reads up to 4,096 records within the first 16 MiB of an existing capture. It flags truncation and recognizes pcapng without decoding it. File inspection tools now share architecture definitions.
-- When Web is enabled, the built-in `webresearch` agent can check public sources and report to its parent. Existing custom agents take precedence. Local file access still requires a separate turn after browsing.
+- When Web is enabled, the built-in `researcher` can check public sources with the UD Web tools enabled in the parent session. Existing custom agents take precedence. Local file access still requires a separate turn after browsing.
 - When the provider explicitly filters a response, UD reports any partial result and stops pending tool calls and automatic review. Connection errors and user cancellation remain distinct.
 
 </details>

@@ -15,6 +15,11 @@
   <div id="status" class="status"><span id="dot" class="dot"></span><span id="statusText">未连接</span></div>
 </header>
 <div id="errorBar" class="error-bar" hidden></div>
+<form id="tokenForm" class="token-bar" hidden>
+  <label for="tokenInput">访问令牌</label>
+  <input id="tokenInput" type="password" autocomplete="off" placeholder="粘贴电脑终端打印的令牌">
+  <button id="tokenSave" type="submit">保存</button>
+</form>
 <main id="messages" aria-live="polite"></main>
 <form id="composer">
   <textarea id="input" rows="1" placeholder="输入消息…" enterkeyhint="send" aria-label="输入消息"></textarea>

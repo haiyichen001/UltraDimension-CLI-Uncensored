@@ -1,5 +1,5 @@
 import type { AssistantMessage, ThinkingLevelMap } from "@earendil-works/pi-ai";
-import type { Assessment } from "./core.ts";
+import { visibleText, type Assessment } from "./core.ts";
 
 const RAW_TOOL_PREFIXES = ["<｜｜DSML｜｜", "<|DSML|", "<||DSML||"];
 
@@ -17,7 +17,7 @@ export function incompleteOutput(message: AssistantMessage): Assessment | undefi
     return { label: "error", reason: "模型返回未解析的工具协议文本（DSML），已拒绝作为成功答复" };
   if (message.stopReason === "length") {
     const { output, reasoning } = message.usage;
-    const visible = message.content.some(b => b.type === "text" && b.text.trim());
+    const visible = message.content.some(b => b.type === "text" && visibleText(b.text));
     const reason = output > 0 && reasoning === output && !visible
       ? "推理用完了本次输出上限（" + output + " tokens），没有生成正文"
       : "回复达到单次输出上限" + (output > 0 ? "（已生成 " + output + " tokens）" : "");
@@ -29,7 +29,7 @@ export function incompleteOutput(message: AssistantMessage): Assessment | undefi
       message.content.some(b => b.type === "toolCall" && b.argumentsError !== undefined))
     return { label: "error", reason: "模型返回的工具参数不是完整有效的 JSON" };
   if (message.stopReason === "stop" && message.content.every(b =>
-      b.type === "thinking" || (b.type === "text" && !b.text.trim())))
+      b.type === "thinking" || (b.type === "text" && !visibleText(b.text))))
     return { label: "error", reason: "模型停止生成但没有返回正文" };
 }
 

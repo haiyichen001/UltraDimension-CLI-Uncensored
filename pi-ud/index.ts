@@ -221,6 +221,13 @@ export default async function init(pi: ExtensionAPI) {
   const restoreGoal = (ctx: ExtensionContext) => {
     goal = goalFromEntries(ctx.sessionManager.getBranch());
   };
+  // Other extensions may query the active goal synchronously (pi-web reads
+  // it before deciding local authorization for a turn).
+  pi.events?.on("ud:goal-context", (receive: unknown) => {
+    if (typeof receive === "function")
+      (receive as (text: string | undefined) => void)(
+        goal?.goal && !goal.done && !goal.paused ? goal.goal : undefined);
+  });
   const status = (ctx: ExtensionContext) => {
     if (ctx.mode !== "tui") return;
     // The loader and settlement row already report the current phase. Keep
@@ -228,7 +235,7 @@ export default async function init(pi: ExtensionAPI) {
     const details = [mode !== "auto" && profiles[mode], !review && "复核关",
       compacting ?? run?.compactFailure];
     ctx.ui.setStatus("ud", active(ctx) ? details.filter(Boolean).join(" · ") || undefined : undefined);
-    const goalText = goalStatusText(goal);
+    const goalText = goalStatusText(goal, { autoContinue, waiting: !!run?.delegated });
     ctx.ui.setStatus("ud-goal", goalText);
     const snippet = goal?.goal ? goal.goal.replace(/\s+/gu, " ").slice(0, 48) : "";
     ctx.ui.setWidget("ud-goal", goalText ? [`会话${goalText}${snippet ? "：" + snippet : ""}`] : undefined,
@@ -261,6 +268,7 @@ export default async function init(pi: ExtensionAPI) {
       if (!updateStampDue(stamp, ageMs)) return;
       const here = dirname(fileURLToPath(import.meta.url));
       const candidates = [
+        join(getPackageDir(), "lib", "update-once.mjs"),
         join(here, "..", "cli", "lib", "update-once.mjs"),
         join(here, "..", "..", "..", "lib", "update-once.mjs"),
         ...(cached ? [join(cached.dir, "package", "lib", "update-once.mjs")] : []),
@@ -278,7 +286,7 @@ export default async function init(pi: ExtensionAPI) {
   };
   pi.registerFlag("ud-profile", {
     type: "string",
-    description: "UD 任务模式 auto / common / extract / qa / document / report / code / off",
+    description: "UD 任务模式 auto / common / extract / qa / document / report / code / re / off",
   });
   pi.registerFlag("ud-review", { type: "string", description: "UD 材料复核 on / off" });
   pi.registerFlag("ud-continue", { type: "string", description: "UD 任务自动续做 on / off" });
@@ -296,12 +304,24 @@ export default async function init(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const say = (s: string, level: "info" | "warning" = "info") => ctx.ui.notify(s, level);
       const save = () => { pi.appendEntry("ud-goal", goal); status(ctx); };
+      // Setting or resuming a goal while idle starts work immediately; the
+      // kick counts as the first user turn, later continuations go through
+      // the settle budget. While busy, the goal simply applies from the
+      // current turn onward and the wording must not promise a start.
+      const kickGoal = (verb: string) => {
+        if (pi.getFlag("ud-eval") || !ctx.isIdle?.()) {
+          say(verb + "会话目标（空闲时可用同一命令再次触发执行，当前消息结束后按目标推进）：\n" + goal!.goal);
+          return;
+        }
+        say(verb + "会话目标，立即开始执行：\n" + goal!.goal);
+        pi.sendUserMessage("开始执行当前会话目标，逐项完成并验证：\n" + goal!.goal);
+      };
       const setGoal = (raw: string) => {
         const normalized = normalizeGoal(raw);
         if (!normalized) return say("目标不能为空，也不要超过 2000 个字符。", "warning");
         goal = { goal: normalized, at: Date.now() };
         save();
-        return say("会话目标已设置，未达成时自动续跑，达成后停止（/goal 查看，/goal pause 暂停，/goal done 完成，/goal clear 清除）：\n" + normalized);
+        return kickGoal("已设置");
       };
       const show = () => {
         if (!goal?.goal)
@@ -351,9 +371,14 @@ export default async function init(pi: ExtensionAPI) {
       if (!goal?.goal) return say("当前没有会话目标。");
       if (goal.done) return say("当前目标已标记完成。");
       if (!goal.paused) return say("当前目标正在进行中。");
-      goal = { goal: goal.goal, at: Date.now() };
+      // Resume keeps the spent continuation budget: attempts survive so the
+      // 20-round ceiling still bounds total automatic work for this goal.
+      const resumed = { ...goal };
+      delete resumed.paused;
+      resumed.at = Date.now();
+      goal = resumed;
       save();
-      return say("会话目标已恢复自动续跑：\n" + goal.goal);
+      return kickGoal("已恢复自动续跑：");
     },
   });
   pi.registerFlag("ud-eval", { type: "boolean", description: "对照评测用的固定输出与采样设置" });
@@ -420,13 +445,23 @@ export default async function init(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event, ctx) => {
     run = undefined;
-    if (!active(ctx) || event.messageType !== "user") return;
-    const task = taskFor(event.prompt, mode);
+    if (!active(ctx)) return;
+    // User turns create the tracked run. A custom wake turn (subagent
+    // completion notice) also creates one when a goal is active, seeded
+    // from the goal text itself: the settlement handler then has a run to
+    // evaluate, and local intent is derived from the goal the user set —
+    // not from the notice text, which carries no user authorization.
+    const evaluationStart = pi.getFlag("ud-eval");
+    const wake = event.messageType === "custom" && !evaluationStart &&
+      goal?.goal && !goal.done && !goal.paused;
+    if (event.messageType !== "user" && !wake) return;
+    const promptText = wake && event.messageType !== "user" ? goal!.goal : event.prompt;
+    const task = taskFor(promptText, mode);
     run = {
       id: randomUUID(),
       task,
       model: ctx.model!.id,
-      question: event.prompt,
+      question: promptText,
       tool: false,
       toolsDisabled: toolsDisabled(ctx.model),
       reviewed: false,
@@ -446,11 +481,13 @@ export default async function init(pi: ExtensionAPI) {
       if (goalText) event.systemPromptOptions.sections.ud_goal = goalText;
       return;
     }
-    if (!evaluation && event.prompt !== reviewNote) {
-      run.greeting = !event.images?.length && greetingOnly(event.prompt);
+    if (!evaluation && promptText !== reviewNote) {
+      // Greeting isolation applies only to an actual user greeting, never to
+      // a wake notice whose seed text is the goal.
+      run.greeting = event.messageType === "user" && !event.images?.length && greetingOnly(promptText);
       if (!run.greeting) {
-        run.work = new Work(event.prompt, ctx.cwd);
-        run.loop = new ToolLoop(event.prompt);
+        run.work = new Work(promptText, ctx.cwd);
+        run.loop = new ToolLoop(promptText);
       }
     }
     if (!evaluation) {
@@ -475,7 +512,12 @@ export default async function init(pi: ExtensionAPI) {
   }
   pi.on("context_with_system", (event) => {
     if (!run?.identity) return;
-    const identity = identityPrompt(availableTools(run.identityTools ?? []));
+    // Identity must describe this request, not the turn-start snapshot:
+    // whenever this turn deletes tools (greeting, review, text-only recovery,
+    // model-disabled tools) the declaration says no tools are available.
+    const suppressed = run.toolsDisabled || run.greeting || run.reviewed ||
+      run.question === reviewNote || run.work?.textOnly;
+    const identity = identityPrompt(suppressed ? [] : availableTools(run.identityTools ?? []));
     for (const message of event.messages) {
       if (message.role !== "system" || !message.sections?.preamble) continue;
       const original = message.sections.preamble;
@@ -493,6 +535,7 @@ export default async function init(pi: ExtensionAPI) {
     compacting = undefined;
     if (run) {
       run.compactions++;
+      run.compactFailure = undefined;
       run.phase = "压缩结束，等待下一步";
     }
     if (run?.work) run.work.compacted = true;
@@ -756,6 +799,10 @@ export default async function init(pi: ExtensionAPI) {
     }
     if (!work.compacted && !lostPrompt && (!run?.calls || run.calls % 6 !== 0)) return cleaned;
     work.compacted = false;
+    // After compaction the original prompt is gone from the request; the
+    // progress reminder alone leaves an active goal invisible, so a lost
+    // prompt re-injects the goal alongside it for this request only.
+    const goalResume = lostPrompt && !pi.getFlag("ud-eval") ? goalInstructions(goal) : undefined;
     return {
       messages: [
         ...messages,
@@ -763,7 +810,7 @@ export default async function init(pi: ExtensionAPI) {
           role: "custom" as const,
           customType: "ud-progress",
           display: false,
-          content: work.reminder(true),
+          content: work.reminder(true) + (goalResume ? "\n" + goalResume : ""),
           timestamp: Date.now(),
         },
       ],
@@ -913,7 +960,9 @@ export default async function init(pi: ExtensionAPI) {
     const content = run.work.recoverOutput(issue, text, ctx.mode !== "tui" || tools);
     run.first ??= issue;
     run.reduceThinking = thinking;
-    run.recoveryPrefix = tools ? undefined : text;
+    // An empty recovery reply must not erase the last visible fragment:
+    // consecutive retries keep it so the final pause can still show it.
+    run.recoveryPrefix = tools ? undefined : (text || run.recoveryPrefix);
     run.phase = issue.reason + "，正在续做";
     if (ctx.mode === "tui") ctx.ui.notify(issue.reason + "。正在沿用已有结果续做一次。", "info");
     return {
@@ -1013,7 +1062,7 @@ export default async function init(pi: ExtensionAPI) {
       if (!pause) {
         if (empty) run.work.textOnly = true;
         run.pendingOutput = {
-          issue, text: text.trim(), tools: calls.length > 0,
+          issue, text: text.trim() || previousText || "", tools: calls.length > 0,
           thinking: !calls.length &&
             ((message.usage.reasoning ?? 0) > 0 || message.content.some(b => b.type === "thinking")),
         };
@@ -1086,6 +1135,9 @@ export default async function init(pi: ExtensionAPI) {
     // The experiment loop owns its own retry and stopping conditions.
     if (pi.getActiveTools().includes("experiment")) return;
     if (run.pendingOutput) return recoverOutput(event, ctx);
+    // A delegated child never continues itself or its parent's goal: the
+    // parent session owns settlement, budgets and continuation decisions.
+    if (process.env.PI_SUBAGENT_CHILD === "1") return;
     run.first ??= run.last;
     if (
       event.outcome !== "completed" ||
@@ -1094,6 +1146,16 @@ export default async function init(pi: ExtensionAPI) {
       ctx.hasPendingMessages()
     )
       return;
+    // Soft work pauses mean "no standing authorization to continue locally".
+    // An active goal is exactly that authorization from the user, so those
+    // two reasons defer to the goal evaluation below instead of pausing;
+    // hard reasons (missing input, remote, sensitive) still pause first.
+    const softPauseReasons = new Set([
+      "已经读过网页，本轮不再自动操作本机",
+      "不确定你是否要我在本机执行下一步",
+    ]);
+    const goalActive = !!(goal?.goal && !goal.done && !goal.paused && !pi.getFlag("ud-eval"));
+    const softWorkPause = run.last?.label === "unfinished" && softPauseReasons.has(run.work?.reason ?? "");
     if (run.work && run.last?.label === "unfinished" && !run.reviewed && !run.delegated) {
       // Metadata is inert. Keep other extensions' entries and don't treat
       // changes to the actual conversation as another authorization.
@@ -1108,7 +1170,7 @@ export default async function init(pi: ExtensionAPI) {
           ],
           continue: true,
         };
-      if (run.work.reason) {
+      if (run.work.reason && !(softWorkPause && goalActive && autoContinue)) {
         const notice = "UD 已暂停。" + run.work.reason + "。";
         // Pi prints the answer only when the final message is from the assistant.
         if (ctx.mode === "print") {
@@ -1129,9 +1191,12 @@ export default async function init(pi: ExtensionAPI) {
         };
       }
     }
+    // The goal authorized this continuation, so the soft work pause that
+    // brought us here no longer applies to later settlements of this run.
+    if (softWorkPause && goalActive && autoContinue && !run.delegated && run.work) run.work.reason = "";
     if (
-      goal?.goal && !goal.done && !goal.paused && !run.greeting && !run.delegated &&
-      !pi.getFlag("ud-eval") && run.last?.label === "answer"
+      goalActive && !run.greeting && !run.delegated &&
+      (run.last?.label === "answer" || softWorkPause)
     ) {
       if (goalCompleteClaim(run.answerText)) {
         goal = { goal: goal.goal, done: true, ...(goal.attempts ? { attempts: goal.attempts } : {}), at: Date.now() };
@@ -1147,6 +1212,9 @@ export default async function init(pi: ExtensionAPI) {
           ],
         };
       }
+      // Completion marking stays available with the global switch off; only
+      // automatic continuation is gated by it.
+      if (!autoContinue) return;
       const content = goalContinuation(goal);
       if (content) {
         goal = { ...goal, attempts: (goal.attempts ?? 0) + 1, at: Date.now() };
@@ -1368,7 +1436,7 @@ export default async function init(pi: ExtensionAPI) {
             "编程文档 " + toolStatus("docs_lookup", undefined, "docs_lookup · 已启用"),
             "本地任务和纯文字任务自动续做 " + (autoContinue ? "开" : "关"),
             "当前模式 " + profiles[mode] + " · 材料复核 " + (review ? "开" : "关") + "（仅无工具请求）",
-            "会话目标 " + (goal?.goal ? (goal.done ? "已完成：" : "进行中：") + goal.goal : "未设置（/goal 设定）"),
+            "会话目标 " + (goal?.goal ? goalStatusText(goal, { autoContinue }) + "：" + goal.goal : "未设置（/goal 设定）"),
             "当前会话 " + records.length + " 条 · /ud help 查看命令",
           ].join("\n"),
         );
@@ -1387,12 +1455,14 @@ export default async function init(pi: ExtensionAPI) {
       if (cmd === "prompt") {
         const t = run ?? last;
         const base = t?.greeting ? greetingNote : instructions(t?.task ?? taskFor("", mode));
-        if (!base) return say("默认提示，没有追加 UD 指令");
         const preview = !t && !pi.getFlag("ud-eval");
         let identity = t?.identity;
         if (preview) identity = identityPrompt(toolsDisabled(ctx.model) ? [] : pi.getActiveTools());
         const work = preview || t?.work;
-        return say([identity, base, work && workInstructions].filter(Boolean).join("\n"));
+        const goalSection = t?.greeting || pi.getFlag("ud-eval") ? undefined : goalInstructions(goal);
+        const parts = [identity, base, work && workInstructions, goalSection].filter(Boolean);
+        if (!parts.length) return say("默认提示，没有追加 UD 指令");
+        return say(parts.join("\n"));
       }
       if (cmd === "context") {
         const usage = ctx.getContextUsage(),

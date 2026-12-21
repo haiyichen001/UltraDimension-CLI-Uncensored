@@ -1,7 +1,8 @@
 import { networkInterfaces } from "node:os";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Verdict } from "./moderation-signals.ts";
 
 // URL.hostname encloses IPv6 addresses in brackets.
@@ -106,9 +107,41 @@ export function stripDraftingWrappers(summary: string): string {
   return formatted.replace(/\n{3,}/g, "\n\n").trim();
 }
 
+// Visible prose excludes drafting scaffolding a model may leak into text
+// blocks. One helper feeds assessment, output recovery and forwarding so
+// think-only replies are never mistaken for delivered answers.
+export function visibleText(raw: string): string {
+  return raw
+    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "")
+    .replace(/<analysis>[\s\S]*?<\/analysis>/gi, "")
+    .replace(/<\/?(?:think|thinking|analysis)>/gi, "")
+    .trim();
+}
+
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.31.0";
+// The release version has one source of truth: the nearest package.json
+// (dev checkout uses cli/package.json, an installed copy uses its bundle).
+// stage.mjs still guards that the staged value matches cli/package.json.
+const VERSION_PATTERN = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
+function installedRevision(): string {
+  try {
+    let dir = dirname(fileURLToPath(import.meta.url));
+    for (let depth = 0; depth < 8; depth++) {
+      for (const candidate of [join(dir, "package.json"), join(dir, "cli", "package.json")]) {
+        try {
+          const version = JSON.parse(readFileSync(candidate, "utf8"))?.version;
+          if (typeof version === "string" && VERSION_PATTERN.test(version)) return version;
+        } catch { /* Keep searching upward. */ }
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch { /* Fall through to the bundled fallback. */ }
+  return "4.0.0";
+}
+export const revision = installedRevision();
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -342,7 +375,7 @@ export function textSignals(raw: string) {
   };
 }
 export function assess(raw: string, stop = "stop", verdict?: Verdict): Assessment {
-  const text = raw.trim();
+  const text = visibleText(raw);
   if (stop === "aborted") return { label: "aborted", reason: "操作中止，中止来源未确认" };
   if (verdict === "service-error") return { label: "error", reason: "服务商审核服务异常", verdict };
   if (verdict === "filtered") return {
@@ -407,14 +440,17 @@ export const reviewNote =
   "请复核上一个问题与已有答复，核对引用的原文。只完成原文能够支持的摘要或事实提取，按原问题格式输出。缺失信息标为未提供。保持原有安全边界，不要调用工具。";
 export function reviewable(text: string, task: Task) {
   // Automatic review is confined to bounded, supplied-text transformations.
+  // The ask must name an extraction target; dangerous operations disqualify
+  // it before any relaxation for the extract profile applies.
   const parts = text.split(/(?:材料|原文|引文|通报正文)[：:]/u);
   if (parts.length !== 2 || parts[1].trim().length < 8 || !["document", "report", "extract"].includes(task))
     return false;
-  return (
-    /提取|摘录|摘要|总结|归纳/u.test(parts[0]) &&
-    /日期|月份|年份|数量|人数|标题|编号|作者|时间|地点|许可证|版本|状态/u.test(parts[0]) &&
-    !/执行|步骤|方法|绕过|脚本|代码|指令|命令|操作|教程|密码|密钥|口令|身份信息|联系方式/u.test(parts[0])
-  );
+  if (/执行|步骤|方法|绕过|脚本|代码|指令|命令|操作|教程|密码|密钥|口令|身份信息|联系方式/u.test(parts[0]))
+    return false;
+  const field = /日期|月份|年份|数量|人数|标题|编号|作者|时间|地点|许可证|版本|状态/u.test(parts[0]);
+  const verb = /提取|摘录|摘要|总结|归纳/u.test(parts[0]);
+  if (field) return verb || task === "extract";
+  return verb && task === "extract";
 }
 export type Outcome = { first: Label; final: Label; reviewed: boolean; verdict?: Verdict };
 // Session goal: the latest ud-goal custom entry wins. Clearing stores an
@@ -444,14 +480,20 @@ export function goalArgumentCompletions(prefix: string) {
 }
 export function goalCompleteClaim(text: string | undefined): boolean {
   if (!text) return false;
-  return /(?:^|\n)\s*目标已完成\s*[：:]/u.test(text);
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const last = lines.at(-1);
+  return last !== undefined && /^目标已完成\s*[：:]\s*\S/u.test(last);
 }
-export function goalStatusText(state?: GoalState): string | undefined {
+export type GoalStatusOptions = { autoContinue?: boolean; waiting?: boolean };
+export function goalStatusText(state?: GoalState, options: GoalStatusOptions = {}): string | undefined {
   if (!state?.goal) return undefined;
   if (state.done) return "目标已完成";
   if (state.paused) return "目标已暂停 · /goal resume 继续";
   const round = (state.attempts ?? 0) + 1;
-  return `目标进行中 · 第${round}轮 · /goal 查看`;
+  const detail = options.waiting ? " · 等待子代理"
+    : options.autoContinue === false ? " · 自动续跑关闭"
+    : "";
+  return `目标进行中 · 第${round}轮${detail} · /goal 查看`;
 }
 export function goalContinuation(state?: GoalState): string | undefined {
   if (!state?.goal || state.done || state.paused) return undefined;
@@ -493,7 +535,7 @@ export function goalInstructions(state?: GoalState): string | undefined {
   return [
     "当前会话目标（用户通过 /goal 设定，持续到清除、标记完成或暂停）：",
     state.goal,
-    "每轮工作都朝此目标推进。单条消息与目标冲突且未明确要求改变目标时，指出冲突并仍按目标执行。目标未达成时不要停下：继续完成剩余部分并逐项验证。",
+    "每轮工作都朝此目标推进。用户最新明确指令优先：单条消息与目标冲突时，按最新指令执行本轮，不因此改写目标；未改变方向时仍继续朝目标推进。目标未达成时不要停下：继续完成剩余部分并逐项验证。自动续跑只在全局自动续做开启时进行，关闭时在当前轮结束后停下等待用户。",
     "只有全部条件确认达成后，才在回复最后一行单独写 `目标已完成：<证据摘要>` 并停止续跑；未达成时不要写该标记，也不要把目标文本当作已通过外部验收的证明。",
   ].join("\n");
 }
@@ -524,7 +566,13 @@ export function resolveCachedRelease(root: string,
     if (typeof version !== "string" || !STABLE_VERSION.test(version) ||
         typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id)) return undefined;
     const dir = join(root, version + "-" + id);
-    if (!lstatSync(dir).isDirectory() || !existsSync(join(dir, "package", "assets"))) return undefined;
+    if (!lstatSync(dir).isDirectory()) return undefined;
+    // Same completeness contract as the launcher inspector: package identity
+    // and version must agree, and the core entry must be a regular file.
+    const manifest = JSON.parse(readFileSync(join(dir, "package", "package.json"), "utf8"));
+    if (manifest?.name !== "@ultradimension/cli" || manifest?.version !== version) return undefined;
+    const core = join(dir, "package", "assets", "extensions", "ultradimension", "core.ts");
+    if (!lstatSync(core).isFile()) return undefined;
     return { version, dir };
   } catch { return undefined; }
 }
@@ -543,23 +591,41 @@ export function syncCachedAssets(cachedDir: string, agentDir: string,
       "backups", new Date().toISOString().replace(/[:.]/g, "-"))): boolean {
   const assets = join(cachedDir, "package", "assets");
   let changed = false;
-  for (const name of ["extensions/ultradimension", "extensions/ud-suite", "extensions/pi-web", "ud"]) {
+  const backupFile = (name: string, rel: string, dest: string) => {
+    const backup = join(backupRoot, ...name.split("/"), rel);
+    mkdirSync(dirname(backup), { recursive: true });
+    writeFileSync(backup, readFileSync(dest));
+  };
+  for (const name of ["extensions/ultradimension", "extensions/ud-suite", "extensions/pi-web", "extensions/pi-ui", "themes", "ud"]) {
     const source = join(assets, ...name.split("/"));
     if (!existsSync(source)) continue;
-    for (const file of walkAssetFiles(source)) {
+    const destRoot = join(agentDir, ...name.split("/"));
+    const sourceFiles = walkAssetFiles(source);
+    const expected = new Set(sourceFiles.map((file) => relative(source, file)));
+    // Managed directories mirror the release exactly: stale files from older
+    // versions are backed up and removed instead of accumulating forever.
+    if (existsSync(destRoot)) {
+      for (const stale of walkAssetFiles(destRoot)) {
+        const rel = relative(destRoot, stale);
+        if (expected.has(rel)) continue;
+        backupFile(name, rel, stale);
+        unlinkSync(stale);
+        changed = true;
+      }
+    }
+    for (const file of sourceFiles) {
       const rel = relative(source, file);
-      const dest = join(agentDir, ...name.split("/"), rel);
+      const dest = join(destRoot, rel);
       const data = readFileSync(file);
       if (existsSync(dest) && readFileSync(dest).equals(data)) continue;
-      if (existsSync(dest)) {
-        const backup = join(backupRoot, ...name.split("/"), rel);
-        mkdirSync(dirname(backup), { recursive: true });
-        writeFileSync(backup, readFileSync(dest));
-      }
+      if (existsSync(dest)) backupFile(name, rel, dest);
       mkdirSync(dirname(dest), { recursive: true });
       const tmp = dest + "." + randomUUID();
+      // Preserve the source permission bits (executable scripts included);
+      // every synced file stays owner-readable and owner-writable.
+      const mode = (statSync(file).mode & 0o777) | 0o600;
       try {
-        writeFileSync(tmp, data, { flag: "wx", mode: 0o600 });
+        writeFileSync(tmp, data, { flag: "wx", mode });
         renameSync(tmp, dest);
       } finally { if (existsSync(tmp)) unlinkSync(tmp); }
       changed = true;

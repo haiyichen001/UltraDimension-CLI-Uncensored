@@ -1,9 +1,11 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { app, pkg } from "./profile.mjs";
+import { agent, app, pkg } from "./profile.mjs";
+import { visibleText } from "../assets/extensions/ultradimension/runtime.mjs";
 
 // UD 手机端: a loopback-first web client for the Pi RPC session running on
 // this machine. The phone browser only renders messages and tool activity;
@@ -33,13 +35,16 @@ function tokenOk(provided, expected) {
 // are normalized for the mobile client: user echo, assistant text per
 // message_end, tool chips, errors, and a done marker per turn.
 export class PiBridge {
-  constructor({ entry, piArgs = [], env = process.env, cwd = process.cwd(), captureStderr = false, onEvent = () => {} }) {
+  constructor({ entry, piArgs = [], env = process.env, cwd = process.cwd(), captureStderr = false, onEvent = () => {}, agentDir }) {
     this.entry = entry;
     this.piArgs = piArgs;
     this.env = env;
     this.cwd = cwd;
     this.captureStderr = captureStderr;
     this.onEvent = onEvent;
+    // Session files for read-only history: explicit option, then the child's
+    // own agent dir, then this profile's agent dir.
+    this.agentDir = agentDir || env.PI_CODING_AGENT_DIR || agent;
     this.child = null;
     this.buffer = "";
     this.stderrTail = "";
@@ -54,7 +59,7 @@ export class PiBridge {
     const id = ++this.seq;
     const done = new Promise((resolve) => this.queue.push({ id, text, resolve }));
     this.pump();
-    return done;
+    return { id, done };
   }
 
   async pump() {
@@ -62,11 +67,14 @@ export class PiBridge {
     const turn = this.queue.shift();
     let finish;
     const settled = new Promise((resolve) => { finish = resolve; });
-    this.current = { id: turn.id, error: undefined, finish };
+    // The RPC prompt id lets the bridge distinguish this turn's response
+    // from other traffic and recognize commands that never start an agent.
+    const promptId = "ud-mobile-" + turn.id;
+    this.current = { id: turn.id, promptId, error: undefined, finish };
     this.onEvent({ type: "user", id: turn.id, text: turn.text });
     try {
       const child = this.ensure();
-      child.stdin.write(JSON.stringify({ type: "prompt", message: turn.text }) + "\n");
+      child.stdin.write(JSON.stringify({ type: "prompt", id: promptId, message: turn.text }) + "\n");
       await settled;
     } catch (error) {
       this.onEvent({ type: "error", id: turn.id, message: String(error?.message || error) });
@@ -112,26 +120,76 @@ export class PiBridge {
     let event;
     try { event = JSON.parse(line); } catch { return; }
     if (event.type === "extension_ui_request") {
-      // No interactive dialogs on mobile: cancel anything that would block
-      // the turn waiting for an answer the phone cannot give.
-      if (UI_METHODS.has(event.method) && this.child)
+      // Interactive dialogs cannot be answered on the phone: cancel them so
+      // the turn never blocks. Notifications are fire-and-forget on the RPC
+      // side, so forward them to the client instead of dropping them.
+      if (event.method === "notify") {
+        this.onEvent({ type: "notify", id: this.current?.id, message: String(event.message ?? ""), notifyType: event.notifyType });
+      } else if (UI_METHODS.has(event.method) && this.child) {
         this.child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: event.id, cancelled: true }) + "\n");
+      }
+      return;
+    }
+    // The prompt response arrives at preflight. Disposition "handled" means
+    // a slash/extension command ran without an agent turn, so no agent_end
+    // will ever follow; "started"/"queued" turns end with agent_end below.
+    if (event.type === "response" && this.current && event.id === this.current.promptId) {
+      if (!event.success) {
+        this.current.error = event.error || "提示发送失败";
+        this.current.finish();
+      } else if (event.command === "prompt" && event.data?.disposition === "handled") {
+        this.current.finish();
+      }
       return;
     }
     const id = this.current?.id;
     if (event.type === "tool_execution_start")
-      this.onEvent({ type: "tool", id, toolName: event.toolName, status: "running" });
+      this.onEvent({ type: "tool", id, toolId: event.toolCallId, toolName: event.toolName, status: "running" });
     else if (event.type === "tool_execution_end")
-      this.onEvent({ type: "tool", id, toolName: event.toolName, status: event.isError ? "error" : "done" });
+      this.onEvent({ type: "tool", id, toolId: event.toolCallId, toolName: event.toolName, status: event.isError ? "error" : "done" });
     else if (event.type === "message_end" && event.message?.role === "assistant") {
-      const text = (event.message.content || [])
-        .filter((b) => b.type === "text").map((b) => b.text).join("");
-      if (text.trim()) this.onEvent({ type: "assistant", id, text });
+      const text = visibleText((event.message.content || [])
+        .filter((b) => b.type === "text").map((b) => b.text).join(""));
+      if (text) this.onEvent({ type: "assistant", id, text });
       if (event.message.stopReason === "error" && this.current)
         this.current.error = event.message.errorMessage || "模型请求失败";
     } else if (event.type === "agent_end" && this.current) {
       this.current.finish();
     }
+  }
+
+  // Read-only view of the newest local session file. The phone session is a
+  // fresh RPC session, never a resume of this file, so concurrent writers
+  // cannot corrupt it; the client labels the history as read-only.
+  latestHistory(limit = 40) {
+    try {
+      const sessionsDir = join(this.agentDir, "sessions");
+      let newest = null, newestTime = 0;
+      for (const sub of readdirSync(sessionsDir, { withFileTypes: true })) {
+        const dir = sub.isDirectory() ? join(sessionsDir, sub.name) : sessionsDir;
+        const names = sub.isDirectory() ? readdirSync(dir) : [sub.name];
+        for (const name of names) {
+          if (!name.endsWith(".jsonl")) continue;
+          const file = join(dir, name);
+          const time = statSync(file).mtimeMs;
+          if (time > newestTime) { newestTime = time; newest = file; }
+        }
+      }
+      if (!newest) return [];
+      const items = [];
+      for (const line of readFileSync(newest, "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        const message = entry?.message;
+        if (entry?.type !== "message" || (message?.role !== "user" && message?.role !== "assistant")) continue;
+        const raw = typeof message.content === "string" ? message.content
+          : (message.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
+        const text = visibleText(raw);
+        if (text) items.push({ role: message.role, text: text.slice(0, 4000) });
+      }
+      return items.slice(-limit);
+    } catch { return []; }
   }
 
   close() {
@@ -148,14 +206,14 @@ export class PiBridge {
 export function createMobileServer({
   port = 18765, host = "127.0.0.1", token = randomBytes(16).toString("hex"),
   entry = join(app, "ud.mjs"), piArgs = [], env = process.env, cwd = process.cwd(),
-  captureStderr = false,
+  captureStderr = false, agentDir,
 } = {}) {
   const clients = new Set();
   const broadcast = (event) => {
     const line = "data: " + JSON.stringify(event) + "\n\n";
     for (const res of clients) { try { res.write(line); } catch { /* dropped below */ } }
   };
-  const bridge = new PiBridge({ entry, piArgs, env, cwd, captureStderr, onEvent: broadcast });
+  const bridge = new PiBridge({ entry, piArgs, env, cwd, captureStderr, agentDir, onEvent: broadcast });
 
   const authorized = (req, url) =>
     tokenOk(req.headers["x-ud-token"] || url.searchParams.get("t") || "", token);
@@ -192,8 +250,8 @@ export function createMobileServer({
         catch { return sendJson(400, { error: "invalid json" }); }
         const message = typeof body?.message === "string" ? body.message.trim() : "";
         if (!message || message.length > 20000) return sendJson(400, { error: "message required" });
-        bridge.prompt(message);
-        sendJson(202, { ok: true });
+        const turn = bridge.prompt(message);
+        sendJson(202, { ok: true, id: turn.id });
       });
       return;
     }
@@ -204,6 +262,12 @@ export function createMobileServer({
       });
       clients.add(res);
       res.write("data: " + JSON.stringify({ type: "ready", version: pkg.version }) + "\n\n");
+      const history = bridge.latestHistory();
+      if (history.length)
+        res.write("data: " + JSON.stringify({
+          type: "history", items: history,
+          label: "本机最近会话（只读）· 手机端为独立新会话",
+        }) + "\n\n");
       const heartbeat = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* closed */ } }, 15000);
       req.on("close", () => { clearInterval(heartbeat); clients.delete(res); });
       return;
@@ -249,7 +313,10 @@ export async function mobile(args = [], options = {}) {
   const { port = 18765, host = "127.0.0.1", token } = { ...parseMobileArgs(args), ...options };
   const instance = createMobileServer({ ...options, port, host, token: token || randomBytes(16).toString("hex") });
   const { port: actual } = await instance.listen();
-  const displayHost = host === "0.0.0.0" ? "127.0.0.1" : host;
+  // For a LAN bind, print a reachable address instead of loopback.
+  const lanHost = Object.values(networkInterfaces()).flat()
+    .find((a) => a && !a.internal && a.family === "IPv4")?.address;
+  const displayHost = (host === "0.0.0.0" || host === "::") && lanHost ? lanHost : host === "0.0.0.0" ? "127.0.0.1" : host;
   const url = "http://" + displayHost + ":" + actual + "/?t=" + instance.token;
   console.log("UD 手机端 " + url);
   console.log("在手机浏览器打开上方地址。安卓模拟器或 USB 连接：adb reverse tcp:" + actual +

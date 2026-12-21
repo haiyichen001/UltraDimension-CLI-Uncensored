@@ -932,7 +932,7 @@ test("delegated search uses the requested directory and nested launch denials ar
   assert.match(text(results[1]),/nested launch denied/);
   assert.ok(!trace().some(t=>t.reply==="CHILD_RED"));
 });
-test("webresearch uses only public Web tools without installing a user agent",()=>{
+test("web-only researcher uses only public Web tools without installing a user agent",()=>{
   const config=join(env.UD_HOME,"agent/extensions/pi-web/runtime.json");
   writeFileSync(config,JSON.stringify({python:join(root,"unused"),pdfPython:join(root,"unused")}));
   delete env.PI_OFFLINE;
@@ -1117,7 +1117,11 @@ test("web permissions reach the next prompt and block a changed retry before dis
     assert.equal(requests[1].editListed,false);
     assert.equal(requests[1].editEnabled,false);
     assert.equal(requests[1].names.includes("web_find"),true);
-    assert.equal(requests[2].names.length,0);
+    // Closing stops the round: web and local tools are gone, the read-only
+    // local docs channel remains for verification.
+    assert.equal(requests[2].names.includes("edit"),false);
+    assert.equal(requests[2].names.includes("web_find"),false);
+    assert.equal(requests[2].names.includes("docs_lookup"),true);
     assert.equal(requests.length,3);
     assert.equal(readFileSync(file,"utf8"),"original");
     assert.equal(events.filter(e=>e.type==="tool_execution_start"&&e.toolName==="edit").length,1);

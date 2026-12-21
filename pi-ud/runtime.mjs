@@ -3,6 +3,17 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { loggingEnabled } from "./errors.mjs";
 
+// Visible prose excludes drafting scaffolding a model may leak into text
+// blocks. Launcher-side mirror of visibleText in core.ts: the mobile bridge
+// forwards assistant text through this so think-only replies never render.
+export function visibleText(raw) {
+  return String(raw ?? "")
+    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "")
+    .replace(/<analysis>[\s\S]*?<\/analysis>/gi, "")
+    .replace(/<\/?(?:think|thinking|analysis)>/gi, "")
+    .trim();
+}
+
 // Only accept an explicit provider limit, never estimates derived from a failed
 // prompt. Keep separate deployments of the same model independent.
 function limitPath(agent, model) {
@@ -51,9 +62,17 @@ export function rememberWindow(agent, model, message, observedAt = Date.now()) {
 
 export function learnWindow(agent, model, message, status) {
   if (!loggingEnabled() || message.stopReason !== "error" || !model ||
-      model.id !== message.model || model.provider !== message.provider || model.api !== message.api ||
-      !(status === 400 || /^400\b/.test(message.errorMessage ?? ""))) return;
-  return rememberWindow(agent, model, message.errorMessage);
+      model.id !== message.model || model.provider !== message.provider || model.api !== message.api)
+    return;
+  // Providers report overflow under 400, 413, 422 and sometimes 500. The
+  // learned limit comes only from an explicit reported window in the text,
+  // so accepting those statuses never guesses a smaller window.
+  const detail = message.errorMessage ?? "";
+  const overflowStatus = status === 400 || status === 413 || status === 422 || status === 500 ||
+    /^(?:400|413|422|500)\b/.test(detail);
+  const overflowText = /context (?:length|window)|context_length_exceeded|maximum context|too many tokens|上下文超限/i.test(detail);
+  if (!overflowStatus && !overflowText) return;
+  return rememberWindow(agent, model, detail);
 }
 
 // Provider compatibility belongs at Pi's finalized-message boundary. The
@@ -66,6 +85,25 @@ export function resolveCall(call, tools, active) {
   const tool = matches[0];
   if (!active.has(tool.name) || ["hidden", "model-only"].includes(tool.exposure)) return call;
   let args = call.arguments;
+  // Subagent batch shape is the most common model error here: tasks entries
+  // arrive as bare strings (or the whole field as one string) even though
+  // the schema needs {agent, task} objects. Normalize only that recoverable
+  // shape; anything else keeps Pi's validation and the corrective advice.
+  if (tool.name === "subagent") {
+    const asTask = entry => typeof entry === "string" && entry.trim()
+      ? { agent: "delegate", task: entry } : entry;
+    let tasks = args.tasks;
+    if (typeof tasks === "string") {
+      try { tasks = JSON.parse(tasks); } catch { tasks = undefined; }
+    }
+    if (Array.isArray(tasks)) {
+      const normalized = tasks.map(asTask);
+      if (normalized.some((entry, i) => entry !== tasks[i])) args = { ...args, tasks: normalized };
+    } else if (!args.agent && typeof args.task === "string" && args.task.trim() &&
+        !args.action && !args.chain && !args.workflow) {
+      args = { ...args, agent: "delegate" };
+    }
+  }
   for (const [field, value] of Object.entries(args)) {
     if (typeof value !== "string" || value.length > 65536) continue;
     const type = tool.parameters?.properties?.[field]?.type;
@@ -84,8 +122,11 @@ export function resolveCall(call, tools, active) {
 function advice(tool, text) {
   if (/^Invalid arguments for tool .*?(?:Unterminated|end of JSON|end of input|JSON at position)/i.test(text))
     return "参数 JSON 不完整，调用未执行。把内容拆成较小的独立操作，先核对已有进度，只提交完整参数，不要重复发送整段内容。";
-  if (/^Validation failed for tool /i.test(text))
+  if (/^Validation failed for tool /i.test(text)) {
+    if (tool === "subagent" && /tasks|agent|task/i.test(text))
+      return '调用未执行。subagent 并行任务须用对象数组：tasks:[{"agent":"角色名","task":"任务文本"}]，不要把任务写成字符串，也不要把整个数组写成 JSON 字符串。单个任务用 {"agent":"角色名","task":"任务文本"}。';
     return "调用未执行。按当前工具声明核对字段和类型，数组和对象须直接传入，不要把 JSON 转成字符串。";
+  }
   if (tool === "edit" && /could not find the exact text|oldText|no changes made/i.test(text))
     return "先读取目标文件当前片段，核对空白、换行和已完成的改动，只用能唯一定位的原文编辑。";
   if (tool === "read" && /offset \d+ is beyond end of file/i.test(text))

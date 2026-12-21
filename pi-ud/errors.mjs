@@ -75,11 +75,16 @@ function classify(detail, status) {
   const systemCode = text.match(/\b[A-Z_]{4,32}\b/g)?.find(word => systemCodes.has(word));
   const http = statusCode(status) ?? statusCode(Number(/(?:^|HTTP(?: status)?\s+)([45]\d\d)\b/i.exec(text)?.[1]));
   let code;
+  const pattern = patterns.find(([, re]) => re.test(text))?.[0];
   if (http === 429) code = "quota";
   else if (http === 401 || http === 403) code = "auth";
   else if (http === 408 || http === 504) code = "timeout";
+  // A provider can report context overflow as a bare 500. The explicit
+  // overflow wording is more specific than the status class, so it wins
+  // over the generic server bucket; other 5xx errors stay "server".
+  else if (pattern === "context") code = "context";
   else if (http >= 500) code = "server";
-  else code = patterns.find(([, re]) => re.test(text))?.[0] ?? (http ? "http" : "other");
+  else code = pattern ?? (http ? "http" : "other");
   return { code, http, systemCode };
 }
 

@@ -71,6 +71,10 @@ export default function ui(pi: ExtensionAPI) {
     run?.tick();
   });
   let clock: NodeJS.Timeout | undefined;
+  // The interrupt key label follows the user's keybindings, never a
+  // hardcoded Esc: captured when the editor component is created and read
+  // by the agent tick below, so it must live in this shared scope.
+  let interruptKey = "Esc";
   function showPhase(phase: string) {
     if (!run || run.phase === phase) return;
     run.phase = phase;
@@ -148,6 +152,7 @@ export default function ui(pi: ExtensionAPI) {
     });
 
     ctx.ui.setEditorComponent((tui, theme, keys) => {
+      interruptKey = keys.getKeys("app.interrupt")[0] ?? interruptKey;
       class BrandEditor extends CustomEditor {
         addToHistory(text: string) {
           if (!/^\/btw(?:\s|$)/.test(text.trimStart())) super.addToHistory(text);
@@ -200,9 +205,10 @@ export default function ui(pi: ExtensionAPI) {
           if (hidden || listFocused) return super.renderBottomBorder(width, hidden);
           if (this.isShowingAutocomplete()) {
             const up = keys.getKeys("tui.select.up")[0], down = keys.getKeys("tui.select.down")[0];
+            const cancelLabel = this.getText() === "/" ? "关闭并清空" : "关闭";
             return actionBorder(width, ctx.ui.theme, this.borderColor, [
               [up === "up" && down === "down" ? "上下键" : undefined, "选择"],
-              [keys.getKeys("tui.select.cancel")[0], "关闭"],
+              [keys.getKeys("tui.select.cancel")[0], cancelLabel],
               [keys.getKeys("tui.select.confirm")[0], "确认"],
               [keys.getKeys("tui.input.tab")[0], "补全"],
             ]);
@@ -298,7 +304,7 @@ export default function ui(pi: ExtensionAPI) {
       if (!run) return;
       const now = performance.now();
       const quiet = run.lastModelEvent !== undefined && now - run.lastModelEvent >= 30_000;
-      const phase = quiet ? "模型已 30 秒以上没有新响应，按 Esc 中断" : run.phase;
+      const phase = quiet ? "模型已 30 秒以上没有新响应，按 " + interruptKey + " 中断" : run.phase;
       const width = columns - loaderWidth;
       const line = (background && phase === "子代理执行中" ? "并行处理" : phase) + " · " + elapsedTime(now - start);
       ctx.ui.setWorkingMessage(withTaskNotice(visibleWidth(line) > width ? clip(line, width) : line,

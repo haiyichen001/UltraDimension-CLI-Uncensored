@@ -7,7 +7,7 @@
   --muted: #9aa3b2;
   --accent: #2563eb;
   --accent-text: #ffffff;
-  --user-bubble: #1f4d8f;
+  --user-bubble: #2563eb;
   --assistant-bubble: #222938;
   --error: #ff8a7a;
   --error-bg: #33201d;
@@ -85,6 +85,11 @@ header {
   width: 100%;
 }
 
+/* Anchor the thread to the bottom above the composer: the auto margin
+   absorbs free space when content is short and collapses to zero (with
+   normal scrolling) once content overflows. */
+#messages > :first-child { margin-top: auto; }
+
 .row { display: flex; }
 .row.user { justify-content: flex-end; }
 .row.assistant { justify-content: flex-start; }
@@ -108,7 +113,7 @@ header {
 
 .row.assistant .bubble {
   background: var(--assistant-bubble);
-  border: 1px solid #3b4456;
+  border: 1px solid #4d5a74;
   border-bottom-left-radius: 6px;
 }
 
@@ -124,6 +129,58 @@ header {
 }
 
 .tool-chip.error { color: var(--error); border-color: var(--error); }
+
+.row.user.failed .bubble { border-color: var(--error); opacity: 0.75; }
+
+.failed-tag {
+  color: var(--error);
+  font-size: 12px;
+  margin-left: 8px;
+}
+
+.token-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px max(16px, calc((100vw - 800px) / 2)) 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  flex: 0 0 auto;
+}
+
+.token-bar[hidden] { display: none; }
+
+.token-bar label { font-size: 14px; color: var(--muted); white-space: nowrap; }
+
+.token-bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  padding: 0 10px;
+  outline: none;
+}
+
+.token-bar input:focus { border-color: #4a6b9c; }
+
+.token-bar button {
+  flex: 0 0 auto;
+  min-width: 64px;
+  height: 42px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 14px;
+}
 
 .hint {
   align-self: center;

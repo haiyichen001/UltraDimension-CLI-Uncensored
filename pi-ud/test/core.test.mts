@@ -1199,6 +1199,7 @@ test("auto-update cache helpers resolve releases, honor stamp windows and sync a
     mkdirSync(join(cachedDir, "package", "assets", "extensions", "ud-suite"), { recursive: true });
     mkdirSync(join(cachedDir, "package", "assets", "extensions", "pi-web"), { recursive: true });
     writeFileSync(srcCore, 'export const revision = "9.9.9";\nNEW\n');
+    writeFileSync(join(cachedDir, "package", "package.json"), JSON.stringify({ name: "@ultradimension/cli", version: "9.9.9" }));
     writeFileSync(join(cachedDir, "package", "assets", "extensions", "ud-suite", "index.ts"), "suite\n");
     writeFileSync(join(cachedDir, "package", "assets", "extensions", "pi-web", "index.ts"), "web\n");
     assert.deepEqual(resolveCachedRelease(updatesRoot, { version: "9.9.9", id }), { version: "9.9.9", dir: cachedDir });
