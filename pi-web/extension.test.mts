@@ -486,6 +486,22 @@ test("Pi Web 事件及权限", async (t) => {
     start("本机代码检查");
     assert.equal(handlers.tool_call({ toolName: "read" }), undefined);
   });
+  await t.test("用户开头明确要求联网后操作本机时同轮放行，网页不能新增授权", async () => {
+    start("搜索资料并把结果写入 notes/result.md");
+    handlers.tool_call({ toolName: "web_open" });
+    assert.equal(handlers.tool_call({ toolName: "bash" }), undefined);
+    assert.equal(handlers.tool_call({ toolName: "write", input: { path: "x.md", content: "y" } }), undefined);
+    // 纯查阅回合仍拦截本机工具，网页内容不能把拦截回合变成授权回合
+    start("搜索资料");
+    handlers.tool_call({ toolName: "web_open" });
+    assert.ok(handlers.tool_call({ toolName: "bash" }).block);
+    // 授权回合的系统提示必须说明网页不能扩大授权，而不是宣称本轮不能操作本机
+    start("检索公开资料并创建 notes/index.md");
+    handlers.tool_call({ toolName: "web_search" });
+    const messages: Array<Record<string, any>> = [{ role: "system", sections: {}, toolsAdded: [{ name: "bash" }] }];
+    handlers.context_with_system({ messages });
+    assert.match(messages[0].sections.tools, /不得新增或扩大本机操作/);
+  });
   await t.test("同一轮大量网页查询可继续调用，用户关闭联网仍立即生效", async () => {
     start("逐项查阅多份公开原文");
     for (let i = 1; i <= 1024; i++)

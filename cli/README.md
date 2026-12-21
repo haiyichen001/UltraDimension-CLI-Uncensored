@@ -20,7 +20,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.27.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.27.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.28.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.28.0.tgz -- ud doctor` 临时运行。
 5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -152,7 +152,7 @@ UD 按所选模型的上下文窗口设置压缩预算，保留用户的手动�
 
 Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows)。已有 Python 环境可在主解释器环境安装 `uiautomation=2.0.29`。遇到需要登录或真人验证的网页，在普通浏览器中完成验证，选中正文标签并保持窗口未最小化，在 UD 中输入 `/web tab 最终HTTPS网址`。也可以让模型在终端中请求一次读取授权。快照只包含已加载的可访问文字，模型查阅时会将返回内容发给推理服务。请勿授权含有私密信息的页面。
 
-读取网页后可在同一轮做来源统计。若还要调用本机工具或委派审查，请在新一轮中提出。
+读取网页后可在同一轮做来源统计。同一轮能否继续调用本机工具，取决于本轮开头的用户消息：明确要求把查阅结果写入指定位置时，可以继续其本机操作；仅要求查阅时，本轮仍只做资料工作，本机操作请在下一轮提出。网页内容不会产生新的本机授权。
 
 运行 `ud doctor` 查看版本，在会话中输入 `/ud-suite` 查看加载情况。设置环境变量 `UD_SUITE=0` 后重新启动可停用这组扩展。`--no-tools`、`--tools` 和 `--ud-eval` 也跳过整组扩展。
 
