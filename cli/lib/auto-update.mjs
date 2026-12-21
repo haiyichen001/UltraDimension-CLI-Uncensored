@@ -2,12 +2,13 @@
 // running executable, run a downloaded installer or write the user's profile.
 import {spawn, spawnSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
-import {basename, dirname, join, relative} from "node:path";
+import {basename, dirname, join} from "node:path";
 import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
   statSync, unlinkSync, writeFileSync} from "node:fs";
 import {rm} from "node:fs/promises";
-import {agent, app, home, pkg} from "./profile.mjs";
+import {agent, app, home, pkg, prepareTeam} from "./profile.mjs";
 import {archiveName, download, latest, newer, stable} from "./releases.mjs";
+import {atomicWrite, installedVersion, syncManaged} from "./managed-sync.mjs";
 
 const windows = process.platform==="win32";
 const binary = windows ? "node.exe" : "node";
@@ -49,59 +50,50 @@ function active() {
   } catch { return undefined; }
 }
 
+// Installed revision comes from the distribution stamp (or its documented
+// fallbacks) in managed-sync.mjs; core.ts no longer carries a literal.
 export function devRevision(agentDir=agent) {
-  try {
-    const text = readFileSync(join(agentDir,"extensions","ultradimension","core.ts"),"utf8");
-    return text.match(/export const revision = "([^"]+)"/)?.[1];
-  } catch { return undefined; }
-}
-function walk(dir, out=[]) {
-  for (const entry of readdirSync(dir,{withFileTypes:true})) {
-    const file = join(dir,entry.name);
-    if (entry.isDirectory()) walk(file,out); else out.push(file);
-  }
-  return out;
+  return installedVersion(agentDir);
 }
 // The dev launcher runs the installed extension copy, not this source tree.
 // Syncing a verified cached release into that copy keeps the entry current
 // without rewriting the checkout or hijacking the launch to the package.
+// Uses the same managed-directory mirror as the packaged launcher, so pi-ui
+// and themes move together with the core extension.
 export function syncDevCache(cachedDir, agentDir=agent,
     backupRoot=join(root,"backups",new Date().toISOString().replace(/[:.]/g,"-"))) {
-  const assets = join(cachedDir,"package","assets");
-  let changed = false;
-  for (const name of ["extensions/ultradimension","extensions/ud-suite","extensions/pi-web","ud"]) {
-    const source = join(assets,...name.split("/"));
-    if (!existsSync(source)) continue;
-    for (const file of walk(source)) {
-      const rel = relative(source,file);
-      const dest = join(agentDir,...name.split("/"),rel);
-      const data = readFileSync(file);
-      if (existsSync(dest) && readFileSync(dest).equals(data)) continue;
-      if (existsSync(dest)) {
-        const backup = join(backupRoot,...name.split("/"),rel);
-        mkdirSync(dirname(backup),{recursive:true});
-        writeFileSync(backup,readFileSync(dest));
-      }
-      mkdirSync(dirname(dest),{recursive:true});
-      atomic(dest,data);
-      changed = true;
-    }
-  }
-  return changed;
+  return syncManaged({sourceRoot: join(cachedDir,"package","assets"), agentDir, backupRoot});
 }
 export function applyDevCache(agentDir=agent) {
   const cached = active();
   const current = devRevision(agentDir);
   if (!cached || (current && !newer(cached.version,current))) return undefined;
-  return syncDevCache(cached.dir,agentDir) ? cached.version : undefined;
+  if (!syncDevCache(cached.dir,agentDir)) return undefined;
+  // The synced tree carries no distribution stamp of its own; write it so
+  // the next launch reads the new revision instead of re-syncing forever.
+  // The team wrapper embeds the version, so regenerate it with the sync.
+  atomicWrite(join(agentDir,"ud","distribution.json"),
+    JSON.stringify({version:cached.version},null,2)+"\n");
+  prepareTeam(current, agentDir);
+  return cached.version;
 }
 
 function atomic(file, contents) {
-  const tmp = file+"."+randomUUID();
+  atomicWrite(file, contents);
+}
+
+// A cached release that fails even to spawn is demoted immediately: the
+// pointer falls back to the previous verified release (or to the bundled
+// installation when there is none) instead of failing every launch.
+function demote(release) {
   try {
-    writeFileSync(tmp,contents,{flag:"wx",mode:0o600});
-    renameSync(tmp,file);
-  } finally { if (existsSync(tmp)) unlinkSync(tmp); }
+    const current = json(pointer);
+    if (current.id !== release.id) return;
+    const previous = current.previous;
+    if (previous && cachedRelease(previous))
+      atomic(pointer, JSON.stringify({version: previous.version, id: previous.id, previous: previous.previous}));
+    else unlinkSync(pointer);
+  } catch { /* The bundled installation remains bootable. */ }
 }
 
 function due() {
@@ -138,12 +130,18 @@ function acquire() {
 
 function validate(dir,version,probe) {
   const {node,entry} = inspect(dir,version);
-  const options = {cwd:dir,windowsHide:true,encoding:"utf8",timeout:60000,
-    env:{...process.env,UD_HOME:probe,UD_AUTO_UPDATE:"0",PI_OFFLINE:"1",NODE_OPTIONS:""}};
-  const check = spawnSync(node,[entry,"--version"],options);
-  if (check.status!==0 || check.stdout.trim()!=="UltraDimension "+version ||
-      spawnSync(node,[entry,"doctor"],options).status!==0)
-    throw Error("新版启动自检失败，保留当前版本");
+  const base = {cwd:dir,windowsHide:true,encoding:"utf8",timeout:60000,
+    env:{...process.env,UD_AUTO_UPDATE:"0",PI_OFFLINE:"1",NODE_OPTIONS:""}};
+  // Two rounds: a pristine probe home proves the bundle stands alone, then
+  // the real profile proves existing configuration survives the upgrade.
+  // Doctor is read-only, so the second round cannot rewrite user config.
+  for (const probeHome of [probe, home]) {
+    const options = {...base, env:{...base.env,UD_HOME:probeHome}};
+    const check = spawnSync(node,[entry,"--version"],options);
+    if (check.status!==0 || check.stdout.trim()!=="UltraDimension "+version ||
+        spawnSync(node,[entry,"doctor"],options).status!==0)
+      throw Error("新版启动自检失败，保留当前版本");
+  }
 }
 
 // Keep the last working version. Only retire obsolete managed downloads that
@@ -254,10 +252,9 @@ function schedule(dev=false) {
 
 export function devLaunch(args, agentDir=agent) {
   const synced = applyDevCache(agentDir);
-  // The dev launcher (refresh.mjs) only reaches this point for interactive
-  // session launches, so the TTY and first-argument gates that guard the
-  // distributed entry would only suppress legitimate checks here.
-  if (updateAllowed()) schedule(true);
+  // Same gate as the packaged entry: scripted, offline, help and version
+  // invocations never schedule a background check.
+  if (eligible(args)) schedule(true);
   return synced;
 }
 
@@ -281,7 +278,7 @@ export async function launchUpdate(args) {
           } catch { /* An already verified read-only cache is still usable. */ }
         }
       });
-      child.on("error",()=>{ if (!child.pid) resolve(false); });
+      child.on("error",()=>{ if (!child.pid) { demote(next); resolve(false); } });
       child.once("exit",(code,signal)=>{
         process.off("SIGINT",interrupt);
         process.off("SIGTERM",forward);

@@ -254,12 +254,18 @@ test("runtime context limits follow the deployment, model, user settings and fre
   assert.equal(read("ud/providers/lab.json").contexts.sample.customWindow,72000);
   assert.equal(rememberWindow(agent,{...identity,...model()},"maximum context length is 21000 tokens"),21000);
   assert.match(run(["doctor"]),/上下文 21000 tokens/);
+  // Doctor is read-only: it reports the observed window without writing
+  // limits back. The next launch applies them to the profile.
+  assert.equal(model().maxTokens,7750);
+  launch();
   assert.equal(model().maxTokens,5250);
   const file=join(agent,"ud/limits",readdirSync(join(agent,"ud/limits"))[0]);
   const record=JSON.parse(readFileSync(file,"utf8"));
   assert.deepEqual(Object.keys(record).sort(),["configured","observedAt","tokens"]);
   writeFileSync(file,JSON.stringify({...record,observedAt:Date.now()-86400000}));
   assert.match(run(["doctor"]),/上下文 72000 tokens/);
+  assert.equal(model().maxTokens,5250);
+  launch();
   assert.equal(model().maxTokens,9000);
   rememberWindow(agent,identity,"maximum context length is 41000 tokens");
   assert.match(run(["doctor"]),/上下文 41000 tokens/);

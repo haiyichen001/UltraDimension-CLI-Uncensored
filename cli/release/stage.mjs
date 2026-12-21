@@ -24,7 +24,11 @@ for (const [dir, names] of Object.entries(sources)) {
 }
 const core = readFileSync(join(tmp, "extensions", "ultradimension", "core.ts"), "utf8");
 const { pkg } = await import("../lib/profile.mjs");
-if (!core.includes('export const revision = "' + pkg.version + '"'))
+// revision is derived from the nearest package.json at runtime. Guard the
+// contract instead of a literal: the derived export must be present and the
+// bundled fallback must equal cli/package.json, the single version source.
+const fallback = core.match(/return "(\d+\.\d+\.\d+)";\s*\}\s*export const revision = installedRevision\(\);/)?.[1];
+if (!core.includes("export const revision = installedRevision();") || fallback !== pkg.version)
   throw Error("UD metadata drift: revision");
 await buildSuite(root, tmp);
 await buildTeam(root);

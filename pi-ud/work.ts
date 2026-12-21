@@ -266,6 +266,11 @@ function quantities(text: string) {
 }
 
 export const maxContinuations = 12;
+// Output recovery shares the continuation budget but tracks consecutive
+// failures separately: one empty reply must not end a task, while empty
+// replies with no intervening progress must not loop forever. Any tool
+// result resets the consecutive counter because real progress happened.
+export const maxOutputRecoveries = 3;
 export class Work {
   goal: string;
   local: boolean;
@@ -310,7 +315,7 @@ export class Work {
   missing = "";
   failures = 0;
   resumes = 0;
-  recoveredOutput = false;
+  outputRecoveries = 0;
   lastProgress = -1;
   reason = "";
   interrupted = false;
@@ -413,6 +418,9 @@ export class Work {
 
   result(name: string, text: string, failed: boolean, id = "", details?: unknown) {
     this.repeatedTest = false;
+    // Any completed tool round is progress: consecutive empty-reply retries
+    // start over, while the shared resume budget keeps the total bounded.
+    this.outputRecoveries = 0;
     if (name === "edit" && failed && text.startsWith("编辑无效，oldText 和 newText 逐字相同"))
       this.ineffectiveEdits++;
     const command = this.commands.get(id);
@@ -829,16 +837,19 @@ export class Work {
 
   // One budget for the whole user request, including turns separated by tools.
   // A cut-off reply never grants new permission to act on the user's behalf.
+  // Consecutive empty replies get a bounded number of text-only retries that
+  // resets on real progress; the shared resume budget still caps the total.
   outputPause(enabled: boolean) {
     if (!enabled) return "自动续做已关闭";
     if (this.interrupted) return "已收到新输入，不再续写旧回复";
-    if (this.recoveredOutput) return "已尝试续做一次";
+    if (this.outputRecoveries >= maxOutputRecoveries)
+      return "已连续 " + maxOutputRecoveries + " 次续答仍没有正文，请缩小单步任务后继续";
     if (this.resumes >= maxContinuations + (this.moduleProgress()?.passed ?? 0)) return "已达到自动续做上限";
     return this.reason;
   }
 
   recoverOutput(issue: Assessment, text: string, fullAnswer: boolean) {
-    this.recoveredOutput = true;
+    this.outputRecoveries++;
     this.resumes++;
     this.textOnly ||= !this.local || this.restricted || involvesRemote(text) || sensitiveAction(text) ||
       [...this.succeeded].some(t => t.startsWith("web_"));

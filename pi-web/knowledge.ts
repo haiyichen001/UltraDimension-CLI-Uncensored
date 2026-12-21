@@ -346,6 +346,9 @@ export class Knowledge {
   private brain: Brain;
   pending?: Failure;
   consulted = false;
+  // Offline turns may only answer from the local brain index; retrieve()
+  // stops before any network source or public-search fallback.
+  localOnly = false;
   constructor(catalog: Catalogue, fetch: Fetch, cwd: string, agent: string, prompt = "") {
     this.catalog = catalog;
     this.fetch = fetch;
@@ -562,6 +565,8 @@ export class Knowledge {
         return textResult(local);
       }
     }
+    if (this.localOnly)
+      return textResult("离线模式：本机索引未命中，未联网查询指定来源。可关闭离线后重试，或更换公开术语。");
     const preferred = this.next.get(domain.name);
     const start = only || f ? 0 : Math.max(0, ordered.findIndex(s => s.url === preferred));
     const targets = only ? [only] : [...ordered.slice(start), ...ordered.slice(0, start)];

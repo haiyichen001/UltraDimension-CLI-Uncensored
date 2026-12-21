@@ -8,6 +8,7 @@ import { team } from "./team.mjs";
 import { describeMemory } from "./command-memory.mjs";
 import { applyModelContext, clearManagedBudget } from "./context.mjs";
 import { installStreamJsonGuardForArgs } from "./stdout-guard.mjs";
+import { atomicWrite, syncManaged } from "./managed-sync.mjs";
 
 export const app = resolve(import.meta.dirname, "..");
 export const pkg = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
@@ -25,30 +26,38 @@ export function read(name) {
   } catch {}
   throw Error("配置无法读取，未覆盖 " + file);
 }
-function write(name, data) {
-  const file = join(agent, name);
+function write(name, data, base = agent) {
+  const file = join(base, name);
   if (existsSync(file) && readFileSync(file).equals(Buffer.from(data))) return;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + "." + randomUUID();
-  writeFileSync(tmp, data, { flag: "wx", mode: 0o600 });
-  renameSync(tmp, file);
+  atomicWrite(file, Buffer.from(data));
 }
 export const save = (name, data) => write(name, JSON.stringify(data, null, 2) + "\n");
+// Regenerate the managed subagent team wrapper. Split from prepare() so a
+// dev-cache sync can refresh the wrapper without restamping the profile
+// with the launcher's own version.
+export function prepareTeam(previousVersion, agentDir = agent) {
+  team(app, agentDir, (name, data) => write(name, data, agentDir), previousVersion);
+}
 export function prepare() {
   const assets = join(app, "assets");
   const settings = read("settings.json");
   const stamp = "ud/distribution.json";
   const previous = read(stamp);
+  // A profile with no distribution stamp was not installed by UD: refuse to
+  // overwrite differing same-name files instead of clobbering foreign config.
   for (const entry of readdirSync(assets, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = join(entry.parentPath, entry.name);
     const name = file.slice(assets.length + 1);
-    const data = readFileSync(file);
-    if (!previous.version && existsSync(join(agent, name)) && !readFileSync(join(agent, name)).equals(data))
+    if (!previous.version && existsSync(join(agent, name)) &&
+        !readFileSync(join(agent, name)).equals(readFileSync(file)))
       throw Error("检测到已有同名文件，请选择独立的 UD_HOME 目录。");
-    write(name, data);
   }
-  team(app,agent,write,previous.version);
+  const backupRoot = join(dirname(agent), "updates", process.platform + "-" + process.arch,
+    "backups", new Date().toISOString().replace(/[:.]/g, "-"));
+  syncManaged({ sourceRoot: assets, agentDir: agent, backupRoot });
+  prepareTeam(previous.version);
   save("settings.json", {
     theme: "ultradimension", quietStartup: true, defaultThinkingLevel: "xhigh", hideThinkingBlock: true,
     ...settings,
@@ -326,7 +335,7 @@ export async function syncLaunch(args, options) {
   }
 }
 
-export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, {log, observedWindow, probeTools: probeToolsFlag = false} = {}) {
+export async function syncContext(online, id=read("settings.json").defaultProvider, force=false, {log, observedWindow, probeTools: probeToolsFlag = false, persist = true} = {}) {
   if (!id || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) return;
   const p = profile(id);
   if (!p.state.baseUrl) {
@@ -340,8 +349,8 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
   const age = Date.now() - (last?.checkedAt ?? 0);
   const retry = Date.now() - (last?.failedAt ?? state.failedAt ?? 0);
   if (force && !key) throw Error("该服务缺少凭据");
-  const refresh = force || (online && key && !state.manual &&
-    (age < 0 || age >= 86_400_000) && (retry < 0 || retry >= 900_000));
+  const refresh = persist && (force || (online && key && !state.manual &&
+    (age < 0 || age >= 86_400_000) && (retry < 0 || retry >= 900_000)));
   if (refresh) {
     const {discover,endpoint,protocol} = await import("./catalog.mjs");
     const api = protocol(config.api);
@@ -382,7 +391,7 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
       contexts[model.id] = holder.context;
     }
   }
-  saveProfile(p);
+  if (persist) saveProfile(p);
   return config.models.find(m=>m.id===name);
 }
 
@@ -419,9 +428,12 @@ export function signedIn() {
   return active;
 }
 
-export async function diagnostics(options) {
-  const auth = signedIn();
-  const limits = await syncContext(false, undefined, false, options);
+export async function diagnostics(options = {}) {
+  // Doctor is read-only: it reports the effective limits without writing
+  // refreshed context back into the profile.
+  let auth = false, configError = false;
+  try { auth = signedIn(); } catch { configError = true; }
+  const limits = await syncContext(false, undefined, false, { ...options, persist: false });
   const config = read(runtime);
   const settings = read("settings.json");
   return [
@@ -431,9 +443,40 @@ export async function diagnostics(options) {
     ...(limits ? ["上下文 " + (limits.contextWindow ? limits.contextWindow + " tokens" : "未知（使用 Pi 默认值）") +
       " · 单次输出上限 " + limits.maxTokens] : []),
     ...Object.entries(read("ud/components.json")).map(([name,version])=>name.replace(/^pi-/, "")+" "+version),
-    "默认服务 " + (auth ? "已配置" : "未配置，运行 ud login"),
+    configError ? "默认服务 配置不一致，请重新登录" : "默认服务 " + (auth ? "已配置" : "未配置，运行 ud login"),
     "UD Web " + (config.python ? existsSync(config.python) ? "已配置" : "缺少解释器" : "可选，运行 ud web install")
   ];
+}
+
+// One doctor layout for both launchers: title, runtime, home, then checks.
+export async function doctorText(options = {}) {
+  return [
+    "UltraDimension " + pkg.version,
+    "Node " + process.version + " / " + process.platform + "-" + process.arch,
+    "运行时 " + pkg.dependencies["@earendil-works/pi-coding-agent"],
+    "UD_HOME " + home,
+    ...await diagnostics(options),
+  ];
+}
+
+// Shared launcher help. Packaged and dev entries differ only in the lines
+// they pass as `extra`, so --version/--help can never drift apart again.
+export function launcherHelp(extra = "") {
+  return [
+    "ud                      开始会话",
+    "ud --resume             恢复会话",
+    "ud --continue           继续最近的会话",
+    "ud --ud-foreground      允许交互会话前台等待子代理",
+    extra,
+    "ud --model 服务商/模型ID  本次运行选择模型",
+    "ud --thinking <level>   选择推理档位",
+    "ud doctor               检查本地配置",
+    "ud errors               查看本机最近 7 天的错误",
+    "ud update               更新到 GitHub 最新正式版",
+    "ud update --check       只检查版本",
+    "ud --version            显示版本",
+    "ud --help               显示此帮助",
+  ].filter(Boolean).join("\n");
 }
 
 export async function modelsCommand(args) {

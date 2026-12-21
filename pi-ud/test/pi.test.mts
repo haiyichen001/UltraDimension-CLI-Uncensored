@@ -149,16 +149,30 @@ async function runSteps(steps: string[], script: string[] = []) {
         await new Promise(r => setTimeout(r, 50));
       }
     };
-    let agentEnds = 0, stateResponses = 0;
+    let settledRuns = 0, stateResponses = 0;
+    // A /goal set or resume while idle kicks a run whose continuations race
+    // the next RPC prompt: sent mid-run, that prompt is rejected as
+    // already-streaming and lost. agent_end fires per turn segment, before
+    // the settle boundary decides to continue; agent_settled fires only
+    // when the whole run is idle. Wait for settledRuns after every step so
+    // each following step starts from idle, deterministically.
+    const kicksGoal = (step: string) => {
+      const match = /^\/goal\s+(\S+)/.exec(step.trim());
+      return !!match && !["pause", "status", "done", "clear", "show"].includes(match[1]);
+    };
     for (const step of steps) {
       child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
       if (step.startsWith("/")) {
         child.stdin.write(JSON.stringify({ type: "get_state" }) + "\n");
         stateResponses++;
         await waitFor(e => e.type === "response" && e.command === "get_state", stateResponses, step);
+        if (kicksGoal(step)) {
+          settledRuns++;
+          await waitFor(e => e.type === "agent_settled", settledRuns, step);
+        }
       } else {
-        agentEnds++;
-        await waitFor(e => e.type === "agent_end", agentEnds, step);
+        settledRuns++;
+        await waitFor(e => e.type === "agent_settled", settledRuns, step);
       }
     }
     child.stdin.end();
@@ -178,15 +192,15 @@ async function runSteps(steps: string[], script: string[] = []) {
   }
 }
 const task = "读取文件 sample.txt 并核对代号";
-test("推理后正常停止却无正文时，只能沿用已取得的结果补答一次", () => {
+test("推理后正常停止却无正文时，沿用已取得的结果连续补答，仍无正文才暂停", () => {
   const result=run(task,[],false,true,["@read","@empty","已核对 419。"]);
   assert.equal(result.requests.length,3);
   assert.equal(result.requests[2].tools,undefined);
   assert.doesNotMatch(JSON.stringify(result.requests[2]),/UNFINISHED_REASONING/);
   assert.equal(result.report.issues[0].code,"empty");
   assert.equal(result.report.answered,1);
-  const repeated=run(question,[],false,false,["@empty","@empty"],"text",1);
-  assert.equal(repeated.requests.length,2);
+  const repeated=run(question,[],false,false,["@empty","@empty","@empty","@empty"],"text",1);
+  assert.equal(repeated.requests.length,4);
   assert.match(repeated.stderr,/没有返回正文/);
 });
 test("唯一启用的工具按声明名称进入 Pi 原生校验与执行", () => {
@@ -218,10 +232,10 @@ test("推理耗尽输出时保留上次工具结果，续做一次并正常交�
   assert.equal(records[0].continuations, 1);
   assert.equal(records[0].compactions, 0);
 });
-test("截断的工具调用不能执行，接连截断会暂停并返回失败", () => {
-  const { requests, events, records } = run(task, [], false, true, ["@limitCall", "@limitCall", "误报成功"]);
+test("截断的工具调用不能执行，连续截断会暂停并返回失败", () => {
+  const { requests, events, records } = run(task, [], false, true, ["@limitCall", "@limitCall", "@limitCall", "@limitCall"]);
   assert.equal(events.some(e => e.type === "tool_execution_start"), false);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 4);
   assert.doesNotMatch(JSON.stringify(requests[1]), /partial/);
   const first = events.find(e => e.type === "message_end" && e.message.role === "assistant").message;
   assert.equal(first.stopReason, "error");
@@ -229,10 +243,10 @@ test("截断的工具调用不能执行，接连截断会暂停并返回失败",
   assert.match(first.errorMessage, /本批工具未执行/);
   assert.equal(records[0].final, "truncated");
   assert.match(records[0].pause, /输出上限/);
-  const result = run(question, [], false, false, ["@limit", "@limit", "误报成功"], "text", 1);
+  const result = run(question, [], false, false, ["@limit", "@limit", "@limit", "@limit"], "text", 1);
   assert.match(result.stderr, /已暂停.*输出上限/);
   assert.equal(result.stdout, "");
-  assert.equal(result.requests.length, 2);
+  assert.equal(result.requests.length, 4);
 });
 test("保留可见片段供续答，单次打印完整结果，关闭续做时不请求第二次", () => {
   const result = run(question, [], false, false, ["@limitText", "QX-902"], "text");
@@ -242,13 +256,14 @@ test("保留可见片段供续答，单次打印完整结果，关闭续做时�
   const off = run(question, ["--ud-continue", "off"], false, false, ["@limit", "误报成功"], "text", 1);
   assert.equal(off.requests.length, 1);
   assert.match(off.stderr, /自动续做已关闭/);
-  const partial = run(question, [], false, false, ["@limitText", "@limitText"], "text", 1);
+  const partial = run(question, [], false, false, ["@limitText", "@limitText", "@limitText", "@limitText"], "text", 1);
   assert.equal(partial.stdout, "");
   assert.match(partial.stderr, /已暂停.*输出上限/);
+  assert.equal(partial.requests.length, 4);
 });
-test("截断后续答为空，保留可见片段并标明未完成，不重试第三次", () => {
-  const result = run(question, [], false, false, ["@limitText", "@empty", "不应执行"]);
-  assert.equal(result.requests.length, 2);
+test("截断后续答为空，保留可见片段并标明未完成，连续三次后暂停", () => {
+  const result = run(question, [], false, false, ["@limitText", "@empty", "@empty", "@empty"]);
+  assert.equal(result.requests.length, 4);
   const last = result.events.findLast(e => e.type === "message_end" && e.message.role === "assistant").message;
   assert.equal(last.stopReason, "error");
   assert.match(last.errorMessage, /未完成/);
@@ -256,15 +271,15 @@ test("截断后续答为空，保留可见片段并标明未完成，不重试�
   assert.doesNotMatch(JSON.stringify(last.content), /UNFINISHED_REASONING/);
 });
 
-test("截断不扩大操作权限，工具成功也不会重置续做次数", () => {
+test("截断不扩大操作权限，工具成功后恢复续答机会", () => {
   const restricted = run("分析远程部署需要的条件。", [], false, true, ["@limit", "当前缺少必要信息。"]);
   assert.equal(restricted.requests.length, 2);
   assert.equal(restricted.requests[1].tools, undefined);
   const result = run(task, [], false, true, ["@limit", "@read", "@limit", "@read", "误报成功"]);
-  assert.equal(result.requests.length, 3);
-  assert.equal(result.records[0].final, "truncated");
-  assert.equal(result.records[0].continuations, 1);
-  assert.equal(result.events.filter(e => e.type === "tool_execution_start").length, 1);
+  assert.equal(result.requests.length, 5);
+  assert.equal(result.records[0].final, "answer");
+  assert.equal(result.records[0].continuations, 2);
+  assert.equal(result.events.filter(e => e.type === "tool_execution_start").length, 2);
 });
 test("已被拦截的工具请求不会执行或进入下一轮", () => {
   const { records, requests, events, report } = run(task, [], false, true, ["@filtered"]);
@@ -763,8 +778,10 @@ test("/goal 设定后逐轮注入，问候轮跳过，done 和 clear 后停止�
     "再处理样本",
     "/goal clear",
     "最后处理",
-  ], ["你好。", "已处理样本。\n目标已完成：样本已核对。", "继续处理中。", "已再次处理。\n目标已完成：样本已再次核对。", "最终处理完成。"]);
-  assert.equal(requests.length, 5);
+  ], ["你好。", "已处理样本。\n目标已完成：样本已核对。", "继续处理中。", "已再次处理。", "再次处理完成。", "已再次核对样本。\n目标已完成：样本已再次核对。", "最终处理完成。"]);
+  // Setting a goal while idle kicks its first turn immediately, so the kick
+  // and its continuation precede the greeting turn in the request trace.
+  assert.equal(requests.length, 8);
   // Each turn appends its own system message; only the last system message
   // before the final user message carries this turn's sections.
   const goalText = (r: any): string | undefined => {
@@ -777,12 +794,15 @@ test("/goal 设定后逐轮注入，问候轮跳过，done 和 clear 后停止�
     return undefined;
   };
   const goals = requests.map(goalText);
-  assert.ok(!goals[0]);
+  assert.match(goals[0]!, /GOALMARK-902/);
   assert.match(goals[1]!, /GOALMARK-902/);
   assert.ok(!goals[2]);
-  assert.match(goals[3]!, /GOALMARK-777/);
-  assert.doesNotMatch(goals[3]!, /GOALMARK-902/);
+  assert.ok(!goals[3]);
   assert.ok(!goals[4]);
+  assert.match(goals[5]!, /GOALMARK-777/);
+  assert.doesNotMatch(goals[5]!, /GOALMARK-902/);
+  assert.ok(!goals[6]);
+  assert.ok(!goals[7]);
 });
 test("/goal 未达成时自动续跑，写出完成标记才停止并收尾", async () => {
   const { requests } = await runSteps([
@@ -790,7 +810,9 @@ test("/goal 未达成时自动续跑，写出完成标记才停止并收尾", as
     "处理样本",
     "继续处理",
   ], ["先核对一半。", "核对过半。", "目标已完成：已核对 GOALMARK-902 并给出处。", "后续处理。"]);
-  assert.equal(requests.length, 4);
+  // The kick turn is request 0; two continuations follow, then the two
+  // ordinary steps after completion.
+  assert.equal(requests.length, 5);
   assert.match(JSON.stringify(requests[1]), /自动续跑/);
   const goalText = (r: any): string | undefined => {
     const messages = r.messages;
@@ -810,7 +832,9 @@ test("/goal 连续续跑达到上限后自动暂停", async () => {
     "处理样本",
     "继续处理",
   ], Array.from({ length: 25 }, () => "仍在处理。"));
-  assert.equal(requests.length, 22);
+  // Kick turn + 20 continuations reach the cap and auto-pause, then the
+  // two ordinary steps run without a goal.
+  assert.equal(requests.length, 23);
   assert.match(JSON.stringify(events), /连续续跑 20 次仍未达成/);
   const goalText = (r: any): string | undefined => {
     const messages = r.messages;
@@ -823,15 +847,18 @@ test("/goal 连续续跑达到上限后自动暂停", async () => {
   };
   assert.ok(!goalText(requests.at(-1)!));
 });
-test("/goal pause 停止注入，resume 后恢复注入", async () => {
+test("/goal 上限暂停停止注入，resume 保留已用续跑次数并恢复注入", async () => {
   const { requests } = await runSteps([
     "/goal 核对代号 GOALMARK-902 并给出处",
     "/goal pause",
     "处理样本",
     "/goal resume",
     "完成处理",
-  ], ["普通处理。", "目标已完成：已核对 GOALMARK-902。"]);
-  assert.equal(requests.length, 2);
+  ], ["仍在处理。"]);
+  // Kick turn + 20 continuations reach the cap and auto-pause; the paused
+  // turn carries no goal. Resume preserves attempts=20, so its kick turn
+  // still injects the goal once before the cap pauses it again.
+  assert.equal(requests.length, 24);
   const goalText = (r: any): string | undefined => {
     const messages = r.messages;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -841,8 +868,10 @@ test("/goal pause 停止注入，resume 后恢复注入", async () => {
     }
     return undefined;
   };
-  assert.ok(!goalText(requests[0]));
-  assert.match(goalText(requests[1])!, /GOALMARK-902/);
+  assert.match(goalText(requests[0])!, /GOALMARK-902/);
+  assert.ok(!goalText(requests[21]));
+  assert.match(goalText(requests[22])!, /GOALMARK-902/);
+  assert.ok(!goalText(requests[23]));
 });
 test("结构化核对只改变说明，保留原问题且不泄露答案", () => {
   // GIVEN: A fictional order with one private field.

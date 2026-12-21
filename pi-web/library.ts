@@ -1160,14 +1160,17 @@ export class Library {
     return raw.length > 21500 ? raw.slice(0, 21450) + "\n输出已截短，用编号分段读取" : raw;
   }
 
-  save(root: string, ref: string = "") {
+  save(root: string, ref: string = "", destination?: string) {
     const ids =
       ref === "all" ? Array.from(this.entries.keys()) : ref ? [this.resolve(ref).entry?.id] : this.latest;
     const items = ids.map((id) => id && this.entries.get(id)).filter((e): e is Entry => !!e && !!e.page);
     if (!items.length) throw Error("没有已读取正文，请先打开页面或指定 W 编号");
-    const folder = join(root, new Date().toISOString().replace(/[:.]/g, "-") + "-" + randomUUID().slice(0, 6));
+    // An explicit user destination is the folder itself; otherwise exports
+    // land in a fresh timestamped folder under the configured root.
+    const folder = destination ||
+      join(root, new Date().toISOString().replace(/[:.]/g, "-") + "-" + randomUUID().slice(0, 6));
     mkdirSync(folder, { recursive: true });
-    const save = (name: string, s: string) => writeFileSync(join(folder, name), s, { flag: "wx", mode: 0o600 });
+    const save = (name: string, s: string) => writeFileSync(join(folder, name), s, { flag: destination ? "w" : "wx", mode: 0o600 });
     save(
       "sources.json",
       JSON.stringify(

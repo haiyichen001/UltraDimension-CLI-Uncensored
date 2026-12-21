@@ -20,7 +20,7 @@ UD-Uncensored（简称 UD）是超维方程（UltraDimension）基于 Pi 开发�
 1. 从可信的发布渠道获取对应文件和 SHA256SUMS。Windows 用 `Get-FileHash 文件`，macOS 和 Linux 用 `shasum -a 256 文件` 核对 SHA256。
 2. Windows x64 双击 setup.exe，安装到当前用户目录，重新打开终端。便携版解压后在目录里运行 `.\ud.cmd`。使用 Bash 工具建议安装 Git for Windows。
 3. macOS 或 Linux 选择对应架构的 tar.gz，在空目录解压执行 `./bin/ud`。也可以使用和压缩包放在一起的 install.sh。
-4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-3.28.0.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-3.28.0.tgz -- ud doctor` 临时运行。
+4. 已有 Node.js 24.13 或更高版本可用 `npm install -g --offline --ignore-scripts ./ultradimension-cli-<版本>.tgz`，或 `npm exec --offline --yes --package=./ultradimension-cli-<版本>.tgz -- ud doctor` 临时运行。
 5. 运行 `ud` 开始。已有账号直接进入对话，未登录时按提示粘贴 API Key。密钥以明文存储于个人配置目录的 auth.json，切勿转发该目录。
 6. 用 `ud --resume` 恢复历史，`ud doctor` 检查配置，`ud logout` 注销当前默认服务。默认推理档位为 xhigh。工具权限由 Pi 的信任设置控制。
 
@@ -159,7 +159,7 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 | 模块 | 用法和范围 |
 | --- | --- |
 | pi-hermes-memory | 让 UD 记住、查询、更正或忘记本目录的约定。记忆以明文保存到配置目录下的 `ud/memory`，后续会话会把本目录的部分记忆发给模型。勿保存密钥。`ud_history` 仅返回匹配的会话位置。`--no-session` 不加载或写入记忆。 |
-| pi-subagents | 要求 UD 并行委派 `reviewer` 做只读审查，或用 `/subagents` 查看角色。新配置默认前台执行，子会话会消耗模型用量。 |
+| pi-subagents | 交互与 RPC 会话默认把委派放到后台执行，主会话在整组结算后汇总；用 `ud --ud-foreground` 启动时才前台等待。要求 UD 并行委派 `reviewer` 做只读审查，或用 `/subagents` 查看角色。子会话会消耗模型用量。 |
 | pi-tasks | 计时旁的灰字显示计划还剩几步，窗口过窄时自动隐藏。“本轮结束”仅指当前回复已结束。用 `/tasks` 查看任务，`/tasks detail` 查看验收记录。计划和通过的证据需要模型作语义检查。 |
 | pi-braid | 用 `verify` 复核代码、计划和结论，并检查长文本的重复和偏题。quick 做规则检查，standard 按需请求模型，deep 尝试模型复核。`/ud-suite` 提示重复消息和压缩建议，上下文压缩仍由 Pi 负责。 |
 | pi-deep-research | 配置联网后使用 `/skill:ud-research 研究问题`。由 Pi Web 阅读原文，`research_checkpoint` 按轮次、来源和矛盾提示是否补查。统计依赖调用方提供的数据，不能证明结论属实。 |
@@ -206,7 +206,7 @@ Windows 版 `ud web install` 同时安装开源的 [uiautomation](https://github
 在电脑上运行 `ud mobile`，终端会打印带访问令牌的本机地址。用安卓手机浏览器打开该地址即可对话，建议添加到主屏幕以便像应用一样打开。默认只监听 `127.0.0.1`。
 
 - 安卓模拟器或 USB 连接后，先在电脑执行 `adb reverse tcp:18765 tcp:18765`，再用同一地址打开。端口不同时把两处数字替换为启动时使用的端口。
-- 每条消息在本机当前 Pi 会话中顺序执行，工具调用、错误和回复实时显示。会话、模型、记忆和工具设置与终端里的 UD 相同。令牌只保存在当前页面会话中，链接不要转发给他人；需要交互确认的扩展对话框在手机端会自动取消，避免回合卡住。
+- 手机端是独立的新 Pi 会话，不恢复也不改写终端会话；每条消息在该会话中顺序执行，工具调用、错误和回复实时显示。连接时会载入本机最近会话的只读历史（界面会标注来源），手机端的模型、记忆和工具设置与终端里的 UD 相同。令牌保存在本机浏览器中，链接不要转发给他人；页面上也可以直接输入令牌连接。需要交互确认的扩展对话框在手机端会自动取消，避免回合卡住；斜杠命令执行完会正常结束回合，扩展通知会显示在页面上。
 - 需要局域网其他设备访问时使用 `ud mobile --host 0.0.0.0 --port <端口>`，终端会打印警告。只在可信网络使用，并妥善保管链接；公网直曝前请自行增加反向代理与鉴权。
 - 停止服务按 `Ctrl+C`。页面文件随安装包发布，无需单独安装依赖。
 

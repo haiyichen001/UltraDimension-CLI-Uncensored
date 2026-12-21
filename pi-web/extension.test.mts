@@ -38,7 +38,10 @@ test("Pi Web 事件及权限", async (t) => {
   let active = ["web_search", "web_open", "web_find", "web_research", "docs_lookup"];
   const bus = new Map<string, Function>();
   install({
-    events: { on: (key: string, fn: Function) => bus.set(key, fn) },
+    events: {
+      on: (key: string, fn: Function) => bus.set(key, fn),
+      emit: (key: string, data: unknown) => bus.get(key)?.(data),
+    },
     on: (name: string, fn: Function) => {
       handlers[name] = fn;
     },
@@ -260,13 +263,14 @@ test("Pi Web 事件及权限", async (t) => {
     await start("查看本机文件");
     assert.equal(call("read"), undefined);
   });
-  await t.test("明确禁止联网时本轮工具都不查询", async () => {
+  await t.test("明确禁止联网时网页工具都不查询，本机官方文档仍可用", async () => {
     start("检查代码，不要联网");
     const payload={tools:["edit","web_search","docs_lookup","web_save"]};
-    assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit"]);
-    assert.ok(handlers.tool_call({ toolName: "docs_lookup" }).block);
+    // Offline blocks web access only; the local official-docs corpus is a
+    // read-only local channel and stays available.
+    assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit","docs_lookup"]);
+    assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
     assert.ok(handlers.tool_call({ toolName: "web_search" }).block);
-    await assert.rejects(tools.docs_lookup.execute("x", { topic: "Object.keys" }), /未开放/);
     start("如果不会就上网查");
     assert.equal(handlers.tool_call({ toolName: "docs_lookup" }), undefined);
     assert.deepEqual(handlers.before_provider_request({payload}).tools,["edit","web_search","docs_lookup"]);
@@ -533,7 +537,7 @@ test("Pi Web 事件及权限", async (t) => {
     await commands.web.handler("on", ctx);
     assert.deepEqual(active, original);
   });
-  await t.test("定向查证尊重离线、用户中断和新输入，官方目录未命中转用知识源", async (t) => {
+  await t.test("定向查证离线只查本机索引、尊重用户中断，官方目录未命中不转用知识源", async (t) => {
     const { Knowledge, Catalog } = await import("./knowledge.ts");
     const context = {
       ...ctx,
@@ -557,11 +561,16 @@ test("Pi Web 事件及权限", async (t) => {
     const automatic = t.mock.method(Knowledge.prototype, "automatic", async (reason: string) =>
       reason === "unsure" ? result : undefined,
     );
-    for (const prompt of ["请离线回答 Vue", "不要联网，Vue", "不要查知识库，Vue"]) {
+    // Offline prompts keep the local brain index (local-only inside
+    // Knowledge); only an explicit knowledge ban closes the channel.
+    for (const prompt of ["请离线回答 Vue", "不要联网，Vue"]) {
       await begin(prompt);
-      assert.ok(handlers.tool_call({ toolName: "knowledge_lookup" }).block);
-      await assert.rejects(tools.knowledge_lookup.execute("x", { topic: "Vue" }), /未开放/);
+      assert.equal(handlers.tool_call({ toolName: "knowledge_lookup" }), undefined);
+      assert.equal(await tools.knowledge_lookup.execute("x", { topic: "Vue" }), result);
     }
+    await begin("不要查知识库，Vue");
+    assert.ok(handlers.tool_call({ toolName: "knowledge_lookup" }).block);
+    await assert.rejects(tools.knowledge_lookup.execute("x", { topic: "Vue" }), /未开放/);
     assert.equal(automatic.mock.callCount(), 0);
     await begin("Vue watchEffect 如何用？");
     const observe = t.mock.method(Knowledge.prototype, "observe", () => {});
@@ -578,8 +587,10 @@ test("Pi Web 事件及权限", async (t) => {
     await handlers.turn_end(event, { ...context, hasPendingMessages: () => true });
     assert.equal(automatic.mock.callCount(), 1);
     assert.equal((await handlers.turn_end(event, context)).entries[0].customType, "pi-knowledge");
-    assert.equal(await tools.docs_lookup.execute("x", { topic: "Vue watchEffect" }), result);
-    assert.equal(lookup.mock.callCount(), 1);
+    // A topic outside the official catalog reports no match; it must not
+    // silently widen into community/knowledge sources.
+    await assert.rejects(tools.docs_lookup.execute("x", { topic: "Vue watchEffect" }), /文档目录未命中/);
+    assert.equal(lookup.mock.callCount(), 2);
     assert.equal(handlers.tool_call({ toolName: "edit" }), undefined);
     handlers.tool_call({ toolName: "web_search" });
     assert.equal(handlers.tool_call({ toolName: "knowledge_lookup" }), undefined);
