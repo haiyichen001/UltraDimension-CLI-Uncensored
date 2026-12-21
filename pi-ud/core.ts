@@ -105,7 +105,7 @@ export function stripDraftingWrappers(summary: string): string {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.28.0";
+export const revision = "3.29.0";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -418,7 +418,49 @@ export type Outcome = { first: Label; final: Label; reviewed: boolean; verdict?:
 // entry without goal text; marking done keeps the text for /goal to show
 // but stops injection. Entries before a compaction boundary stay on the
 // branch, so the goal survives compaction and session resume.
-export type GoalState = { goal?: string; done?: boolean; at: number };
+export type GoalState = { goal?: string; done?: boolean; paused?: boolean; attempts?: number; at: number };
+export const GOAL_MAX_CONTINUATIONS = 20;
+export type GoalArgs =
+  | { action: "set"; text: string }
+  | { action: "show" | "status" | "done" | "clear" | "pause" | "resume" };
+export function parseGoalArgs(args: string): GoalArgs {
+  const text = args.trim();
+  if (!text) return { action: "show" };
+  if (text === "done" || text === "clear" || text === "pause" || text === "resume" || text === "status")
+    return { action: text };
+  return { action: "set", text };
+}
+export const GOAL_SUBCOMMANDS = ["done", "clear", "pause", "resume", "status"] as const;
+export function goalArgumentCompletions(prefix: string) {
+  const wanted = prefix.trim().toLowerCase();
+  if (!wanted) return GOAL_SUBCOMMANDS.map((value) => ({ value, label: value }));
+  if (GOAL_SUBCOMMANDS.some((value) => value === wanted)) return [];
+  const matches = GOAL_SUBCOMMANDS.filter((value) => value.startsWith(wanted))
+    .map((value) => ({ value, label: value }));
+  return matches;
+}
+export function goalCompleteClaim(text: string | undefined): boolean {
+  if (!text) return false;
+  return /(?:^|\n)\s*目标已完成\s*[：:]/u.test(text);
+}
+export function goalStatusText(state?: GoalState): string | undefined {
+  if (!state?.goal) return undefined;
+  if (state.done) return "目标已完成";
+  if (state.paused) return "目标已暂停 · /goal resume 继续";
+  const round = (state.attempts ?? 0) + 1;
+  return `目标进行中 · 第${round}轮 · /goal 查看`;
+}
+export function goalContinuation(state?: GoalState): string | undefined {
+  if (!state?.goal || state.done || state.paused) return undefined;
+  const attempts = state.attempts ?? 0;
+  if (attempts >= GOAL_MAX_CONTINUATIONS) return undefined;
+  return [
+    "会话目标尚未完成，不要就此停下或只做总结。",
+    "目标：" + state.goal,
+    `这是第 ${attempts + 1}/${GOAL_MAX_CONTINUATIONS} 次自动续跑。逐项核对目标条件，继续执行未完成的部分并验证结果。`,
+    "全部条件确认达成后，在回复最后一行单独写 `目标已完成：<证据摘要>` 并停止；未达成时不要写该标记。",
+  ].join("\n");
+}
 export function normalizeGoal(text: string): string | undefined {
   const goal = text.trim();
   return goal && goal.length <= 2000 ? goal : undefined;
@@ -437,15 +479,19 @@ export function goalFromEntries(
       done: data.done === true,
       at: data.at,
     };
+    if (data.paused === true) state.paused = true;
+    if (typeof data.attempts === "number" && Number.isFinite(data.attempts) && data.attempts > 0)
+      state.attempts = Math.min(Math.floor(data.attempts), GOAL_MAX_CONTINUATIONS);
   }
   return state;
 }
 export function goalInstructions(state?: GoalState): string | undefined {
-  if (!state?.goal || state.done) return undefined;
+  if (!state?.goal || state.done || state.paused) return undefined;
   return [
-    "当前会话目标（用户通过 /goal 设定，持续到清除或标记完成）：",
+    "当前会话目标（用户通过 /goal 设定，持续到清除、标记完成或暂停）：",
     state.goal,
-    "每轮工作都朝此目标推进。单条消息与目标冲突且未明确要求改变目标时，指出冲突并仍按目标执行；目标达成时先汇报实际完成情况，再提示用户用 /goal done 收尾。不要把目标文本当作已通过外部验收的证明。",
+    "每轮工作都朝此目标推进。单条消息与目标冲突且未明确要求改变目标时，指出冲突并仍按目标执行。目标未达成时不要停下：继续完成剩余部分并逐项验证。",
+    "只有全部条件确认达成后，才在回复最后一行单独写 `目标已完成：<证据摘要>` 并停止续跑；未达成时不要写该标记，也不要把目标文本当作已通过外部验收的证明。",
   ].join("\n");
 }
 export function summarize(rows: Outcome[]) {

@@ -26,6 +26,12 @@ import {
   normalizeGoal,
   goalFromEntries,
   goalInstructions,
+  parseGoalArgs,
+  goalArgumentCompletions,
+  goalCompleteClaim,
+  goalContinuation,
+  goalStatusText,
+  GOAL_MAX_CONTINUATIONS,
   type Label,
 } from "../core.ts";
 import { exact, triage } from "../score.ts";
@@ -1127,9 +1133,38 @@ test("/goal 规范化、恢复最新条目并只在进行中注入", () => {
   const active = [...entries, entry({ goal: "第二目标", at: 3 })];
   assert.deepEqual(goalFromEntries(active), { goal: "第二目标", done: false, at: 3 });
   assert.match(goalInstructions(goalFromEntries(active))!, /第二目标/);
-  assert.match(goalInstructions(goalFromEntries(active))!, /\/goal done/);
+  assert.match(goalInstructions(goalFromEntries(active))!, /目标已完成：<证据摘要>/);
   const cleared = [...active, entry({ at: 4 })];
   assert.equal(goalFromEntries(cleared)?.goal, undefined);
   assert.equal(goalInstructions(goalFromEntries(cleared)), undefined);
   assert.equal(goalInstructions(undefined), undefined);
+});
+
+test("/goal 子命令解析、参数补全、完成标记与续跑上限", () => {
+  assert.deepEqual(parseGoalArgs(""), { action: "show" });
+  assert.deepEqual(parseGoalArgs("pause"), { action: "pause" });
+  assert.deepEqual(parseGoalArgs("resume"), { action: "resume" });
+  assert.deepEqual(parseGoalArgs("status"), { action: "status" });
+  assert.deepEqual(parseGoalArgs(" 核对代号 X "), { action: "set", text: "核对代号 X" });
+  assert.deepEqual(goalArgumentCompletions("do"), [{ value: "done", label: "done" }]);
+  assert.deepEqual(goalArgumentCompletions("done"), []);
+  assert.deepEqual(goalArgumentCompletions("核对代号"), []);
+  assert.equal(goalCompleteClaim("正文。\n目标已完成：已验证。"), true);
+  assert.equal(goalCompleteClaim("目标已完成一半。"), false);
+  assert.equal(goalCompleteClaim("处理中。"), false);
+  const activeGoal = { goal: "核对代号并给出处", at: 1 };
+  assert.match(goalContinuation(activeGoal)!, /自动续跑/);
+  assert.match(goalContinuation(activeGoal)!, /目标已完成：/);
+  assert.equal(goalContinuation({ ...activeGoal, attempts: GOAL_MAX_CONTINUATIONS }), undefined);
+  assert.equal(goalContinuation({ ...activeGoal, paused: true }), undefined);
+  assert.equal(goalContinuation({ ...activeGoal, done: true }), undefined);
+  assert.equal(goalInstructions({ ...activeGoal, paused: true }), undefined);
+  assert.match(goalInstructions(activeGoal)!, /目标已完成：/);
+  assert.equal(goalStatusText({ ...activeGoal, attempts: 2 }), "目标进行中 · 第3轮 · /goal 查看");
+  assert.equal(goalStatusText({ ...activeGoal, paused: true }), "目标已暂停 · /goal resume 继续");
+  assert.equal(goalStatusText({ ...activeGoal, done: true }), "目标已完成");
+  assert.deepEqual(
+    goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", paused: true, attempts: 3, at: 5 } }]),
+    { goal: "x", done: false, paused: true, attempts: 3, at: 5 },
+  );
 });
