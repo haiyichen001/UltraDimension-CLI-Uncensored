@@ -5,7 +5,17 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { agent, app, pkg } from "./profile.mjs";
-import { visibleText } from "../assets/extensions/ultradimension/runtime.mjs";
+
+// Visible prose excludes drafting scaffolding a model may leak into text
+// blocks. Kept local instead of importing the built ultradimension
+// runtime so this module also loads from an unbuilt source checkout.
+function visibleText(raw) {
+  return String(raw ?? "")
+    .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "")
+    .replace(/<analysis>[\s\S]*?<\/analysis>/gi, "")
+    .replace(/<\/?(?:think|thinking|analysis)>/gi, "")
+    .trim();
+}
 
 // UD 手机端: a loopback-first web client for the Pi RPC session running on
 // this machine. The phone browser only renders messages and tool activity;
