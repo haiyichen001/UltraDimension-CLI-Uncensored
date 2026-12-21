@@ -7,8 +7,9 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { appendFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, existsSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { spawn } from "node:child_process";
@@ -51,7 +52,12 @@ import {
   goalStatusText,
   parseGoalArgs,
   GOAL_MAX_CONTINUATIONS,
+  isNewerVersion,
   normalizeGoal,
+  resolveCachedRelease,
+  syncCachedAssets,
+  updateStampDue,
+  updatesRootDir,
   sanitizeHiddenUnicodeValue,
   stripDraftingWrappers,
   summarize,
@@ -228,6 +234,48 @@ export default async function init(pi: ExtensionAPI) {
     ctx.ui.setWidget("ud-goal", goalText ? [`会话${goalText}${snippet ? "：" + snippet : ""}`] : undefined,
       { placement: "aboveEditor" });
   };
+  // Direct `pi` launches never pass through the UD launcher, so the
+  // extension itself syncs any verified cached release and schedules the
+  // same due-throttled background check on interactive session start.
+  const maybeUpdate = (ctx: ExtensionContext) => {
+    try {
+      if (ctx.mode !== "tui" || !active(ctx) || pi.getFlag("ud-eval")) return;
+      const agentDir = getAgentDir();
+      const homeDir = process.env.UD_HOME && isAbsolute(process.env.UD_HOME)
+        ? process.env.UD_HOME : dirname(agentDir);
+      const rootDir = updatesRootDir(homeDir);
+      let cached: { version: string; dir: string } | undefined;
+      try {
+        const pointer = JSON.parse(readFileSync(join(rootDir, "current.json"), "utf8"));
+        cached = resolveCachedRelease(rootDir, pointer) ?? resolveCachedRelease(rootDir, pointer?.previous);
+      } catch { /* No verified cache yet; the launcher path remains available. */ }
+      if (cached && isNewerVersion(cached.version, revision)) syncCachedAssets(cached.dir, agentDir);
+      if (process.env.UD_AUTO_UPDATE === "0" || process.env.PI_OFFLINE === "1" ||
+          process.env.CI || process.env.PI_SUBAGENT_CHILD === "1") return;
+      const stampFile = join(rootDir, "last-check");
+      let stamp: string | undefined, ageMs = Number.POSITIVE_INFINITY;
+      try {
+        stamp = readFileSync(stampFile, "utf8").trim();
+        ageMs = Date.now() - statSync(stampFile).mtimeMs;
+      } catch { /* Missing stamp means the first check is due. */ }
+      if (!updateStampDue(stamp, ageMs)) return;
+      const here = dirname(fileURLToPath(import.meta.url));
+      const candidates = [
+        join(here, "..", "cli", "lib", "update-once.mjs"),
+        join(here, "..", "..", "..", "lib", "update-once.mjs"),
+        ...(cached ? [join(cached.dir, "package", "lib", "update-once.mjs")] : []),
+      ];
+      const script = candidates.find(file => existsSync(file));
+      if (!script) return;
+      const child = spawn(process.execPath, [script], {
+        detached: true, stdio: "ignore", windowsHide: true,
+        cwd: existsSync(homeDir) ? homeDir : undefined,
+        env: { ...process.env, UD_HOME: homeDir, UD_DEV_UPDATE: "1", NODE_OPTIONS: "" },
+      });
+      child.on("error", () => {});
+      child.unref();
+    } catch { /* Update checks must never block a session. */ }
+  };
   pi.registerFlag("ud-profile", {
     type: "string",
     description: "UD 任务模式 auto / common / extract / qa / document / report / code / off",
@@ -334,6 +382,7 @@ export default async function init(pi: ExtensionAPI) {
     });
     if (ctx.mode === "tui") ctx.ui.setStatus("ud-version", "UD v" + revision);
     status(ctx);
+    maybeUpdate(ctx);
   });
   pi.on("session_shutdown", () => {
     removeFatalHook?.();

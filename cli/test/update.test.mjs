@@ -8,7 +8,7 @@ import {rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {archiveName, newer, stable} from "../lib/releases.mjs";
-import {distributed, eligible, devRevision, syncDevCache} from "../lib/auto-update.mjs";
+import {distributed, eligible, updateAllowed, devRevision, syncDevCache} from "../lib/auto-update.mjs";
 import {app, pkg} from "../lib/profile.mjs";
 
 test("stable release ordering, native archives and update eligibility",()=>{
@@ -21,13 +21,15 @@ test("stable release ordering, native archives and update eligibility",()=>{
   assert.throws(()=>archiveName("1.2.3","linux","ia32"));
   assert.ok(!distributed(app));
   assert.ok(distributed(join("node_modules","@ultradimension","cli")));
-  for (const args of [[],["--resume"],["-c"],["--model","example"]]) assert.ok(eligible(args,{},true));
-  assert.ok(!eligible(["--model","example","--offline"],{},true));
-  for (const env of [{CI:"1"},{UD_AUTO_UPDATE:"0"},{PI_OFFLINE:"1"},{PI_SUBAGENT_CHILD:"1"}])
-    assert.ok(!eligible([],env,true));
+  for (const args of [[],["--resume"],["-c"],["--model","example"]]) assert.ok(eligible(args,{}));
+  assert.ok(!eligible(["--model","example","--offline"],{}));
+  assert.ok(updateAllowed({}));
+  for (const env of [{CI:"1"},{UD_AUTO_UPDATE:"0"},{PI_OFFLINE:"1"},{PI_SUBAGENT_CHILD:"1"}]) {
+    assert.ok(!eligible([],env));
+    assert.ok(!updateAllowed(env));
+  }
   for (const a of ["--help","--version","-p","--offline","--mode","doctor","update"])
-    assert.ok(!eligible([a],{},true));
-  assert.ok(!eligible([],{},false));
+    assert.ok(!eligible([a],{}));
 });
 
 const version = "99.2.0";
