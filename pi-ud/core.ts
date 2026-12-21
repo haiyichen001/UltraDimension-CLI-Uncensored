@@ -108,7 +108,7 @@ export function stripDraftingWrappers(summary: string): string {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.30.0";
+export const revision = "3.31.0";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -543,7 +543,7 @@ export function syncCachedAssets(cachedDir: string, agentDir: string,
       "backups", new Date().toISOString().replace(/[:.]/g, "-"))): boolean {
   const assets = join(cachedDir, "package", "assets");
   let changed = false;
-  for (const name of ["extensions/ultradimension", "extensions/ud-suite", "ud"]) {
+  for (const name of ["extensions/ultradimension", "extensions/ud-suite", "extensions/pi-web", "ud"]) {
     const source = join(assets, ...name.split("/"));
     if (!existsSync(source)) continue;
     for (const file of walkAssetFiles(source)) {

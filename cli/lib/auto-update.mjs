@@ -69,7 +69,7 @@ export function syncDevCache(cachedDir, agentDir=agent,
     backupRoot=join(root,"backups",new Date().toISOString().replace(/[:.]/g,"-"))) {
   const assets = join(cachedDir,"package","assets");
   let changed = false;
-  for (const name of ["extensions/ultradimension","extensions/ud-suite","ud"]) {
+  for (const name of ["extensions/ultradimension","extensions/ud-suite","extensions/pi-web","ud"]) {
     const source = join(assets,...name.split("/"));
     if (!existsSync(source)) continue;
     for (const file of walk(source)) {
