@@ -224,8 +224,17 @@ export async function upgrade({background=false,check=false,dev=false}={}) {
   } finally { unlinkSync(lock); }
 }
 
-export function eligible(args, env=process.env, tty=process.stdin.isTTY && process.stdout.isTTY) {
-  if (!tty || env.UD_AUTO_UPDATE==="0" || env.PI_OFFLINE==="1" || env.CI || env.PI_SUBAGENT_CHILD==="1") return false;
+export function updateAllowed(env=process.env) {
+  return env.UD_AUTO_UPDATE!=="0" && env.PI_OFFLINE!=="1" && !env.CI &&
+    env.PI_SUBAGENT_CHILD!=="1";
+}
+
+export function eligible(args, env=process.env) {
+  // A terminal is deliberately not required: GUI shortcuts have no TTY on
+  // stdin, and the check itself is due-throttled, locked and detached.
+  // Scripted invocations are already excluded by the argument rules and
+  // the environment guards above.
+  if (!updateAllowed(env)) return false;
   if (args.some(arg=>/^(?:--offline|--help|-h|--version|-v|--mode|--print|-p|--ud-eval|--no-session|--list-models)(?:=|$)/.test(arg))) return false;
   return !args.length || /^(?:--resume|-r|--continue|-c|--model|--thinking|--ud-foreground)(?:=|$)/.test(args[0]);
 }
@@ -245,7 +254,10 @@ function schedule(dev=false) {
 
 export function devLaunch(args, agentDir=agent) {
   const synced = applyDevCache(agentDir);
-  if (eligible(args)) schedule(true);
+  // The dev launcher (refresh.mjs) only reaches this point for interactive
+  // session launches, so the TTY and first-argument gates that guard the
+  // distributed entry would only suppress legitimate checks here.
+  if (updateAllowed()) schedule(true);
   return synced;
 }
 

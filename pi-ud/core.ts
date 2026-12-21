@@ -1,4 +1,7 @@
 import { networkInterfaces } from "node:os";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import type { Verdict } from "./moderation-signals.ts";
 
 // URL.hostname encloses IPv6 addresses in brackets.
@@ -105,7 +108,7 @@ export function stripDraftingWrappers(summary: string): string {
 
 export const provider = "ud-a100";
 export const repositoryUrl = "https://github.com/haiyichen001/UltraDimension-CLI-Uncensored";
-export const revision = "3.29.0";
+export const revision = "3.30.0";
 export function identityPrompt(tools: readonly string[]): string {
   const enabled = (...names: string[]) => names.some((name) => tools.includes(name)) ? "已启用" : "未启用";
   const capabilities = [
@@ -493,6 +496,76 @@ export function goalInstructions(state?: GoalState): string | undefined {
     "每轮工作都朝此目标推进。单条消息与目标冲突且未明确要求改变目标时，指出冲突并仍按目标执行。目标未达成时不要停下：继续完成剩余部分并逐项验证。",
     "只有全部条件确认达成后，才在回复最后一行单独写 `目标已完成：<证据摘要>` 并停止续跑；未达成时不要写该标记，也不要把目标文本当作已通过外部验收的证明。",
   ].join("\n");
+}
+// Auto-update cache helpers. The stamp format ("ok" after a successful
+// check, anything else after a failed one), the directory naming and the
+// asset sync below mirror cli/lib/auto-update.mjs so the launcher and the
+// in-session extension hook can share one cache without drift in format.
+const STABLE_VERSION = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
+export function isNewerVersion(version: unknown, installed: unknown): boolean {
+  if (typeof version !== "string" || typeof installed !== "string" ||
+      !STABLE_VERSION.test(version) || !STABLE_VERSION.test(installed)) return false;
+  const local = installed.split(".").map(Number);
+  for (const [i, n] of version.split(".").map(Number).entries())
+    if (n !== local[i]) return n > local[i];
+  return false;
+}
+export function updatesRootDir(home: string): string {
+  return join(home, "updates", process.platform + "-" + process.arch);
+}
+export function updateStampDue(stamp: string | undefined, ageMs: number): boolean {
+  if (stamp === undefined || ageMs < 0) return true;
+  return ageMs >= (stamp === "ok" ? 3600000 : 300000);
+}
+export function resolveCachedRelease(root: string,
+    candidate: { version?: unknown; id?: unknown } | undefined | null): { version: string; dir: string } | undefined {
+  try {
+    const version = candidate?.version, id = candidate?.id;
+    if (typeof version !== "string" || !STABLE_VERSION.test(version) ||
+        typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id)) return undefined;
+    const dir = join(root, version + "-" + id);
+    if (!lstatSync(dir).isDirectory() || !existsSync(join(dir, "package", "assets"))) return undefined;
+    return { version, dir };
+  } catch { return undefined; }
+}
+function walkAssetFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) walkAssetFiles(file, out); else out.push(file);
+  }
+  return out;
+}
+// Port of syncDevCache in cli/lib/auto-update.mjs, kept format-compatible:
+// back up replaced files, write atomically, and never follow pointers that
+// contain paths. The extension copy cannot import cli/lib at runtime.
+export function syncCachedAssets(cachedDir: string, agentDir: string,
+    backupRoot = join(dirname(agentDir), "updates", process.platform + "-" + process.arch,
+      "backups", new Date().toISOString().replace(/[:.]/g, "-"))): boolean {
+  const assets = join(cachedDir, "package", "assets");
+  let changed = false;
+  for (const name of ["extensions/ultradimension", "extensions/ud-suite", "ud"]) {
+    const source = join(assets, ...name.split("/"));
+    if (!existsSync(source)) continue;
+    for (const file of walkAssetFiles(source)) {
+      const rel = relative(source, file);
+      const dest = join(agentDir, ...name.split("/"), rel);
+      const data = readFileSync(file);
+      if (existsSync(dest) && readFileSync(dest).equals(data)) continue;
+      if (existsSync(dest)) {
+        const backup = join(backupRoot, ...name.split("/"), rel);
+        mkdirSync(dirname(backup), { recursive: true });
+        writeFileSync(backup, readFileSync(dest));
+      }
+      mkdirSync(dirname(dest), { recursive: true });
+      const tmp = dest + "." + randomUUID();
+      try {
+        writeFileSync(tmp, data, { flag: "wx", mode: 0o600 });
+        renameSync(tmp, dest);
+      } finally { if (existsSync(tmp)) unlinkSync(tmp); }
+      changed = true;
+    }
+  }
+  return changed;
 }
 export function summarize(rows: Outcome[]) {
   const count = (label: Label) => rows.filter((r) => r.final === label).length;

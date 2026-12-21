@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { networkInterfaces } from "node:os";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { networkInterfaces, tmpdir } from "node:os";
 import {
   provider,
   isUdModel,
@@ -32,6 +34,11 @@ import {
   goalContinuation,
   goalStatusText,
   GOAL_MAX_CONTINUATIONS,
+  isNewerVersion,
+  resolveCachedRelease,
+  syncCachedAssets,
+  updateStampDue,
+  updatesRootDir,
   type Label,
 } from "../core.ts";
 import { exact, triage } from "../score.ts";
@@ -1167,4 +1174,46 @@ test("/goal 子命令解析、参数补全、完成标记与续跑上限", () =>
     goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", paused: true, attempts: 3, at: 5 } }]),
     { goal: "x", done: false, paused: true, attempts: 3, at: 5 },
   );
+});
+
+test("auto-update cache helpers resolve releases, honor stamp windows and sync assets", () => {
+  assert.ok(isNewerVersion("3.100.1", "3.99.9"));
+  assert.ok(!isNewerVersion("3.99.9", "3.100.1"));
+  assert.ok(!isNewerVersion("3.2.1-beta", "1.0.0"));
+  assert.ok(!isNewerVersion("1.2.3", "1.2.3"));
+  assert.ok(!isNewerVersion(undefined, "1.2.3"));
+  assert.equal(updatesRootDir("/home/test"), join("/home/test", "updates", process.platform + "-" + process.arch));
+  assert.ok(updateStampDue(undefined, 0));
+  assert.ok(updateStampDue("ok", -1));
+  assert.ok(!updateStampDue("ok", 1800000));
+  assert.ok(updateStampDue("ok", 3600000));
+  assert.ok(!updateStampDue("", 240000));
+  assert.ok(updateStampDue("", 300000));
+  const root = mkdtempSync(join(tmpdir(), "ud-cache-"));
+  try {
+    const id = "123e4567-e89b-12d3-a456-426614174000";
+    const updatesRoot = join(root, "updates", process.platform + "-" + process.arch);
+    const cachedDir = join(updatesRoot, "9.9.9-" + id);
+    const srcCore = join(cachedDir, "package", "assets", "extensions", "ultradimension", "core.ts");
+    mkdirSync(dirname(srcCore), { recursive: true });
+    mkdirSync(join(cachedDir, "package", "assets", "extensions", "ud-suite"), { recursive: true });
+    writeFileSync(srcCore, 'export const revision = "9.9.9";\nNEW\n');
+    writeFileSync(join(cachedDir, "package", "assets", "extensions", "ud-suite", "index.ts"), "suite\n");
+    assert.deepEqual(resolveCachedRelease(updatesRoot, { version: "9.9.9", id }), { version: "9.9.9", dir: cachedDir });
+    assert.equal(resolveCachedRelease(updatesRoot, { version: "9.9.9", id: "../outside" }), undefined);
+    assert.equal(resolveCachedRelease(updatesRoot, { version: "9.9", id }), undefined);
+    assert.equal(resolveCachedRelease(updatesRoot, null), undefined);
+    const agentDir = join(root, "agent");
+    const destCore = join(agentDir, "extensions", "ultradimension", "core.ts");
+    mkdirSync(dirname(destCore), { recursive: true });
+    writeFileSync(destCore, 'export const revision = "1.0.0";\nOLD\n');
+    const backupRoot = join(root, "backup");
+    assert.equal(syncCachedAssets(cachedDir, agentDir, backupRoot), true);
+    assert.match(readFileSync(destCore, "utf8"), /9\.9\.9/);
+    assert.equal(readFileSync(join(agentDir, "extensions", "ud-suite", "index.ts"), "utf8"), "suite\n");
+    assert.match(readFileSync(join(backupRoot, "extensions", "ultradimension", "core.ts"), "utf8"), /OLD/);
+    assert.equal(syncCachedAssets(cachedDir, agentDir, backupRoot), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
