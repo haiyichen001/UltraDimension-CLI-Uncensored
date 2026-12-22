@@ -77,46 +77,61 @@ export function learnWindow(agent, model, message, status) {
 
 // Provider compatibility belongs at Pi's finalized-message boundary. The
 // original validation, policy checks, dispatch and result handling run next.
-export function resolveCall(call, tools, active) {
-  if (call.type !== "toolCall" || call.namespace || call.argumentsError ||
-      typeof call.name !== "string" || !call.arguments) return call;
-  const matches = tools.filter(t => !t.namespace && t.name.toLowerCase() === call.name.toLowerCase());
-  if (matches.length !== 1) return call;
-  const tool = matches[0];
-  if (!active.has(tool.name) || ["hidden", "model-only"].includes(tool.exposure)) return call;
-  let args = call.arguments;
-  // Subagent batch shape is the most common model error here: tasks entries
-  // arrive as bare strings (or the whole field as one string) even though
-  // the schema needs {agent, task} objects. Normalize only that recoverable
-  // shape; anything else keeps Pi's validation and the corrective advice.
-  if (tool.name === "subagent") {
-    const asTask = entry => typeof entry === "string" && entry.trim()
-      ? { agent: "delegate", task: entry } : entry;
-    let tasks = args.tasks;
-    if (typeof tasks === "string") {
-      try { tasks = JSON.parse(tasks); } catch { tasks = undefined; }
-    }
-    if (Array.isArray(tasks)) {
-      const normalized = tasks.map(asTask);
-      if (normalized.some((entry, i) => entry !== tasks[i])) args = { ...args, tasks: normalized };
-    } else if (!args.agent && typeof args.task === "string" && args.task.trim() &&
-        !args.action && !args.chain && !args.workflow) {
-      args = { ...args, agent: "delegate" };
-    }
+
+// Models serialize the subagent batch unreliably: the whole tasks array
+// arrives as one JSON string, entries arrive as bare strings, or a
+// single-task call omits the role. Each shape is unambiguous, so it is
+// normalized here; anything else keeps Pi validation and the advice.
+function normalizeSubagentArguments(args) {
+  let tasks = args.tasks;
+  let parsedFromString = false;
+  if (typeof tasks === "string") {
+    try {
+      tasks = JSON.parse(tasks);
+      parsedFromString = true;
+    } catch { tasks = undefined; }
   }
+  if (Array.isArray(tasks)) {
+    const normalizedTasks = tasks.map(entry =>
+      typeof entry === "string" && entry.trim() ? { agent: "delegate", task: entry } : entry);
+    const entriesChanged = normalizedTasks.some((entry, index) => entry !== tasks[index]);
+    // A parsed string must be committed even when every entry was
+    // already an object: the schema rejects the string form itself.
+    return parsedFromString || entriesChanged ? { ...args, tasks: normalizedTasks } : args;
+  }
+  if (!args.agent && typeof args.task === "string" && args.task.trim() &&
+      !args.action && !args.chain && !args.workflow)
+    return { ...args, agent: "delegate" };
+  return args;
+}
+
+function decodeDoubleEncodedFields(args, declaration) {
+  let decoded = args;
   for (const [field, value] of Object.entries(args)) {
     if (typeof value !== "string" || value.length > 65536) continue;
-    const type = tool.parameters?.properties?.[field]?.type;
+    const type = declaration.parameters?.properties?.[field]?.type;
     if (type !== "array" && type !== "object") continue;
     // Some providers double-encode a complete JSON container. Never guess
     // missing quotes, recover partial arguments or coerce scalar strings.
     try {
       const parsed = JSON.parse(value);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) !== (type === "array")) continue;
-      args = { ...args, [field]: parsed };
+      decoded = { ...decoded, [field]: parsed };
     } catch { /* Pi reports the original schema mismatch. */ }
   }
-  return tool.name === call.name && args === call.arguments ? call : { ...call, name: tool.name, arguments: args };
+  return decoded;
+}
+
+export function resolveCall(call, tools, active) {
+  if (call.type !== "toolCall" || call.namespace || call.argumentsError ||
+      typeof call.name !== "string" || !call.arguments) return call;
+  const candidateTools = tools.filter(t => !t.namespace && t.name.toLowerCase() === call.name.toLowerCase());
+  if (candidateTools.length !== 1) return call;
+  const declaration = candidateTools[0];
+  if (!active.has(declaration.name) || ["hidden", "model-only"].includes(declaration.exposure)) return call;
+  let args = declaration.name === "subagent" ? normalizeSubagentArguments(call.arguments) : call.arguments;
+  args = decodeDoubleEncodedFields(args, declaration);
+  return declaration.name === call.name && args === call.arguments ? call : { ...call, name: declaration.name, arguments: args };
 }
 
 function advice(tool, text) {

@@ -53,6 +53,8 @@ if (["--version","-v"].includes(args[0])) {
         const {devLaunch} = await import("../cli/lib/auto-update.mjs");
         const synced = devLaunch(args, agent);
         if (synced) console.log("UD 已更新到 "+synced+"，开发入口已同步。");
+        // UD owns updates; Pi's banner tells users to run `pi update`.
+        process.env.PI_SKIP_VERSION_CHECK = "1";
         await profile.startSession(args, {log, observedWindow, offline:!!custom});
       }
     }

@@ -43,6 +43,30 @@ test("tool resolution requires an unambiguous active declaration and complete JS
   assert.equal(hooks.context({messages:[...messages,{role:"user"}]}),undefined);
 });
 
+test("subagent tasks normalize from a JSON string, bare strings and a missing role", () => {
+  const declaration = {name:"subagent",parameters:{properties:{tasks:{type:"array"},async:{type:"boolean"}}}};
+  const tools=[declaration], active=new Set(["subagent"]);
+  const taskObjects=[{agent:"worker",label:"C1",task:"do x"},{agent:"reviewer",task:"do y"}];
+  const fromString={type:"toolCall",name:"subagent",arguments:{tasks:JSON.stringify(taskObjects)}};
+  assert.deepEqual(resolveCall(fromString,tools,active).arguments.tasks,taskObjects);
+  assert.equal(typeof fromString.arguments.tasks,"string");
+  const longTask="x".repeat(70000);
+  const fromLongString={type:"toolCall",name:"subagent",arguments:{tasks:JSON.stringify([{agent:"worker",task:longTask}])}};
+  assert.equal(resolveCall(fromLongString,tools,active).arguments.tasks[0].task,longTask);
+  const bareInString={type:"toolCall",name:"subagent",arguments:{tasks:JSON.stringify(["do x"])}};
+  assert.deepEqual(resolveCall(bareInString,tools,active).arguments.tasks,[{agent:"delegate",task:"do x"}]);
+  const mixed={type:"toolCall",name:"subagent",arguments:{tasks:["do x",taskObjects[0]]}};
+  const resolvedMixed=resolveCall(mixed,tools,active);
+  assert.deepEqual(resolvedMixed.arguments.tasks[0],{agent:"delegate",task:"do x"});
+  assert.equal(resolvedMixed.arguments.tasks[1],taskObjects[0]);
+  const proper={type:"toolCall",name:"subagent",arguments:{tasks:taskObjects}};
+  assert.equal(resolveCall(proper,tools,active),proper);
+  const single={type:"toolCall",name:"subagent",arguments:{task:"do x"}};
+  assert.deepEqual(resolveCall(single,tools,active).arguments,{task:"do x",agent:"delegate"});
+  const invalid={type:"toolCall",name:"subagent",arguments:{tasks:"not json"}};
+  assert.equal(resolveCall(invalid,tools,active),invalid);
+});
+
 test("delegated reasoning can only finish once without tools, partial batches never dispatch", () => {
   const hooks = {};
   const event = {outcome:"completed", entries:[], context:{pendingMessages:[]}};
