@@ -4,8 +4,9 @@
 //   node test/mobile.e2e.mjs
 // It logs a scratch profile in through the mock transport, starts the real
 // `ud mobile` server, then drives the page in Chromium with Pixel device
-// emulation (touch + mobile viewport) and a desktop viewport, sending a
-// prompt and waiting for the mock reply. Screenshots land in
+// emulation (touch + mobile viewport) and a desktop viewport: token entry,
+// a prompt with a tool call, a slash command, an oversized prompt and a
+// reload restoring read-only history. Screenshots land in
 // <tmp>/ud-mobile-e2e/ for visual inspection.
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -45,7 +46,7 @@ if (login.status !== 0) throw Error("login failed: " + (login.stderr || "") + (l
 const server = spawn(node, [entry, "mobile", "--port", String(port), "--host", "127.0.0.1"], {
   cwd: home, windowsHide: true,
   env: { ...baseEnv, NODE_OPTIONS: "--import=" + transport,
-    UD_TEST_ACTIONS: JSON.stringify(Array(30).fill("UD_MOBILE_OK")), UD_TEST_TRACE: traceFile },
+    UD_TEST_ACTIONS: JSON.stringify([["bash", { command: "echo mobile-audit" }], ...Array(30).fill("UD_MOBILE_OK")]), UD_TEST_TRACE: traceFile },
 });
 let serverLog = "";
 server.stdout.on("data", (chunk) => { serverLog += chunk; });
@@ -73,17 +74,48 @@ try {
   browser = await chromium.launch({ headless: true, ...(exeOverride ? { executablePath: exeOverride } : {}) });
 
   // Round 1a: virtual Android device (Pixel, touch enabled).
+  // Scenario 1: without a token the form shows and input stays disabled;
+  // entering the token connects.
+  const token = new URL(url).searchParams.get("t");
+  const baseUrl = url.split("?")[0];
   const mobileContext = await browser.newContext({ ...devices["Pixel 7"], hasTouch: true });
   const mobilePage = await mobileContext.newPage();
-  await mobilePage.goto(url, { waitUntil: "domcontentloaded" });
+  await mobilePage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+  await mobilePage.waitForFunction(
+    () => document.getElementById("tokenForm")?.hidden === false, null, { timeout: 15000 });
+  await mobilePage.waitForFunction(
+    () => document.getElementById("input")?.disabled === true, null, { timeout: 15000 });
+  await mobilePage.fill("#tokenInput", token);
+  await mobilePage.tap("#tokenSave");
   await mobilePage.waitForFunction(
     () => document.getElementById("statusText")?.textContent.includes("已连接"), null, { timeout: 15000 });
+  // Scenario 2: a prompt whose reply runs a tool shows the reply and chip.
   await mobilePage.fill("#input", "请回复确认标记");
   await mobilePage.tap("#send");
   await mobilePage.waitForFunction(
     () => document.getElementById("messages")?.textContent.includes("UD_MOBILE_OK"), null, { timeout: 90000 });
+  await mobilePage.waitForFunction(
+    () => document.querySelector(".tool-chip")?.textContent.includes("bash 完成"), null, { timeout: 15000 });
   const mobileShot = join(shots, "mobile.png");
   await mobilePage.screenshot({ path: mobileShot });
+  // Scenario 3: a slash command settles the turn instead of hanging the composer.
+  await mobilePage.fill("#input", "/ud");
+  await mobilePage.tap("#send");
+  await mobilePage.waitForFunction(
+    () => !document.getElementById("send")?.disabled, null, { timeout: 20000 });
+  // Scenario 4: an oversized prompt is rejected and its bubble marked failed.
+  await mobilePage.fill("#input", "x".repeat(20001));
+  await mobilePage.tap("#send");
+  await mobilePage.waitForFunction(
+    () => document.querySelector(".row.user.failed")?.textContent.includes("发送失败"), null, { timeout: 20000 });
+  // Scenario 5: reload restores the token and renders read-only history.
+  await mobilePage.reload({ waitUntil: "domcontentloaded" });
+  await mobilePage.waitForFunction(
+    () => document.getElementById("statusText")?.textContent.includes("已连接"), null, { timeout: 15000 });
+  await mobilePage.waitForFunction(
+    () => document.getElementById("messages")?.textContent.includes("本机最近会话"), null, { timeout: 20000 });
+  await mobilePage.waitForFunction(
+    () => document.getElementById("messages")?.textContent.includes("UD_MOBILE_OK"), null, { timeout: 20000 });
   await mobileContext.close();
 
   // Round 1b: desktop viewport for layout comparison.
@@ -95,7 +127,7 @@ try {
   await desktopPage.fill("#input", "请回复确认标记");
   await desktopPage.click("#send");
   await desktopPage.waitForFunction(
-    () => document.getElementById("messages")?.textContent.includes("UD_MOBILE_OK"), null, { timeout: 90000 });
+    () => (document.getElementById("messages")?.textContent.match(/UD_MOBILE_OK/g) || []).length >= 2, null, { timeout: 90000 });
   const desktopShot = join(shots, "desktop.png");
   await desktopPage.screenshot({ path: desktopShot });
   await desktopContext.close();

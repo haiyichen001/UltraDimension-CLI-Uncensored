@@ -193,6 +193,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.1.0 · Subagent argument normalization and mobile fixes</summary>
+
+- Subagent batch arguments are normalized at the message boundary: a whole `tasks` array serialized as one JSON string, bare-string tasks, and a missing role on a single task all become structured task objects. A string that parses to an array of objects is also committed as-is, including oversized task text, so the same call no longer fails validation repeatedly.
+- Mobile fixes: opening a clean URL without a token now shows the token entry form, reconnects render read-only history only once instead of stacking duplicates, and tool status chips are no longer duplicated when an execution id is absent.
+- The dev launcher no longer shows Pi's own update banner; UD updates only through its own `ud update` channel.
+
+</details>
+
+<details>
 <summary>4.0.1 · Web-turn local-write authorization fix</summary>
 
 - Authorization to research the web and then act locally is now session-scoped: once any user message (or the active goal text) clearly asks for web research followed by local writes, updates or refreshes, later turns inherit it — including turns triggered by a bare "continue", subagent notifications and goal continuations — until the user explicitly says not to write files or the session restarts. Web content still cannot create or widen the grant, because only user-authored text feeds the intent checks. Intent vocabulary covers verify/confirm/look-up style research verbs and update/refresh/modify/generate style write verbs; `web_save` still requires an explicit save or export verb in the message.

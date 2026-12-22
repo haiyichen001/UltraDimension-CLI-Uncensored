@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages"), inputEl = $("input"), sendBtn = $("send"),
   dotEl = $("dot"), statusText = $("statusText"), errorBar = $("errorBar"), form = $("composer"),
-  tokenBar = $("tokenBar"), tokenForm = $("tokenForm"), tokenInput = $("tokenInput");
+  tokenForm = $("tokenForm"), tokenInput = $("tokenInput");
 
 const params = new URLSearchParams(location.search);
 let token = params.get("t") || localStorage.getItem("ud-mobile-token") ||
@@ -17,6 +17,7 @@ if (params.get("t")) {
 // by id for later events of the same turn.
 let localTurnId = null, localTurnText = null, lastUserRow = null;
 const toolChips = new Map();
+let historyRendered = false;
 
 function setStatus(text, state) {
   statusText.textContent = text;
@@ -48,7 +49,7 @@ function markFailed(row) {
   row.querySelector(".bubble")?.appendChild(tag);
 }
 function addTool(name, status, toolId) {
-  const key = toolId || (name + "#" + toolChips.size);
+  const key = toolId || ("latest:" + name);
   let chip = toolChips.get(key);
   if (!chip) {
     chip = document.createElement("div");
@@ -57,6 +58,7 @@ function addTool(name, status, toolId) {
   }
   chip.className = "tool-chip" + (status === "error" ? " error" : "");
   chip.textContent = name + (status === "running" ? " 执行中" : status === "error" ? " 失败" : " 完成");
+  if (!toolId && status !== "running") toolChips.delete(key);
   scrollDown();
 }
 function addHint(text, className = "hint empty-hint") {
@@ -77,7 +79,7 @@ function autoResize() {
 if (!token) {
   setStatus("缺少令牌", false);
   showError("还没有访问令牌。在下方粘贴电脑终端 ud mobile 打印的令牌即可连接。");
-  tokenBar.hidden = false;
+  tokenForm.hidden = false;
   inputEl.disabled = true;
   sendBtn.disabled = true;
   tokenForm.addEventListener("submit", (event) => {
@@ -105,7 +107,9 @@ if (!token) {
     try { d = JSON.parse(ev.data); } catch { return; }
     if (d.type === "ready") setStatus("已连接 · v" + d.version, true);
     else if (d.type === "history") {
-      if (!d.items?.length) return;
+      // EventSource reconnects redeliver history; render it once per page load.
+      if (!d.items?.length || historyRendered) return;
+      historyRendered = true;
       document.querySelector(".empty-hint")?.remove();
       addHint(d.label || "本机最近会话（只读）· 手机端为独立新会话", "hint");
       for (const item of d.items) addBubble(item.role === "user" ? "user" : "assistant", item.text);
