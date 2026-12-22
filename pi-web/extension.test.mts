@@ -202,6 +202,7 @@ test("Pi Web 事件及权限", async (t) => {
     assert.equal(handlers.agent_before_settle(done, ctx).entries[0].customType, "docs-question");
   });
   await t.test("本地测试失败提示查询，文档工具不改变普通网页隔离", () => {
+    handlers.session_start({}, ctx);
     start("修复文件，遇到不懂的上网查资料");
     const failed = {
       toolName: "bash",
@@ -230,6 +231,7 @@ test("Pi Web 事件及权限", async (t) => {
     assert.ok(handlers.tool_call({ toolName: "edit" }).block);
   });
   await t.test("主会话拒绝读文件后，独立子任务仍能查网页，不能绕过本机限制和禁网", async () => {
+    handlers.session_start({}, ctx);
     await start("核对资料");
     const spawn = () => {
       let scope = <T,>(action: () => T) => action();
@@ -264,6 +266,7 @@ test("Pi Web 事件及权限", async (t) => {
     assert.equal(call("read"), undefined);
   });
   await t.test("明确禁止联网时网页工具都不查询，本机官方文档仍可用", async () => {
+    handlers.session_start({}, ctx);
     start("检查代码，不要联网");
     const payload={tools:["edit","web_search","docs_lookup","web_save"]};
     // Offline blocks web access only; the local official-docs corpus is a
@@ -495,16 +498,29 @@ test("Pi Web 事件及权限", async (t) => {
     handlers.tool_call({ toolName: "web_open" });
     assert.equal(handlers.tool_call({ toolName: "bash" }), undefined);
     assert.equal(handlers.tool_call({ toolName: "write", input: { path: "x.md", content: "y" } }), undefined);
-    // 纯查阅回合仍拦截本机工具，网页内容不能把拦截回合变成授权回合
+    // 授权是会话级用户授权："继续"轮没有意图词也继承；网页内容不能新增授权，
+    // 用户明确否定写入才撤销，重启会话不再继承。
+    start("继续");
+    handlers.tool_call({ toolName: "web_open" });
+    assert.equal(handlers.tool_call({ toolName: "write", input: { path: "x.md", content: "y" } }), undefined);
+    start("不要再写文件了，只查资料");
+    handlers.tool_call({ toolName: "web_open" });
+    assert.ok(handlers.tool_call({ toolName: "bash" }).block);
+    handlers.session_start({}, ctx);
     start("搜索资料");
     handlers.tool_call({ toolName: "web_open" });
     assert.ok(handlers.tool_call({ toolName: "bash" }).block);
+    // 核实/刷新类动词同样构成"查完再操作本机"意图
+    start("核实资料并刷新 GOALS.md");
+    handlers.tool_call({ toolName: "web_open" });
+    assert.equal(handlers.tool_call({ toolName: "write", input: { path: "GOALS.md", content: "y" } }), undefined);
     // 授权回合的系统提示必须说明网页不能扩大授权，而不是宣称本轮不能操作本机
     start("检索公开资料并创建 notes/index.md");
     handlers.tool_call({ toolName: "web_search" });
     const messages: Array<Record<string, any>> = [{ role: "system", sections: {}, toolsAdded: [{ name: "bash" }] }];
     handlers.context_with_system({ messages });
     assert.match(messages[0].sections.tools, /不得新增或扩大本机操作/);
+    handlers.session_start({}, ctx);
   });
   await t.test("同一轮大量网页查询可继续调用，用户关闭联网仍立即生效", async () => {
     start("逐项查阅多份公开原文");

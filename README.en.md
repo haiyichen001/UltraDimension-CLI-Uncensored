@@ -193,6 +193,14 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.0.1 · Web-turn local-write authorization fix</summary>
+
+- Authorization to research the web and then act locally is now session-scoped: once any user message (or the active goal text) clearly asks for web research followed by local writes, updates or refreshes, later turns inherit it — including turns triggered by a bare "continue", subagent notifications and goal continuations — until the user explicitly says not to write files or the session restarts. Web content still cannot create or widen the grant, because only user-authored text feeds the intent checks. Intent vocabulary covers verify/confirm/look-up style research verbs and update/refresh/modify/generate style write verbs; `web_save` still requires an explicit save or export verb in the message.
+- Also fixes issues found after 4.0.0: the mobile module no longer depends on build artifacts to load, and a stale dev cache can no longer overwrite a freshly installed extension.
+
+</details>
+
+<details>
 <summary>4.0.0 · Goal mode, subagent delegation and output recovery</summary>
 
 - Setting `/goal` starts execution right away when idle instead of waiting for the next message, and the goal continues automatically after a whole subagent batch settles. `/goal pause` stops injection and auto-continuation; `/goal resume` keeps the used count. Auto-continuation only runs while `/ud continue` is on, and pauses the goal at the 20-continuation cap. Completion is only recognized from an explicit completion claim on the last non-empty line.
