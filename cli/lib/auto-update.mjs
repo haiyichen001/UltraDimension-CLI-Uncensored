@@ -67,7 +67,9 @@ export function syncDevCache(cachedDir, agentDir=agent,
 export function applyDevCache(agentDir=agent) {
   const cached = active();
   const current = devRevision(agentDir);
-  if (!cached || (current && !newer(cached.version,current))) return undefined;
+  // An unknown installed revision is not an empty profile: only a cache
+  // newer than the running launcher may fill it, never an older one.
+  if (!cached || (current ? !newer(cached.version,current) : !newer(cached.version,pkg.version))) return undefined;
   if (!syncDevCache(cached.dir,agentDir)) return undefined;
   // The synced tree carries no distribution stamp of its own; write it so
   // the next launch reads the new revision instead of re-syncing forever.

@@ -38,5 +38,9 @@ syncManaged({
   sourceRoot: assets, agentDir: agent, backupRoot: backups,
   dirs: ["extensions/ud-suite", "extensions/pi-web", "extensions/pi-ui", "themes", "ud"],
 });
+// Stamp the synced version: installedVersion reads it first, and without
+// it applyDevCache cannot tell a fresh install from an empty profile.
+const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+atomicWrite(join(agent, "ud", "distribution.json"), JSON.stringify({ version }, null, 2) + "\n");
 if (existsSync(backups)) console.log("扩展备份", backups);
 console.log("UD 扩展已更新", agent);
