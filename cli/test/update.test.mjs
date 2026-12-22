@@ -157,3 +157,39 @@ test("dev cache sync updates the extension copy, backs up replaced files and is 
   assert.equal(syncDevCache(cached,agentDir,backup),false);
   assert.equal(devRevision(join(dir,"missing")),undefined);
 });
+test("applyDevCache never downgrades an unversioned profile below the running launcher",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"ud dev cache "));
+  t.after(()=>rm(dir,{recursive:true,force:true,maxRetries:3}));
+  const home=join(dir,"profile"), agentDir=join(dir,"agent");
+  const core=join(agentDir,"extensions","ultradimension","core.ts");
+  mkdirSync(join(agentDir,"extensions","ultradimension"),{recursive:true});
+  // No distribution stamp and no legacy literal: devRevision is undefined,
+  // the state a fresh install-dev sync used to leave behind.
+  writeFileSync(core,"export const revision = installedRevision();\nCURRENT\n");
+  const id="123e4567-e89b-42d3-a456-426614174000";
+  const cache=(version,content)=>{
+    const cachedDir=join(home,"updates",process.platform+"-"+process.arch,version+"-"+id);
+    mkdirSync(join(cachedDir,"package","assets","extensions","ultradimension"),{recursive:true});
+    writeFileSync(join(cachedDir,binary),"");
+    writeFileSync(join(cachedDir,"package","ud.mjs"),"// entry\n");
+    writeFileSync(join(cachedDir,"package","package.json"),JSON.stringify({name:pkg.name,version}));
+    writeFileSync(join(cachedDir,"package","assets","extensions","ultradimension","core.ts"),content);
+    writeFileSync(join(home,"updates",process.platform+"-"+process.arch,"current.json"),JSON.stringify({version,id}));
+  };
+  const script=join(dir,"apply.mjs");
+  writeFileSync(script,`import {applyDevCache} from ${JSON.stringify(new URL("../lib/auto-update.mjs",import.meta.url).href)};\nconsole.log(applyDevCache(process.argv[2]) ?? "");\n`);
+  const apply=()=>{
+    const r=spawnSync(process.execPath,[script,agentDir],{encoding:"utf8",timeout:60000,
+      env:{...process.env,UD_HOME:home,NODE_OPTIONS:""}});
+    assert.ifError(r.error);
+    assert.equal(r.status,0,r.stderr+r.stdout);
+    return r.stdout.trim();
+  };
+  cache("1.0.0","OLD\n");
+  assert.equal(apply(),"");
+  assert.match(readFileSync(core,"utf8"),/CURRENT/);
+  cache(version,"NEW\n");
+  assert.equal(apply(),version);
+  assert.match(readFileSync(core,"utf8"),/NEW/);
+  assert.equal(JSON.parse(readFileSync(join(agentDir,"ud","distribution.json"),"utf8")).version,version);
+});
