@@ -1174,6 +1174,26 @@ test("/goal 子命令解析、参数补全、完成标记与续跑上限", () =>
     goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", paused: true, attempts: 3, at: 5 } }]),
     { goal: "x", done: false, paused: true, attempts: 3, at: 5 },
   );
+  assert.deepEqual(parseGoalArgs("endless 持续完善并不断发散"), { action: "endless", text: "持续完善并不断发散" });
+  assert.deepEqual(parseGoalArgs("endless"), { action: "show" });
+  assert.deepEqual(goalArgumentCompletions("en"), [{ value: "endless", label: "endless" }]);
+  const endlessGoal = { goal: "持续完善并不断发散", endless: true, at: 1 };
+  assert.match(goalContinuation({ ...endlessGoal, attempts: GOAL_MAX_CONTINUATIONS })!, /无尽模式/);
+  assert.match(goalContinuation({ ...endlessGoal, attempts: GOAL_MAX_CONTINUATIONS })!, /第 21 轮/);
+  assert.match(goalContinuation(endlessGoal)!, /反假设/);
+  assert.doesNotMatch(goalContinuation(endlessGoal)!, /目标已完成：/);
+  assert.equal(goalContinuation({ ...endlessGoal, paused: true }), undefined);
+  assert.match(goalInstructions(endlessGoal)!, /无尽模式/);
+  assert.doesNotMatch(goalInstructions(endlessGoal)!, /在回复最后一行单独写/);
+  assert.equal(goalStatusText({ ...endlessGoal, attempts: 22 }), "无尽模式进行中 · 第23轮 · /goal 查看");
+  assert.deepEqual(
+    goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", endless: true, attempts: 57, at: 5 } }]),
+    { goal: "x", done: false, endless: true, attempts: 57, at: 5 },
+  );
+  assert.deepEqual(
+    goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", attempts: 57, at: 5 } }]),
+    { goal: "x", done: false, attempts: GOAL_MAX_CONTINUATIONS, at: 5 },
+  );
 });
 
 test("auto-update cache helpers resolve releases, honor stamp windows and sync assets", () => {

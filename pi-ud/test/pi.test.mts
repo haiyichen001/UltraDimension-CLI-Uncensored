@@ -149,7 +149,19 @@ async function runSteps(steps: string[], script: string[] = []) {
         await new Promise(r => setTimeout(r, 50));
       }
     };
-    let settledRuns = 0, stateResponses = 0;
+    const waitForTraceRequests = async (want: number, label: string) => {
+      const tracePath = join(dir, "test.jsonl");
+      const deadline = Date.now() + 20000;
+      while (true) {
+        const count = existsSync(tracePath)
+          ? readFileSync(tracePath, "utf8").split("\n").filter(Boolean).length
+          : 0;
+        if (count >= want) return;
+        if (Date.now() > deadline) throw Error("timeout waiting requests " + label);
+        await new Promise(r => setTimeout(r, 25));
+      }
+    };
+    let settledRuns = 0, stateResponses = 0, endlessKilled = false;
     // A /goal set or resume while idle kicks a run whose continuations race
     // the next RPC prompt: sent mid-run, that prompt is rejected as
     // already-streaming and lost. agent_end fires per turn segment, before
@@ -163,23 +175,41 @@ async function runSteps(steps: string[], script: string[] = []) {
     for (const step of steps) {
       child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
       if (step.startsWith("/")) {
-        child.stdin.write(JSON.stringify({ type: "get_state" }) + "\n");
-        stateResponses++;
-        await waitFor(e => e.type === "response" && e.command === "get_state", stateResponses, step);
-        if (kicksGoal(step)) {
-          settledRuns++;
-          await waitFor(e => e.type === "agent_settled", settledRuns, step);
+        if (/^\/goal\s+endless(?:\s|$)/.test(step.trim())) {
+          // An endless goal never settles, and while it spins the RPC
+          // command channel starves (abort/clear replies never arrive),
+          // so stop the fixture child directly once the trace proves
+          // continuations ran past the normal 20-round cap. Remaining
+          // steps are skipped; the caller asserts on the trace.
+          await waitForTraceRequests(25, step);
+          endlessKilled = true;
+          child.kill();
+          await new Promise<void>((resolve) => {
+            child.once("exit", () => resolve());
+            setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 10000).unref?.();
+          });
+          break;
+        } else {
+          child.stdin.write(JSON.stringify({ type: "get_state" }) + "\n");
+          stateResponses++;
+          await waitFor(e => e.type === "response" && e.command === "get_state", stateResponses, step);
+          if (kicksGoal(step)) {
+            settledRuns++;
+            await waitFor(e => e.type === "agent_settled", settledRuns, step);
+          }
         }
       } else {
         settledRuns++;
         await waitFor(e => e.type === "agent_settled", settledRuns, step);
       }
     }
-    child.stdin.end();
-    await new Promise<void>((resolve, reject) => {
-      child.on("exit", code => code === 0 ? resolve() : reject(Error("exit " + code + "\n" + stderr)));
-      setTimeout(() => { child.kill(); reject(Error("timeout on exit\n" + stderr)); }, 10000).unref?.();
-    });
+    if (!endlessKilled) {
+      child.stdin.end();
+      await new Promise<void>((resolve, reject) => {
+        child.on("exit", code => code === 0 ? resolve() : reject(Error("exit " + code + "\n" + stderr)));
+        setTimeout(() => { child.kill(); reject(Error("timeout on exit\n" + stderr)); }, 10000).unref?.();
+      });
+    }
     assert.equal(stderr, "");
     assert.deepEqual(events.filter(e => e.type === "extension_error"), []);
     const trace = join(dir, "test.jsonl");
@@ -825,6 +855,32 @@ test("/goal 未达成时自动续跑，写出完成标记才停止并收尾", as
   };
   assert.match(goalText(requests[0])!, /GOALMARK-902/);
   assert.ok(!goalText(requests[3]));
+});
+test("/goal endless 无尽模式续跑不封顶且持续发散", async () => {
+  const { requests, events } = await runSteps([
+    "/goal endless 持续完善并不断发散 ENDLESS-902",
+  ], Array.from({ length: 30 }, () => "仍在处理。"));
+  // The harness stops the fixture child after 25 requests in the trace;
+  // a normal goal would already have paused at the 20-continuation cap.
+  assert.ok(requests.length >= 25);
+  const goalText = (r: any): string | undefined => {
+    const messages = r.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role !== "user") continue;
+      const system = [...messages.slice(0, i)].reverse().find((m: any) => m.role === "system");
+      return system?.sections?.ud_goal;
+    }
+    return undefined;
+  };
+  assert.match(goalText(requests[0])!, /ENDLESS-902/);
+  assert.match(goalText(requests[0])!, /无尽模式/);
+  assert.match(JSON.stringify(requests[1]), /无尽模式继续/);
+  assert.match(JSON.stringify(requests[1]), /反假设/);
+  assert.match(JSON.stringify(requests[2]), /缺口复查/);
+  assert.match(JSON.stringify(requests[22]), /第 22 轮无尽续跑/);
+  assert.match(goalText(requests.at(-1))!, /ENDLESS-902/);
+  assert.match(goalText(requests.at(-1))!, /无尽模式/);
+  assert.doesNotMatch(JSON.stringify(events), /连续续跑 20 次仍未达成|ud-goal-done|ud-goal-paused/);
 });
 test("/goal 连续续跑达到上限后自动暂停", async () => {
   const { requests, events } = await runSteps([
