@@ -136,6 +136,7 @@ function countCompactions(ctx: ExtensionContext, start: string | null) {
 const help = [
   "/clear   新建空白会话，旧会话保留",
   "/goal <目标>   设定当前会话目标，未达成时自动续跑",
+  "/goal endless <提示词>   无尽模式：无次数上限，完成也不停，持续发散推进直到明确停止",
   "/goal   查看目标状态（未设置时在终端弹出输入框）",
   "/goal status   查看目标状态",
   "/goal pause   暂停自动续跑，/goal resume   继续",
@@ -299,7 +300,7 @@ export default async function init(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("goal", {
-    description: "设定当前会话目标并自动续跑到达成；/goal 查看，/goal pause 同时暂停，/goal resume 继续，/goal done|clear 收尾",
+    description: "设定当前会话目标并自动续跑到达成；/goal endless 进入无尽模式；/goal 查看，/goal pause 暂停，/goal resume 继续，/goal done|clear 收尾",
     getArgumentCompletions: (prefix: string) => goalArgumentCompletions(prefix),
     handler: async (args, ctx) => {
       const say = (s: string, level: "info" | "warning" = "info") => ctx.ui.notify(s, level);
@@ -309,40 +310,49 @@ export default async function init(pi: ExtensionAPI) {
       // the settle budget. While busy, the goal simply applies from the
       // current turn onward and the wording must not promise a start.
       const kickGoal = (verb: string) => {
+        const subject = goal!.endless ? "无尽模式目标" : "会话目标";
         if (pi.getFlag("ud-eval") || !ctx.isIdle?.()) {
-          say(verb + "会话目标（空闲时可用同一命令再次触发执行，当前消息结束后按目标推进）：\n" + goal!.goal);
+          say(verb + subject + "（空闲时可用同一命令再次触发执行，当前消息结束后按目标推进）：\n" + goal!.goal);
           return;
         }
-        say(verb + "会话目标，立即开始执行：\n" + goal!.goal);
-        pi.sendUserMessage("开始执行当前会话目标，逐项完成并验证：\n" + goal!.goal);
+        say(verb + subject + "，立即开始执行：\n" + goal!.goal);
+        pi.sendUserMessage(goal!.endless
+          ? "开始执行无尽模式目标，逐项完成并验证，每轮完成后复查缺口并换角度继续发散：\n" + goal!.goal
+          : "开始执行当前会话目标，逐项完成并验证：\n" + goal!.goal);
       };
-      const setGoal = (raw: string) => {
+      const setGoal = (raw: string, endless = false) => {
         const normalized = normalizeGoal(raw);
         if (!normalized) return say("目标不能为空，也不要超过 2000 个字符。", "warning");
-        goal = { goal: normalized, at: Date.now() };
+        goal = { goal: normalized, at: Date.now(), ...(endless ? { endless: true } : {}) };
         save();
         return kickGoal("已设置");
       };
       const show = () => {
         if (!goal?.goal)
-          return say("尚未设置会话目标。用法：/goal <目标> 设定，/goal done 标记完成，/goal clear 清除。");
+          return say("尚未设置会话目标。用法：/goal <目标> 设定普通目标，/goal endless <提示词> 进入无尽模式，/goal done 标记完成，/goal clear 清除。");
         const when = new Date(goal.at).toLocaleString("zh-CN");
         const stateText = goal.done
           ? "已标记完成"
           : goal.paused
             ? "已暂停（自动续跑停止，/goal resume 继续）"
-            : `进行中（已自动续跑 ${goal.attempts ?? 0}/${GOAL_MAX_CONTINUATIONS} 次）`;
-        return say((goal.done ? "上一个目标" : "当前会话目标") + "：" + stateText + "\n" + goal.goal +
+            : goal.endless
+              ? `无尽模式进行中（已自动续跑 ${goal.attempts ?? 0} 次，无次数上限）`
+              : `进行中（已自动续跑 ${goal.attempts ?? 0}/${GOAL_MAX_CONTINUATIONS} 次）`;
+        return say((goal.done ? "上一个目标" : goal.endless ? "当前无尽模式目标" : "当前会话目标") + "：" + stateText + "\n" + goal.goal +
           "\n设定或更新时间 " + when + "。输入新目标可直接覆盖，/goal clear 清除。");
       };
       const parsed = parseGoalArgs(args);
       if (parsed.action === "set") return setGoal(parsed.text);
+      if (parsed.action === "endless") return setGoal(parsed.text, true);
       if (parsed.action === "show") {
         // Selecting /goal in the TUI menu submits the bare command before any
         // argument can be typed, so open an input prompt instead of dead-ending.
         if (!goal?.goal && ctx.mode === "tui") {
           const entered = await ctx.ui.input("设定会话目标", "输入目标后回车，留空取消");
-          if (entered?.trim()) return setGoal(entered);
+          if (entered?.trim()) {
+            const enteredArgs = parseGoalArgs(entered);
+            return enteredArgs.action === "endless" ? setGoal(enteredArgs.text, true) : setGoal(entered);
+          }
         }
         return show();
       }
@@ -356,9 +366,10 @@ export default async function init(pi: ExtensionAPI) {
       if (parsed.action === "done") {
         if (!goal?.goal) return say("当前没有会话目标。");
         if (goal.done) return say("当前目标已标记完成。");
+        const wasEndless = goal.endless === true;
         goal = { goal: goal.goal, done: true, at: Date.now() };
         save();
-        return say("目标已标记完成，后续请求不再注入：\n" + goal.goal);
+        return say((wasEndless ? "无尽模式已停止，后续请求不再注入：\n" : "目标已标记完成，后续请求不再注入：\n") + goal.goal);
       }
       if (parsed.action === "pause") {
         if (!goal?.goal) return say("当前没有会话目标。");
@@ -366,13 +377,13 @@ export default async function init(pi: ExtensionAPI) {
         if (goal.paused) return say("当前目标已暂停。");
         goal = { ...goal, paused: true, at: Date.now() };
         save();
-        return say("会话目标已暂停，自动续跑停止（/goal resume 继续）：\n" + goal.goal);
+        return say((goal.endless ? "无尽模式已暂停，自动续跑停止（/goal resume 继续）：\n" : "会话目标已暂停，自动续跑停止（/goal resume 继续）：\n") + goal.goal);
       }
       if (!goal?.goal) return say("当前没有会话目标。");
       if (goal.done) return say("当前目标已标记完成。");
       if (!goal.paused) return say("当前目标正在进行中。");
-      // Resume keeps the spent continuation budget: attempts survive so the
-      // 20-round ceiling still bounds total automatic work for this goal.
+      // Resume keeps the spent continuation count and the endless flag:
+      // the 20-round ceiling bounds normal goals, endless goals are uncapped.
       const resumed = { ...goal };
       delete resumed.paused;
       resumed.at = Date.now();
@@ -1198,7 +1209,7 @@ export default async function init(pi: ExtensionAPI) {
       goalActive && !run.greeting && !run.delegated &&
       (run.last?.label === "answer" || softWorkPause)
     ) {
-      if (goalCompleteClaim(run.answerText)) {
+      if (!goal.endless && goalCompleteClaim(run.answerText)) {
         goal = { goal: goal.goal, done: true, ...(goal.attempts ? { attempts: goal.attempts } : {}), at: Date.now() };
         pi.appendEntry("ud-goal", goal);
         status(ctx);

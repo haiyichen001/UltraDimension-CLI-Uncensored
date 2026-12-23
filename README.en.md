@@ -116,7 +116,7 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
 | `/btw question` | Ask a quick question while the main task continues. Closing the overlay clears the exchange. Run `/btw` to start another question |
-| `/goal goal text` | Set the current session goal and start it right away when idle. Every request carries it, including after compaction and resume. `/goal pause` stops injection and auto-continuation; `/goal resume` restarts it keeping the used count. Auto-continuation runs only while `/ud continue` is on and pauses the goal at the 20-continuation cap. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
+| `/goal goal text` | Set the current session goal and start it right away when idle. Every request carries it, including after compaction and resume. `/goal pause` stops injection and auto-continuation; `/goal resume` restarts it keeping the used count. Auto-continuation runs only while `/ud continue` is on and pauses the goal at the 20-continuation cap. Endless mode: `/goal endless <prompt>` removes the cap and the completion stop; each round verifies a subgoal, rechecks gaps and diverges through a rotating lens until you pause, finish or clear it. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
 | `/web wide open source speech recognition` | [Search across public indexes](pi-web/README.md#扩大公开网页覆盖面) and prioritize distinct hosts |
 | `/web site developer.mozilla.org AbortSignal` | Match terms locally against the site's sitemap, feeds and home page |
 | `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |
@@ -193,6 +193,14 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.2.0 · Endless mode</summary>
+
+- New endless mode: `/goal endless <prompt>`. An endless goal has no continuation cap and a completion claim does not terminate it. Each round verifies one subgoal, rechecks gaps, then diverges through a rotating lens (counter-assumption, gap recheck, new object, changed constraint, failure path, deeper polish, wider scope, minimal verification) instead of repeating the previous framing.
+- Endless mode stops only on an explicit user action: `/goal pause`, `/goal resume`, `/goal done`, `/goal clear`, or replacement by a new normal goal. The state persists across compaction and session resume.
+
+</details>
+
+<details>
 <summary>4.1.0 · Subagent argument normalization and mobile fixes</summary>
 
 - Subagent batch arguments are normalized at the message boundary: a whole `tasks` array serialized as one JSON string, bare-string tasks, and a missing role on a single task all become structured task objects. A string that parses to an array of objects is also committed as-is, including oversized task text, so the same call no longer fails validation repeatedly.
