@@ -10,8 +10,9 @@ const scopes = {
   compact: "上下文压缩", tool: "工具", web: "联网", agent: "任务", ui: "终端界面",
 };
 const tools = new Set(("read edit write bash powershell grep find ls browser_local re_probe re_pcap re_patch " +
-  "web_search web_open web_find web_research web_save knowledge_lookup docs_lookup subagent ud_memory " +
-  "task_plan task_evidence task_decompose other").split(" "));
+  "web_search web_open web_find web_research web_save knowledge_lookup docs_lookup subagent ud_memory experiment " +
+  "task_plan task_next task_focus task_resume task_checkpoint task_granularity_check task_decompose task_list " +
+  "task_update task_evidence task_decision task_complete task_monitor other").split(" "));
 const protocols = new Set(["openai-completions","openai-responses","anthropic-messages","google-generative-ai",
   "ud-ssh-completions","other"]);
 const reasons = {

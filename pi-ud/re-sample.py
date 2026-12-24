@@ -362,9 +362,11 @@ def pe(b):
 
 def macho(b):
     """Mach-O 32/64, little or big endian: load commands, segments, symbols, dylibs."""
+    # 按大端读出的魔数：0xFEEDFACE/0xFEEDFACF 是大端文件本身，
+    # 0xCEFAEDFE/0xCFFAEDFE 是小端文件字节的反写值。
     magic = uint(b, 0, 4, ">")
     wide = magic in (0xFEEDFACF, 0xCFFAEDFE)
-    e = ">" if magic in (0xCEFAEDFE, 0xCFFAEDFE) else "<"
+    e = ">" if magic in (0xFEEDFACE, 0xFEEDFACF) else "<"
     n = 8 if wide else 4
     f = Facts("macho")
     f["bits"], f["endian"] = (64 if wide else 32), "大端" if e == ">" else "小端"
@@ -624,7 +626,7 @@ def scan(data, cap=12):
 def detect(b):
     if b[:4] == b"\x7fELF":
         return "elf", elf(b)
-    if b[:4] in (b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"):
+    if b[:4] in (b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe"):
         return "macho", macho(b)
     if b[:4] == b"\xca\xfe\xba\xbf":
         return "fat", fat(b)

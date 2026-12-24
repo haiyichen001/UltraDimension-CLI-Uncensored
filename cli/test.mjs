@@ -37,6 +37,28 @@ test("stream-json stdout guard keeps NDJSON lines and diverts plain text", () =>
   assert.deepEqual(json, ['{"type":"agent_end"}\n', '{"partial":true}\n']);
   assert.deepEqual(diverted, ["[stdout-guard] plain log\n", "[stdout-guard] tail without newline\n"]);
 });
+test("stream-json stdout guard reassembles UTF-8 split across chunks", () => {
+  const json = [], diverted = [];
+  const guard = createStreamJsonLineGuard(line => json.push(line), line => diverted.push(line));
+  const bytes = Buffer.from('{"text":"中文"}\n', "utf8");
+  // "中" starts at byte 9; split inside its 3-byte sequence.
+  guard.write(bytes.subarray(0, 10));
+  guard.write(bytes.subarray(10, 12));
+  guard.write(bytes.subarray(12));
+  guard.flush();
+  assert.deepEqual(json, ['{"text":"中文"}\n']);
+  assert.deepEqual(diverted, []);
+});
+test("mobile rejects an empty inline token instead of prompting for one", () => {
+  // Separate profile: the mobile command prepares the agent directory before
+  // parsing its arguments, and the help test below asserts it stays absent.
+  const r = spawnSync(node, [entry, "mobile", "--token="], {
+    env: { ...env, UD_HOME: join(scratch, "mobile-token-profile") }, cwd: scratch, encoding: "utf8", timeout: 60000,
+  });
+  assert.ifError(r.error);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--token 不能为空/);
+});
 test("mobile server serves the app and completes a mock RPC turn over SSE", async () => {
   const transport = new URL("./test/transport.mjs", import.meta.url).href;
   const mobileEnv = { ...env, UD_HOME: join(scratch, "mobile-profile") };
@@ -105,6 +127,13 @@ test("mobile server serves the app and completes a mock RPC turn over SSE", asyn
       body: JSON.stringify({ message: "请回复确认标记" }),
     });
     assert.equal(posted.status, 202);
+    const tooLong = await fetch(base + "/api/prompt", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ud-token": "test-token" },
+      body: JSON.stringify({ message: "x".repeat(20001) }),
+    });
+    assert.equal(tooLong.status, 400);
+    assert.match((await tooLong.json()).error, /too long/);
     await waitFor((e) => e.type === "assistant" && e.text.includes("UD_MOBILE_OK"));
     await waitFor((e) => e.type === "done");
     assert.ok(events.some((e) => e.type === "user" && e.text.includes("确认标记")));

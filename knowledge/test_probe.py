@@ -190,7 +190,7 @@ def ng_image():
 
     shb = block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
     idb = block(1, struct.pack("<HHI", 1, 0, 65535))
-    epb = block(6, struct.pack("<IIIII", 0, 0, 0, len(frame), len(frame)) + frame)
+    epb = block(2, struct.pack("<IIIII", 0, 0, 0, len(frame), len(frame)) + frame)
     return shb + idb + epb
 
 

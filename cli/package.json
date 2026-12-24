@@ -1,6 +1,6 @@
 {
   "name": "@ultradimension/cli",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "description": "UltraDimension 终端助手",
   "license": "MIT",
   "repository": {
@@ -30,7 +30,7 @@
     "build": "node release/stage.mjs",
     "prepack": "npm run build",
     "test": "npm run build && node --test test.mjs test/update.test.mjs test/portal.test.mjs test/command-memory.test.mjs test/scheduler.test.mjs test/suite.test.mjs test/providers.test.mjs",
-    "test:extensions": "node --test ../pi-ud/test/core.test.mts ../pi-ud/test/errors.test.mjs ../pi-ud/test/kernel.test.mts ../pi-ud/test/pcap.test.mts ../pi-ud/test/tools.test.mts ../pi-ud/test/corpus.test.mts ../pi-ud/test/moderation.test.mts ../pi-ud/test/probe.test.mts ../pi-ud/test/patch.test.mts ../pi-ud/test/pi.test.mts ../pi-ui/test.mjs ../pi-web/evidence.e2e.mts ../pi-web/library.test.mts",
+    "test:extensions": "node --test ../pi-ud/test/core.test.mts ../pi-ud/test/errors.test.mjs ../pi-ud/test/kernel.test.mts ../pi-ud/test/pcap.test.mts ../pi-ud/test/re.test.mts ../pi-ud/test/reprobe.test.mts ../pi-ud/test/tools.test.mts ../pi-ud/test/corpus.test.mts ../pi-ud/test/moderation.test.mts ../pi-ud/test/probe.test.mts ../pi-ud/test/patch.test.mts ../pi-ud/test/pi.test.mts ../pi-ui/test.mjs ../pi-web/evidence.e2e.mts ../pi-web/library.test.mts test/assets.test.mjs",
     "check": "npm test && npm run test:extensions",
     "install:dev": "npm run build && node release/install-dev.mjs",
     "portable": "npm run build && node release/portable.mjs",

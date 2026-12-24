@@ -5,6 +5,7 @@ import {once} from "node:events";
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {join} from "node:path";
+import {totalmem} from "node:os";
 import {backend,budget,jobPath} from "../lib/command-memory.mjs";
 
 const GiB = 1024 ** 3;
@@ -16,6 +17,15 @@ test("budgets adjust to RAM and reject inverted or malformed limits",()=>{
     assert.throws(()=>budget({UD_COMMAND_MEMORY_MIB:value}),/MiB/);
   assert.throws(()=>budget({UD_COMMAND_MEMORY_MIB:"5000",UD_AGENT_MEMORY_MIB:"4000"}),/单条命令/);
   assert.throws(()=>budget({UD_AGENT_MEMORY_MIB:"700",UD_SESSION_MEMORY_MIB:"512"}),/单个代理/);
+});
+
+test("default budget follows the container memory limit before host RAM",(t)=>{
+  const limited = t.mock.method(process,"constrainedMemory",()=>4*GiB);
+  assert.deepEqual(budget({}),budget({},4*GiB));
+  limited.mock.mockImplementation(()=>undefined);
+  assert.deepEqual(budget({}),budget({},totalmem()));
+  limited.mock.mockImplementation(()=>0);
+  assert.deepEqual(budget({}),budget({},totalmem()));
 });
 
 test("reports capability without promising enforcement on unsupported hosts",()=>{

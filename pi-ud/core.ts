@@ -110,8 +110,10 @@ export function stripDraftingWrappers(summary: string): string {
 // Visible prose excludes drafting scaffolding a model may leak into text
 // blocks. One helper feeds assessment, output recovery and forwarding so
 // think-only replies are never mistaken for delivered answers.
-export function visibleText(raw: string): string {
-  return raw
+export function visibleText(raw: string | null | undefined): string {
+  // Same coercion as the mobile and runtime mirrors: null/undefined mean no
+  // visible text instead of throwing.
+  return String(raw ?? "")
     .replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "")
     .replace(/<analysis>[\s\S]*?<\/analysis>/gi, "")
     .replace(/<\/?(?:think|thinking|analysis)>/gi, "")
@@ -139,7 +141,7 @@ function installedRevision(): string {
       dir = parent;
     }
   } catch { /* Fall through to the bundled fallback. */ }
-  return "4.2.0";
+  return "4.3.0";
 }
 export const revision = installedRevision();
 export function identityPrompt(tools: readonly string[]): string {
@@ -616,7 +618,24 @@ function walkAssetFiles(dir: string, out: string[] = []): string[] {
   }
   return out;
 }
-// Port of syncDevCache in cli/lib/auto-update.mjs, kept format-compatible:
+// Mirror of MANAGED_DIRS / PRUNED_DIRS / PRESERVED_FILES in
+// cli/lib/managed-sync.mjs: the "ud" directory also holds user state
+// (provider configs, logs, learned limits), so it is mirrored forward but
+// never pruned, and runtime.json is the pi-web enable switch that must
+// survive every sync. Keep the three constants in step with the launcher.
+const CACHED_MANAGED_DIRS = [
+  "extensions/ultradimension",
+  "extensions/ud-suite",
+  "extensions/pi-web",
+  "extensions/pi-ui",
+  "themes",
+  "ud",
+];
+const CACHED_PRUNED_DIRS = CACHED_MANAGED_DIRS.filter((name) => name !== "ud");
+const CACHED_PRESERVED_FILES: Record<string, ReadonlySet<string>> = {
+  "extensions/pi-web": new Set(["runtime.json"]),
+};
+// Port of syncManaged in cli/lib/managed-sync.mjs, kept format-compatible:
 // back up replaced files, write atomically, and never follow pointers that
 // contain paths. The extension copy cannot import cli/lib at runtime.
 export function syncCachedAssets(cachedDir: string, agentDir: string,
@@ -629,7 +648,7 @@ export function syncCachedAssets(cachedDir: string, agentDir: string,
     mkdirSync(dirname(backup), { recursive: true });
     writeFileSync(backup, readFileSync(dest));
   };
-  for (const name of ["extensions/ultradimension", "extensions/ud-suite", "extensions/pi-web", "extensions/pi-ui", "themes", "ud"]) {
+  for (const name of CACHED_MANAGED_DIRS) {
     const source = join(assets, ...name.split("/"));
     if (!existsSync(source)) continue;
     const destRoot = join(agentDir, ...name.split("/"));
@@ -637,10 +656,11 @@ export function syncCachedAssets(cachedDir: string, agentDir: string,
     const expected = new Set(sourceFiles.map((file) => relative(source, file)));
     // Managed directories mirror the release exactly: stale files from older
     // versions are backed up and removed instead of accumulating forever.
-    if (existsSync(destRoot)) {
+    // User state ("ud") is never pruned; preserved runtime files stay.
+    if (existsSync(destRoot) && CACHED_PRUNED_DIRS.includes(name)) {
       for (const stale of walkAssetFiles(destRoot)) {
         const rel = relative(destRoot, stale);
-        if (expected.has(rel)) continue;
+        if (expected.has(rel) || CACHED_PRESERVED_FILES[name]?.has(rel)) continue;
         backupFile(name, rel, stale);
         unlinkSync(stale);
         changed = true;

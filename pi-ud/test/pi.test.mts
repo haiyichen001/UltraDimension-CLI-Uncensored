@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { errorReport } from "../errors.mjs";
+import { estimateRequestTokens } from "../core.ts";
 import { join } from "node:path";
 const here = import.meta.dirname;
 const local = join(here, "..", "..", "benchmarks", "local");
@@ -161,7 +162,7 @@ async function runSteps(steps: string[], script: string[] = []) {
         await new Promise(r => setTimeout(r, 25));
       }
     };
-    let settledRuns = 0, stateResponses = 0, endlessKilled = false;
+    let settledRuns = 0, stateResponses = 0, endlessKilled = false, endlessActive = false;
     // A /goal set or resume while idle kicks a run whose continuations race
     // the next RPC prompt: sent mid-run, that prompt is rejected as
     // already-streaming and lost. agent_end fires per turn segment, before
@@ -172,23 +173,32 @@ async function runSteps(steps: string[], script: string[] = []) {
       const match = /^\/goal\s+(\S+)/.exec(step.trim());
       return !!match && !["pause", "status", "done", "clear", "show"].includes(match[1]);
     };
-    for (const step of steps) {
+    const stopsEndless = (step: string) => /^\/goal\s+(?:pause|clear|done)(?:\s|$)/.test(step.trim());
+    for (const [index, step] of steps.entries()) {
       child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
       if (step.startsWith("/")) {
         if (/^\/goal\s+endless(?:\s|$)/.test(step.trim())) {
-          // An endless goal never settles, and while it spins the RPC
-          // command channel starves (abort/clear replies never arrive),
-          // so stop the fixture child directly once the trace proves
-          // continuations ran past the normal 20-round cap. Remaining
-          // steps are skipped; the caller asserts on the trace.
-          await waitForTraceRequests(25, step);
-          endlessKilled = true;
-          child.kill();
-          await new Promise<void>((resolve) => {
-            child.once("exit", () => resolve());
-            setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 10000).unref?.();
-          });
-          break;
+          const pausedLater = steps.slice(index + 1).some(stopsEndless);
+          if (pausedLater) {
+            // With yielding fixture replies the endless run keeps the RPC
+            // channel alive, so a later /goal pause can stop it normally.
+            await waitForTraceRequests(3, step);
+            endlessActive = true;
+          } else {
+            // The synchronous fixture never yields to the event loop, so
+            // while an endless goal spins stdin is never read and abort/clear
+            // replies never arrive. Stop the fixture child directly once the
+            // trace proves continuations ran past the normal 20-round cap.
+            // Remaining steps are skipped; the caller asserts on the trace.
+            await waitForTraceRequests(25, step);
+            endlessKilled = true;
+            child.kill();
+            await new Promise<void>((resolve) => {
+              child.once("exit", () => resolve());
+              setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 10000).unref?.();
+            });
+            break;
+          }
         } else {
           child.stdin.write(JSON.stringify({ type: "get_state" }) + "\n");
           stateResponses++;
@@ -196,6 +206,10 @@ async function runSteps(steps: string[], script: string[] = []) {
           if (kicksGoal(step)) {
             settledRuns++;
             await waitFor(e => e.type === "agent_settled", settledRuns, step);
+          } else if (endlessActive && stopsEndless(step)) {
+            settledRuns++;
+            await waitFor(e => e.type === "agent_settled", settledRuns, step);
+            endlessActive = false;
           }
         }
       } else {
@@ -882,6 +896,21 @@ test("/goal endless 无尽模式续跑不封顶且持续发散", async () => {
   assert.match(goalText(requests.at(-1))!, /无尽模式/);
   assert.doesNotMatch(JSON.stringify(events), /连续续跑 20 次仍未达成|ud-goal-done|ud-goal-paused/);
 });
+test("/goal endless 运行中可以用 /goal pause 停下，停下后不再续跑", async () => {
+  const { requests, events } = await runSteps(
+    ["/goal endless 持续完善并不断发散 ENDLESS-903", "/goal pause"],
+    Array.from({ length: 40 }, () => "@yield"),
+  );
+  // The run kept going past the kick turn while the pause was sent, then
+  // settled: the trace stops well short of the whole script.
+  assert.ok(requests.length >= 3);
+  assert.ok(requests.length < 40, "pause must stop the endless loop, not let it run the whole script");
+  const notices = events.filter(e => e.method === "notify").map(e => String(e.message));
+  assert.ok(notices.some(m => m.includes("无尽模式已暂停")), "pause notice must be delivered: " + JSON.stringify(notices));
+  const settled = events.filter(e => e.type === "agent_settled").length;
+  assert.equal(settled, 1, "the endless run must settle exactly once after pause");
+  assert.doesNotMatch(JSON.stringify(events), /ud-goal-paused|连续续跑 20 次/);
+});
 test("/goal 连续续跑达到上限后自动暂停", async () => {
   const { requests, events } = await runSteps([
     "/goal 核对代号 GOALMARK-902 并给出处",
@@ -928,6 +957,18 @@ test("/goal 上限暂停停止注入，resume 保留已用续跑次数并恢复�
   assert.ok(!goalText(requests[21]));
   assert.match(goalText(requests[22])!, /GOALMARK-902/);
   assert.ok(!goalText(requests[23]));
+});
+test("provider-enforced smaller context window is adopted on the live model", async () => {
+  const { requests } = await runSteps(["说明示例数据", "继续"], ["@window", "QX-902"]);
+  // Request 1 carried the configured 65536 window and failed with a 413 that
+  // reports a 4000-token ceiling. Request 2 in the same process must already
+  // fit its output budget to that ceiling instead of the stale 65536.
+  assert.equal(requests.length, 2);
+  const learned = 4000;
+  const margin = Math.max(512, Math.floor(learned * 0.005));
+  const expected = Math.max(256, learned - estimateRequestTokens(requests[1]) - margin);
+  assert.ok(expected < 8192, "the learned window must lower the output budget");
+  assert.equal(requests[1].max_tokens, expected);
 });
 test("结构化核对只改变说明，保留原问题且不泄露答案", () => {
   // GIVEN: A fictional order with one private field.

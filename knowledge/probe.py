@@ -724,6 +724,11 @@ def net(box, limit=40, packets=PACKET_LIMIT):
                 break
             if kind == 1:
                 linktype = box.u(at + 8, 2, le)
+            elif kind == 2 and size >= 32:
+                # 增强分组块 EPB：接口 ID@8、时间戳@12+16、cap@20、orig@24、数据@28。
+                cap = box.u(at + 20, 4, le)
+                if cap and cap <= size - 32 and _packet(box, at + 28, cap, linktype, le, out, limit):
+                    count += 1
             elif kind == 6 and size >= 32:
                 cap = box.u(at + 20, 4, le)
                 if cap and cap <= size - 32 and _packet(box, at + 28, cap, linktype, le, out, limit):

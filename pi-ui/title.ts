@@ -29,7 +29,9 @@ function excerpt(raw: string) {
     .replace(/[\r\n]+/g, "。"))
     .replace(/\s+/g, " ").trim();
   // Long prompts often put setup first and the actual deliverable at the end.
-  return text.length <= 900 ? text : text.slice(0, 350) + "。…。" + text.slice(-540);
+  // 按码点截断，避免把代理对（emoji、扩展区汉字）切成半个字符。
+  const chars = [...text];
+  return chars.length <= 900 ? text : chars.slice(0, 350).join("") + "。…。" + chars.slice(-540).join("");
 }
 
 const limit = 10;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, unlinkSync, utimesSync, writeFileSync} from "node:fs";
+  readdirSync, rmSync, unlinkSync, utimesSync, writeFileSync} from "node:fs";
 import {rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -192,4 +192,12 @@ test("applyDevCache never downgrades an unversioned profile below the running la
   assert.equal(apply(),version);
   assert.match(readFileSync(core,"utf8"),/NEW/);
   assert.equal(JSON.parse(readFileSync(join(agentDir,"ud","distribution.json"),"utf8")).version,version);
+  // A second launch finds nothing to do.
+  assert.equal(apply(),"");
+  // Files already match byte for byte but the stamp was lost: the next launch
+  // must repair the stamp instead of re-syncing on every start.
+  rmSync(join(agentDir,"ud","distribution.json"));
+  assert.equal(apply(),version);
+  assert.equal(JSON.parse(readFileSync(join(agentDir,"ud","distribution.json"),"utf8")).version,version);
+  assert.equal(apply(),"");
 });

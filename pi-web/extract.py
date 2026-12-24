@@ -22,30 +22,59 @@ def flat(value):
     ).strip()
 
 
+_ALIASES = {"gbk": "gb18030", "gb2312": "gb18030"}
+_ALLOWED = (
+    "utf-8", "utf8", "utf-8-sig", "gb18030", "big5", "shift-jis", "shift_jis",
+    "iso-8859-1", "windows-1252", "euc-jp",
+)
+# Undeclared pages: every legacy codec decodes strictly in turn and the most
+# plausible text wins. GB18030 would otherwise swallow most Shift_JIS/Big5
+# double-byte pairs into rare hanzi and never raise.
+_LEGACY = ("gb18030", "big5", "shift_jis", "euc-jp", "windows-1252")
+
+
+def _plausibility(text):
+    score = 0.0
+    for ch in text[:4000]:
+        o = ord(ch)
+        if 0x3040 <= o <= 0x30FF:  # hiragana / katakana: Japanese text
+            score += 3
+        elif 0x4E00 <= o <= 0x9FFF:  # CJK ideograph
+            score += 1
+        elif 0x3000 <= o <= 0x303F:  # CJK punctuation
+            score += 2
+        elif 0xFF00 <= o <= 0xFFEF:  # fullwidth / halfwidth forms
+            score += 1
+        elif ch in "\r\n\t" or 0x20 <= o <= 0x7E or 0xA0 <= o <= 0x24F:
+            score += 0.2
+        elif o < 0x20 or 0x7F <= o <= 0x9F or o >= 0xE000:  # control, private use, U+FFFD
+            score -= 6
+    return score
+
+
 def decode(data, ctype):
     matches = re.findall(
         r'charset\s*=\s*["\x27]?([\w-]+)', ctype + " " + data[:1600].decode("ascii", "ignore"), flags=re.I
     )
-    for name in [*(s.lower() for s in matches[:2]), "utf-8-sig", "gb18030", "windows-1252"]:
-        if name in ("gbk", "gb2312"):
-            name = "gb18030"
-        if name not in (
-            "utf-8",
-            "utf8",
-            "utf-8-sig",
-            "gb18030",
-            "big5",
-            "shift-jis",
-            "shift_jis",
-            "iso-8859-1",
-            "windows-1252",
-            "euc-jp",
-        ):
+    for name in [*(s.lower() for s in matches[:2]), "utf-8-sig"]:
+        name = _ALIASES.get(name, name)
+        if name not in _ALLOWED:
             continue
         try:
             return data.decode(name).lstrip("\ufeff")
         except UnicodeError:
             continue
+    best = None
+    for name in _LEGACY:
+        try:
+            text = data.decode(name).lstrip("\ufeff")
+        except UnicodeError:
+            continue
+        score = _plausibility(text)
+        if best is None or score > best[0]:
+            best = (score, text)
+    if best is not None:
+        return best[1]
     return data.decode("utf-8", "replace")
 
 

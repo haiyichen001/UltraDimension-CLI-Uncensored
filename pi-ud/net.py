@@ -104,7 +104,8 @@ def next_generation(stream, size):
             if length < minimum:
                 return report.note("数据块头不完整")
             fields = stream.read(minimum - 12)
-            iface = 0 if kind == 3 else struct.unpack_from(order + ("H" if kind == 2 else "I"), fields)[0]
+            # EPB 的 Interface ID 是 u32，DPB 的 Interface ID 是 u16 后跟 u16 Drops Count。
+            iface = 0 if kind == 3 else struct.unpack_from(order + ("I" if kind == 2 else "H"), fields)[0]
             if iface >= len(interfaces):
                 return report.note("记录引用了未声明的接口")
             snap = interfaces[iface]

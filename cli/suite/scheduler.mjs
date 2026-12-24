@@ -1,14 +1,22 @@
-import { availableParallelism, totalmem } from "node:os";
+import { availableParallelism, freemem, totalmem } from "node:os";
 
-// Use the loaded parent as a conservative estimate for one more Pi runtime.
-// Re-sample available memory and CPU affinity whenever the queue changes.
-const runtimeBytes = process.memoryUsage.rss();
 // Leave room for the OS, the main session and work already in flight. Never
 // strand the last queued item waiting for a capacity change that cannot fire.
-const reserve = Math.min(6 * 1024 ** 3, (process.constrainedMemory() || totalmem()) / 5);
+const reserve = Math.min(6 * 1024 ** 3, (process.constrainedMemory?.() || totalmem()) / 5);
+// Hosts without process.availableMemory() fall back to os.freemem(); both are
+// sampled per call so the queue sees the memory the parent actually holds.
+export function freeBytes() {
+  return typeof process.availableMemory === "function" ? process.availableMemory() : freemem();
+}
+// Use the loaded parent as a conservative estimate for one more Pi runtime.
+// Re-sample RSS, available memory and CPU affinity whenever the queue changes.
 export function capacity() {
-  const usable = process.availableMemory() - reserve;
-  return Math.max(1, Math.min(availableParallelism(), Math.floor(usable / runtimeBytes)));
+  const runtimeBytes = process.memoryUsage.rss();
+  const slots = Math.floor((freeBytes() - reserve) / runtimeBytes);
+  // A missing or non-numeric memory source must not turn into NaN, which
+  // compares false against #active and would let the whole queue through.
+  if (!Number.isFinite(slots)) return 1;
+  return Math.max(1, Math.min(availableParallelism(), slots));
 }
 
 export class LaunchQueue {

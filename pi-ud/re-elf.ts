@@ -48,7 +48,7 @@ export function parseElf(buf: Buffer, cap = 24): string[] {
     machine = u(18, 2);
   out.push(
     d("e_ident", `类别 ${wide ? "64" : "32"}@0x4 端序 ${le ? "小" : "大"}@0x5 OSABI ${hex(buf[7] ?? 0)}@0x7 ABI ${buf[8] ?? UNKNOWN}@0x8`),
-    d("e_type", ["", "REL", "EXEC", "DYN", "CORE", "PLT"][type ?? 0] ?? hex(type ?? 0), 16),
+    d("e_type", ["", "REL", "EXEC", "DYN", "CORE", "PLT"][type ?? 0] || hex(type), 16),
     d("e_machine", elfArch(machine) + (machine === undefined ? "" : ` (${hex(machine)})`), 18),
     d("e_version", String(u(20, 4) ?? UNKNOWN), 20),
     d("e_entry", hex(hdr(24)), 24),
@@ -105,7 +105,7 @@ export function parseElf(buf: Buffer, cap = 24): string[] {
         for (let i = 0; i < Math.min(Math.floor(s.size / unit), cap); i++) {
           const e = s.off + i * unit;
           const nm = r.cstr(tab.off + (u(e, 4) ?? 0), 96);
-          const val = u(e + 8, word);
+          const val = u(e + (wide ? 8 : 4), word);
           if (nm) names.push(`${nm}:${hex(val)}`);
           if (names.length >= 8) break;
         }
@@ -278,16 +278,18 @@ export function parseMacho(buf: Buffer, cap = 24): string[] {
 export function parseFat(buf: Buffer): string[] {
   const out: string[] = [];
   const r = new Reader(buf);
+  // le 表示文件为小端：魔数按大端读成 0xbebafeca 时才是小端 fat，其余字段
+  // 必须按同一端序读（原实现用 !le，把标准大端 fat 的架构表读成乱码）。
   const le = r.u32(0, false) === 0xbebafeca;
-  const n = r.u32(4, !le) ?? 0;
+  const n = r.u32(4, le) ?? 0;
   out.push(d("fat_magic", `${hex(r.u32(0, false))}@0x0 ${le ? "小" : "大"}端`, 0), d("nfat_arch", String(n), 4));
   for (let i = 0; i < Math.min(n, 32); i++) {
     const a = 8 + i * 20;
-    const cpu = r.u32(a, !le),
-      sub = r.u32(a + 4, !le),
-      off = r.u32(a + 8, !le),
-      size = r.u32(a + 12, !le),
-      align = r.u32(a + 16, !le);
+    const cpu = r.u32(a, le),
+      sub = r.u32(a + 4, le),
+      off = r.u32(a + 8, le),
+      size = r.u32(a + 12, le),
+      align = r.u32(a + 16, le);
     out.push(
       d(
         `架构[${i}]`,

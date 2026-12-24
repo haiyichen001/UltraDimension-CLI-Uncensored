@@ -2,6 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Reader, entropy, sniff, cpuName, hex } from "../re.ts";
+import { parseElf, parseFat } from "../re-elf.ts";
+import { parsePe } from "../re-pe.ts";
 
 const u32be = (v: number) => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
 const u32le = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
@@ -96,4 +98,112 @@ test("sniff 分开 Mach-O fat 与 Java class，两者同魔数", () => {
   assert.equal(cpuName(7), "x86");
   assert.equal(cpuName(0x9999), "CPU 0x9999");
   assert.equal(cpuName(undefined), "未解析");
+});
+
+test("parseFat 按 fat 头自身端序读架构表，截断文件不抛异常", () => {
+  const be = Buffer.alloc(0x40 + 16);
+  be.writeUInt32BE(0xcafebabe, 0);
+  be.writeUInt32BE(1, 4);
+  be.writeUInt32BE(0x0100000c, 8);
+  be.writeUInt32BE(0, 12);
+  be.writeUInt32BE(0x40, 16);
+  be.writeUInt32BE(16, 20);
+  be.writeUInt32BE(4, 24);
+  const big = parseFat(be).join("\n");
+  assert.match(big, /fat_magic 0xcafebabe@0x0 大端/);
+  assert.match(big, /nfat_arch 1/);
+  assert.match(big, /架构\[0\] ARM64 \(0x100000c\) subtype 0x0 偏移 0x40 长度 16 对齐 2\^4/);
+
+  const le = Buffer.from(be);
+  le.writeUInt32BE(0xbebafeca, 0);
+  for (const at of [4, 8, 12, 16, 20, 24]) le.writeUInt32LE(be.readUInt32BE(at), at);
+  const little = parseFat(le).join("\n");
+  assert.match(little, /小端/);
+  assert.match(little, /架构\[0\] ARM64 \(0x100000c\) subtype 0x0 偏移 0x40 长度 16 对齐 2\^4/);
+  assert.doesNotThrow(() => parseFat(Buffer.from([0xca, 0xfe, 0xba, 0xbe])));
+  assert.doesNotThrow(() => parseElf(Buffer.from("7f454c460201", "hex")));
+  assert.match(parseElf(Buffer.from("7f454c460201", "hex")).join("\n"), /未解析/);
+});
+
+test("parseElf 的 ELF32 符号值读取 st_value@+4 而不是 st_size@+8", () => {
+  const strtab = Buffer.from("\0.shstrtab\0.symtab\0main\0", "latin1");
+  const shOff = 52, shSize = 40, shNum = 3;
+  const strOff = shOff + shNum * shSize;
+  const symOff = strOff + strtab.length;
+  const buf = Buffer.alloc(symOff + 16);
+  buf.set([0x7f, 0x45, 0x4c, 0x46, 1, 1], 0);
+  buf.writeUInt16LE(2, 16);
+  buf.writeUInt16LE(3, 18);
+  buf.writeUInt32LE(1, 20);
+  buf.writeUInt32LE(0, 28);
+  buf.writeUInt32LE(shOff, 32);
+  buf.writeUInt16LE(52, 40);
+  buf.writeUInt16LE(32, 42);
+  buf.writeUInt16LE(0, 44);
+  buf.writeUInt16LE(shSize, 46);
+  buf.writeUInt16LE(shNum, 48);
+  buf.writeUInt16LE(1, 50);
+  strtab.copy(buf, strOff);
+  const section = (i: number, name: number, type: number, off: number, size: number, link: number, entsize: number) => {
+    const s = shOff + i * shSize;
+    buf.writeUInt32LE(name, s);
+    buf.writeUInt32LE(type, s + 4);
+    buf.writeUInt32LE(off, s + 16);
+    buf.writeUInt32LE(size, s + 20);
+    buf.writeUInt32LE(link, s + 24);
+    buf.writeUInt32LE(entsize, s + 36);
+  };
+  section(1, 1, 3, strOff, strtab.length, 0, 0);
+  section(2, 11, 2, symOff, 16, 1, 16);
+  buf.writeUInt32LE(strtab.indexOf(Buffer.from("main\0", "latin1")), symOff);
+  buf.writeUInt32LE(0x401234, symOff + 4);
+  buf.writeUInt32LE(0x20, symOff + 8);
+  buf[symOff + 12] = 0x12;
+  buf[symOff + 14] = 2;
+  const out = parseElf(buf).join("\n");
+  assert.match(out, /SHT_SYMTAB \.symtab 项数 1 每项 16 字节 .*main:0x401234/);
+  assert.ok(!out.includes("main:0x20"), "不能把 st_size 当成 st_value");
+});
+
+test("parsePe 按 PE32+ 规范读 SizeOfImage、数据目录与 CodeView，未知 magic 不冒充 PE32", () => {
+  const pe = Buffer.alloc(0x500);
+  pe.write("MZ", 0, "latin1");
+  pe.writeUInt32LE(0x80, 0x3c);
+  pe.write("PE\0\0", 0x80, "latin1");
+  pe.writeUInt16LE(0x8664, 0x84);
+  pe.writeUInt16LE(1, 0x86);
+  pe.writeUInt16LE(240, 0x94);
+  const opt = 0x98;
+  pe.writeUInt16LE(0x20b, opt);
+  pe.writeUInt32LE(0x1234, opt + 16);
+  pe.writeBigUInt64LE(0x140000000n, opt + 24);
+  pe.writeUInt32LE(0x5000, opt + 56);
+  pe.writeUInt32LE(16, opt + 108);
+  const dir = opt + 112;
+  pe.writeUInt32LE(0x1000, dir + 6 * 8);
+  pe.writeUInt32LE(28, dir + 6 * 8 + 4);
+  const sec = opt + 240;
+  sec; // section table starts after the optional header
+  pe.write(".text", sec, "latin1");
+  pe.writeUInt32LE(0x200, sec + 8);
+  pe.writeUInt32LE(0x1000, sec + 12);
+  pe.writeUInt32LE(0x200, sec + 16);
+  pe.writeUInt32LE(0x200, sec + 20);
+  pe.writeUInt32LE(2, 0x200 + 12);      // IMAGE_DEBUG_TYPE_CODEVIEW
+  pe.writeUInt32LE(37, 0x200 + 16);
+  pe.writeUInt32LE(0x128, 0x200 + 20);
+  pe.writeUInt32LE(0x300, 0x200 + 24);  // PointerToRawData at +24, stride 28
+  pe.write("RSDS", 0x300, "latin1");
+  Buffer.from("00112233445566778899aabbccddeeff", "hex").copy(pe, 0x304);
+  pe.writeUInt32LE(1, 0x300 + 20);
+  pe.write("demo.pdb", 0x300 + 24, "latin1");
+  const out = parsePe(pe).join("\n");
+  assert.match(out, /OptionalHeader 0x20b PE32\+/);
+  assert.match(out, /SizeOfImage 20480 @/);
+  assert.match(out, /NumberOfRvaAndSizes 16/);
+  assert.match(out, /CodeView PDB demo\.pdb GUID 00112233445566778899aabbccddeeff 年龄 1/);
+
+  const cut = parsePe(pe.subarray(0, opt + 1)).join("\n");
+  assert.match(cut, /OptionalHeader 未解析/);
+  assert.ok(!cut.includes("PE32"), "magic 读不到时不能冒充 PE32");
 });
