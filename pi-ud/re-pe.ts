@@ -150,8 +150,8 @@ export function parsePe(buf: Buffer, cap = 24): string[] {
     d("NumberOfSections", String(nsec), coff + 2),
     d("TimeDateStamp", stamp === undefined ? UNKNOWN : hex(stamp), coff + 4),
     d("Characteristics", chars === undefined ? UNKNOWN : hex(chars), coff + 18),
-    d("OptionalHeader", wide === undefined ? UNKNOWN : wide ? "0x20b PE32+" : "0x10b PE32", opt),
-    d("SizeOfOptionalHeader", String(optSize), coff + 16),
+    d("OptionalHeader", magic === undefined ? UNKNOWN : wide ? "0x20b PE32+" : magic === 0x10b ? "0x10b PE32" : `未知 magic ${hex(magic)}`, opt),
+    d("SizeOfOptionalHeader", String(optSize ?? UNKNOWN), coff + 16),
   );
   if (symtab) out.push(d("PointerToSymbolTable", hex(symtab), coff + 8), d("NumberOfSymbols", String(nsyms), coff + 12));
   const entry = r.u32(opt + 16, true);
@@ -161,14 +161,13 @@ export function parsePe(buf: Buffer, cap = 24): string[] {
       ? d("ImageBase", hex(r.u64(opt + 24, true)), opt + 24)
       : d("ImageBase", hex(r.u32(opt + 28, true)), opt + 28),
   );
-  out.push(
-    wide
-      ? d("SizeOfImage", String(r.u32(opt + 60, true)), opt + 60)
-      : d("SizeOfImage", String(r.u32(opt + 52, true)), opt + 52),
-  );
-  const ndir = wide ? r.u16(opt + 116, true) : r.u16(opt + 92, true);
-  const dirBase = wide ? opt + 120 : opt + 96;
-  out.push(d("NumberOfRvaAndSizes", ndir === undefined ? UNKNOWN : String(ndir), wide ? opt + 116 : opt + 92));
+  // SizeOfImage 在 PE32 与 PE32+ 中同为 opt+56；NumberOfRvaAndSizes 是 u32
+  // （PE32+ 在 opt+108），数据目录表 PE32+ 从 opt+112 开始。
+  const sizeOfImage = r.u32(opt + 56, true);
+  out.push(d("SizeOfImage", String(sizeOfImage ?? UNKNOWN), opt + 56));
+  const ndir = r.u32(opt + (wide ? 108 : 92), true);
+  const dirBase = wide ? opt + 112 : opt + 96;
+  out.push(d("NumberOfRvaAndSizes", ndir === undefined ? UNKNOWN : String(ndir), wide ? 108 : 92));
   const secs = peSections(r, opt + (optSize ?? 0), nsec);
   for (const [i, s] of secs.entries())
     out.push(
@@ -219,7 +218,7 @@ export function parsePe(buf: Buffer, cap = 24): string[] {
     out.push(
       d(
         "CLI 头",
-        `大小 ${cli.at ? String(r.u32(cli.at, true)) : UNKNOWN} 元数据 RVA ${hex(r.u32(cli.at + 12, true))}`,
+        `大小 ${r.u32(cli.at, true) ?? UNKNOWN} 元数据 RVA ${hex(r.u32(cli.at + 8, true))} 元数据大小 ${r.u32(cli.at + 12, true) ?? UNKNOWN}`,
         cli.at,
       ),
       d("托管程序集", "存在 CLI 头，元数据需按 ECMA-335 另解"),

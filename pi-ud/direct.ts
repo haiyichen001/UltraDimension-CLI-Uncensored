@@ -2,11 +2,29 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { provider } from "./core.ts";
+
+// pi-ai ships as an ESM-only package, so require.resolve refuses it. Locate
+// the OpenAI-compatible adapter file with the same node_modules lookup Node
+// itself would run from the Pi package: nested under the Pi package (global
+// install) or hoisted beside it (workspace layout) both resolve.
+export function piAiAdapterPath(packageDir: string): string | undefined {
+  const tail = ["@earendil-works", "pi-ai", "dist", "api", "openai-completions.js"];
+  for (let dir = packageDir; ; ) {
+    const candidates = [
+      join(dir, "node_modules", ...tail),
+      join(dir, ...tail),
+    ];
+    for (const candidate of candidates) if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
 
 export const directApi = "ud-ssh-completions";
 type Direct = { ssh_host: string; chat_url: string; model: string };
@@ -137,15 +155,8 @@ export async function registerDirect(pi: ExtensionAPI, agentDir: string, package
   const config = directConfig(read(file), profile);
   const request = directFetch(config);
   // Use Pi's own OpenAI adapter so request hooks, tools and cancellation stay intact.
-  const adapter = join(
-    packageDir,
-    "node_modules",
-    "@earendil-works",
-    "pi-ai",
-    "dist",
-    "api",
-    "openai-completions.js",
-  );
+  const adapter = piAiAdapterPath(packageDir);
+  if (!adapter) throw Error("SSH 直连需要 pi-ai 的 openai-completions 适配器，但当前安装中找不到它");
   const { streamSimple } = await import(pathToFileURL(adapter).href);
   pi.registerProvider(provider, {
     api: directApi,

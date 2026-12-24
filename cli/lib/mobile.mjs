@@ -99,6 +99,10 @@ export class PiBridge {
 
   ensure() {
     if (this.child) return this.child;
+    // A crashed child can leave a partial line in the buffer. The next
+    // child's first line must start clean or both lines are unparseable and
+    // the turn waiting on it never settles.
+    this.buffer = "";
     const child = spawn(process.execPath, [this.entry, "--mode", "rpc", ...this.piArgs], {
       cwd: this.cwd, env: this.env, windowsHide: true,
       stdio: ["pipe", "pipe", this.captureStderr ? "pipe" : "inherit"],
@@ -123,6 +127,9 @@ export class PiBridge {
     };
     child.on("error", (error) => fail("UD 进程启动失败：" + (error?.message || error)));
     child.on("exit", (code) => fail("UD 进程已退出（代码 " + code + "）"));
+    // A write to a child that already exited fails with EPIPE; report it on
+    // the current turn instead of letting the stream error go unhandled.
+    child.stdin.on("error", (error) => fail("UD 进程输入失败：" + (error?.message || error)));
     return child;
   }
 
@@ -259,7 +266,8 @@ export function createMobileServer({
         try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
         catch { return sendJson(400, { error: "invalid json" }); }
         const message = typeof body?.message === "string" ? body.message.trim() : "";
-        if (!message || message.length > 20000) return sendJson(400, { error: "message required" });
+        if (!message) return sendJson(400, { error: "message required" });
+        if (message.length > 20000) return sendJson(400, { error: "message too long (max 20000 characters)" });
         const turn = bridge.prompt(message);
         sendJson(202, { ok: true, id: turn.id });
       });
@@ -307,11 +315,19 @@ function parseMobileArgs(args) {
   const options = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    const [name, inline] = arg.startsWith("--") ? arg.split(/=(.*)/s).filter(Boolean) : [arg];
+    // Keep an empty inline value ("--token=") visible so it is rejected
+    // below instead of silently consuming the next argument or a random token.
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    const inline = eq === -1 ? undefined : arg.slice(eq + 1);
     const value = () => inline ?? args[++i];
     if (name === "--port") options.port = Number(value());
     else if (name === "--host") options.host = value();
-    else if (name === "--token") options.token = value();
+    else if (name === "--token") {
+      const token = value() ?? "";
+      if (!token) throw Error("--token 不能为空");
+      options.token = token;
+    }
     else throw Error("未知参数 " + arg + "。用法：ud mobile [--port 18765] [--host 127.0.0.1] [--token <令牌>]");
   }
   if (options.port !== undefined && (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535))

@@ -284,6 +284,26 @@ test("capacity honors real CPU limits and re-samples constrained memory", async 
   assert.equal(capacity(),1);
 });
 
+test("capacity re-samples parent RSS and never turns a missing memory source into NaN", async t => {
+  const { availableParallelism } = await import("node:os");
+  const sample = t.mock.method(process,"availableMemory",()=>Number.MAX_SAFE_INTEGER);
+  const huge = t.mock.method(process.memoryUsage,"rss",()=>Number.MAX_SAFE_INTEGER);
+  assert.equal(capacity(),1);
+  huge.mock.mockImplementation(()=>1);
+  assert.equal(capacity(),availableParallelism());
+  huge.mock.restore();
+  // NaN/undefined readings used to compare false against #active and let the
+  // whole queue through.
+  sample.mock.mockImplementation(()=>NaN);
+  assert.equal(capacity(),1);
+  sample.mock.mockImplementation(()=>undefined);
+  assert.equal(capacity(),1);
+  sample.mock.restore();
+  t.mock.property(process,"availableMemory",undefined);
+  assert.equal(typeof (await import("node:os")).freemem(),"number");
+  assert.ok(Number.isInteger(capacity()) && capacity()>=1);
+});
+
 test("research approvals are single use and bound to the exact launch",async()=>{
   const {signal}=new AbortController();
   const agents=[{name:"researcher",source:"builtin"},{name:"evidence-auditor",source:"builtin",acceptanceRole:"read-only"}];

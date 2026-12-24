@@ -3,16 +3,22 @@
 // text would corrupt the stream for automation consumers, so divert
 // non-JSON lines to stderr with a marker (ported from the original
 // UltraDimension CLI's stream-json stdout guard).
+import { StringDecoder } from "node:string_decoder";
+
 export const STREAM_JSON_STDOUT_GUARD_MARKER = "[stdout-guard]";
 
 export function createStreamJsonLineGuard(writeJsonLine, writeDivertedLine) {
   let buffer = "";
+  // Decode byte chunks as one stream: a multi-byte UTF-8 character split
+  // across two write() calls must survive, because the JSON line is routed
+  // to the machine channel as-is.
+  const decoder = new StringDecoder("utf8");
   const route = (line) =>
     isJsonLine(line) ? writeJsonLine(`${line}\n`) !== false
       : writeDivertedLine(`${STREAM_JSON_STDOUT_GUARD_MARKER} ${line}\n`) !== false;
   return {
     write(chunk) {
-      buffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
       let wrote = true;
       for (;;) {
         const newline = buffer.indexOf("\n");
@@ -24,6 +30,7 @@ export function createStreamJsonLineGuard(writeJsonLine, writeDivertedLine) {
       return wrote;
     },
     flush() {
+      buffer += decoder.end();
       if (!buffer) return;
       const line = buffer;
       buffer = "";

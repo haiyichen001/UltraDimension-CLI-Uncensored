@@ -44,3 +44,27 @@ test("portal setup needs a browser grant, pins the provider and leaves other key
   await logout();
   assert.deepEqual(read("auth.json"),{other});
 });
+
+test("portal pairing expires inside its budget and releases response bodies",async()=>{
+  const {pair,PAIR_ATTEMPTS,PAIR_INTERVAL_MS,PAIR_BUDGET_MS} = await import("../lib/portal.mjs");
+  // The polling loop must finish before the overall budget so expiry is
+  // reported as "Authorization expired" rather than a raw timeout error.
+  assert.ok(PAIR_ATTEMPTS*PAIR_INTERVAL_MS < PAIR_BUDGET_MS);
+  const code = randomBytes(16).toString("hex");
+  const open = ()=>{};
+  const wait = async()=>{};
+  const body = {cancel:async()=>{cancelled++;}};
+  let cancelled=0, attempts=0, lastSignal;
+  await assert.rejects(pair(code,{open,wait,request:async(url,options)=>{
+    attempts++; lastSignal=options.signal;
+    return {status:202,body};
+  }}),/Authorization expired/);
+  assert.equal(attempts,PAIR_ATTEMPTS);
+  assert.equal(cancelled,attempts);
+  assert.ok(lastSignal instanceof AbortSignal);
+  cancelled=0;
+  await assert.rejects(pair(code,{open,wait,request:async()=>({status:410,body})}),/Download authorization unavailable/);
+  assert.equal(cancelled,1);
+  const timeout = Object.assign(new Error("The operation was aborted due to timeout"),{name:"TimeoutError"});
+  await assert.rejects(pair(code,{open,wait,request:async()=>{throw timeout;}}),/Authorization expired/);
+});

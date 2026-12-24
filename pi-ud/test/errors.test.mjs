@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { diagnostics, errorCommand, errorReport, formatReport, modelTag } from "../errors.mjs";
 import { reduceReasoning } from "../output.ts";
 import { childOutput, resolveCall, toolContract } from "../runtime.mjs";
+import { piAiAdapterPath } from "../direct.ts";
 
 // All writes go to test-owned temporary directories.
 process.env.UD_DIAGNOSTICS = "1";
@@ -218,4 +219,28 @@ test("uncaught errors retain the original exit and stderr, with no duplicate aft
   assert.match(child.stderr, /private-crash/);
   assert.equal(errorReport(agent).count, 1);
   assert.doesNotMatch(readFileSync(join(dir, today()), "utf8"), /private-crash/);
+});
+
+test("pi-ai adapter lookup finds nested and hoisted installs, not unrelated layouts", t => {
+  const root = mkdtempSync(join(tmpdir(), "ud-direct-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tail = ["@earendil-works", "pi-ai", "dist", "api", "openai-completions.js"];
+  const pkg = join(root, "node_modules", "@earendil-works", "pi-coding-agent");
+  mkdirSync(pkg, { recursive: true });
+  assert.equal(piAiAdapterPath(pkg), undefined);
+  // Global npm layout: nested under the Pi package.
+  const nested = join(pkg, "node_modules", ...tail);
+  mkdirSync(dirname(nested), { recursive: true });
+  writeFileSync(nested, "export const streamSimple = () => {};\n");
+  assert.equal(piAiAdapterPath(pkg), nested);
+  // Hoisted workspace layout: beside the Pi package.
+  const other = join(root, "cli", "node_modules", "@earendil-works", "pi-coding-agent");
+  mkdirSync(other, { recursive: true });
+  const hoisted = join(root, "cli", "node_modules", ...tail);
+  mkdirSync(dirname(hoisted), { recursive: true });
+  writeFileSync(hoisted, "export const streamSimple = () => {};\n");
+  assert.equal(piAiAdapterPath(other), hoisted);
+  // The installation used by this test suite resolves as well.
+  const real = join(import.meta.dirname, "..", "..", "cli", "node_modules", "@earendil-works", "pi-coding-agent");
+  assert.ok(piAiAdapterPath(real)?.endsWith(join(...tail)));
 });

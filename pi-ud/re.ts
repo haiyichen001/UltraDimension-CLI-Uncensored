@@ -4,7 +4,7 @@ import { K } from "./kernel.ts";
  * 不联网、不执行样本、不改写文件；每个值都带来源偏移，越界一律标为未解析。
  */
 export const UNKNOWN = "未解析";
-export const hex = (v: number) => "0x" + v.toString(16);
+export const hex = (v: number | undefined) => (v === undefined ? UNKNOWN : "0x" + v.toString(16));
 type Sig = readonly [number, number, number, number];
 const at = (buf: Buffer, s: Sig, off = 0) =>
   buf.length >= off + 4 &&

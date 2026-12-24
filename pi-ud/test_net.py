@@ -75,6 +75,16 @@ class CaptureTest(unittest.TestCase):
         self.assertFalse(r["complete"])
         self.assertEqual(r["packets"], 0)
 
+    def test_enhanced_and_dropped_packet_blocks_use_their_own_layouts(self):
+        frame = b"\x00" * 12 + b"\x08\x00" + b"\x45" + b"\x00" * 19
+        padded = frame + bytes(-len(frame) % 4)
+        epb = block("<", 2, struct.pack("<IIIII", 0, 0, 0, len(frame), len(frame)) + padded)
+        # Drops Count is a separate u16 next to the u16 interface id; a non-zero
+        # value must not turn the interface reference into an unknown one.
+        dpb = block("<", 6, struct.pack("<HHQII", 0, 7, 0, len(frame), len(frame)) + padded)
+        r = self.check_file(section("<") + interface("<") + epb + dpb)
+        self.assertEqual((r["packets"], r["bytes"], r["complete"]), (2, 2 * len(frame), True))
+
     def test_limit_is_explicit(self):
         r = self.check_file(pcap() + (struct.pack("<IIII", 0, 0, 1, 1) + b"x") * 4001)
         self.assertEqual(r["packets"], 4000)

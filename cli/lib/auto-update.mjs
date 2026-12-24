@@ -70,9 +70,16 @@ export function applyDevCache(agentDir=agent) {
   // An unknown installed revision is not an empty profile: only a cache
   // newer than the running launcher may fill it, never an older one.
   if (!cached || (current ? !newer(cached.version,current) : !newer(cached.version,pkg.version))) return undefined;
-  if (!syncDevCache(cached.dir,agentDir)) return undefined;
+  const changed = syncDevCache(cached.dir,agentDir);
   // The synced tree carries no distribution stamp of its own; write it so
   // the next launch reads the new revision instead of re-syncing forever.
+  // A tree that already matches byte-for-byte still needs the stamp when an
+  // earlier launch synced the files but stopped before writing it.
+  let stamped = false;
+  try {
+    stamped = JSON.parse(readFileSync(join(agentDir,"ud","distribution.json"),"utf8"))?.version === cached.version;
+  } catch {}
+  if (!changed && stamped) return undefined;
   // The team wrapper embeds the version, so regenerate it with the sync.
   atomicWrite(join(agentDir,"ud","distribution.json"),
     JSON.stringify({version:cached.version},null,2)+"\n");

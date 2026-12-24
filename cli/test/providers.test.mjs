@@ -3,7 +3,7 @@ import {randomBytes} from "node:crypto";
 import {cloud,ultra} from "../lib/login.mjs";
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {mkdtempSync,readFileSync,writeFileSync,rmSync,renameSync,readdirSync} from "node:fs";
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,renameSync,readdirSync,existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import { observedWindow, reportedWindow, rememberWindow } from "../../pi-ud/runtime.mjs";
@@ -232,6 +232,45 @@ test("explicit limits equal to current server values remain pinned after refresh
     assert.equal(m.maxTokens,Math.min(n/8,4096));
   }
 });
+test("catalog discovery gives every page its own timeout signal",async()=>{
+  const { discover, protocol } = await import("../lib/catalog.mjs");
+  const original = globalThis.fetch;
+  const signals = [];
+  const pages = [
+    {data:[{id:"a"}], has_more:true, last_id:"a"},
+    {data:[{id:"b"}], has_more:false},
+  ];
+  globalThis.fetch = async (url, options) => {
+    signals.push({url:String(url), signal:options.signal});
+    return new Response(JSON.stringify(pages[signals.length-1]), {status:200, headers:{"content-type":"application/json"}});
+  };
+  try {
+    const rows = await discover("https://example.invalid", protocol("anthropic"), "sk-test", 5000);
+    assert.deepEqual(rows.map(r=>r.id), ["a","b"]);
+  } finally { globalThis.fetch = original; }
+  assert.equal(signals.length, 2);
+  assert.match(signals[1].url, /after_id=a/);
+  assert.ok(signals.every(s => s.signal instanceof AbortSignal));
+  assert.notEqual(signals[0].signal, signals[1].signal, "each page request needs a fresh timeout");
+});
+test("explicit output budgets above a quarter of the window are rejected instead of clamped",t=>{
+  const {run,read,logs,agent}=setup(t);
+  const limits=(n,out=n/8)=>({UD_ROWS:JSON.stringify([{id:"sample",context_window:n,max_output_tokens:out}])});
+  const login=manual.filter(a=>a!=="--manual");
+  const text=(args,extra)=>run(args,"fixture",{...extra,UD_TEST_LOGIN:1},1);
+  const rejected=text([...login,"--context-window","100000","--max-output","40000"],limits(100000));
+  assert.match(rejected,/--max-output 不能超过 --context-window 的四分之一（最多 25000）/);
+  assert.deepEqual(logs(),[],"rejected before contacting the server");
+  const catalog=text([...login,"--max-output","40000"],limits(100000));
+  assert.match(catalog,/--max-output 不能超过上下文窗口的四分之一（当前窗口 100000，最多 25000）/);
+  assert.equal(existsSync(join(agent,"settings.json")),false);
+  assert.equal(existsSync(join(agent,"auth.json")),false);
+  // Within the quarter: kept as given (the server allows more than the quarter).
+  run([...login,"--context-window","100000","--max-output","25000"],"fixture",limits(100000,50000));
+  const m=read("models.json").providers.lab.models[0];
+  assert.equal(m.maxTokens,25000);
+  assert.equal(read("ud/providers/lab.json").contexts.sample.customOutput,25000);
+});
 test("runtime context limits follow the deployment, model, user settings and fresh server metadata", t=>{
   const {run, read, agent}=setup(t);
   const login=manual.filter(a=>a!=="--manual");
@@ -355,6 +394,23 @@ test("reject redirects, pin changes, invalid IDs and failed logins without overw
   run([...login,url],key,{UD_ROWS:'[{"id":"__proto__"}]'},1);
   run(["login","--provider","../lab","--base-url",url,"--key-stdin"],key,env,1);
   assert.deepEqual(read("models.json"),old);
+});
+test("a drifted non-default provider does not block the session or the signed-in check",t=>{
+  const {run,read,agent}=setup(t);
+  run(manual,"fixture");
+  run(manual.map(a=>a==="lab"?"other":a),"fixture");
+  assert.equal(read("settings.json").defaultProvider,"other");
+  // Drift the non-default provider's endpoint so its pin no longer matches.
+  const state=read("ud/providers/lab.json");
+  writeFileSync(join(agent,"ud/providers/lab.json"),JSON.stringify({...state,baseUrl:"https://drifted.invalid/v1"}));
+  // The limits directory makes syncLaunch walk every provider, as it does
+  // once a window has been learned.
+  mkdirSync(join(agent,"ud","limits"),{recursive:true});
+  assert.match(run(flags),/SAMPLE_OK/);
+  assert.match(run(["doctor"]),/默认服务 已配置/);
+  // Selecting the drifted provider still surfaces the mismatch.
+  assert.match(run(["use","lab/sample"]),/新会话默认模型 lab\/sample/);
+  assert.match(run(flags,"",{UD_TEST_LOGIN:1},1),/服务地址或协议与登录记录不符/);
 });
 for(const [api,host,path,model] of [
   ["chat","chat","/proxy/v1/chat/completions","vendor/alpha"],

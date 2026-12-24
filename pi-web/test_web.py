@@ -222,6 +222,13 @@ class TestNetwork(unittest.TestCase):
         with self.assertRaises(WebError):
             extract.document(response("<title>Just a moment...</title>wait"))
         self.assertEqual(extract.decode("中文".encode("gbk"), "text/html;charset=gb2312"), "中文")
+        # Undeclared pages: GB18030 must not swallow Shift_JIS / Big5 bytes.
+        sjis = "日本語のページです。テスト用の文章を書いています。"
+        self.assertEqual(extract.decode(sjis.encode("shift_jis"), "text/html"), sjis)
+        big5 = "這是一個繁體中文的網頁，用來測試編碼判斷是否正確。"
+        self.assertEqual(extract.decode(big5.encode("big5"), "text/html"), big5)
+        self.assertEqual(extract.decode("这是一个未声明编码的简体中文网页，用来确认默认仍能正确解码。".encode("gbk"), "text/html"),
+                         "这是一个未声明编码的简体中文网页，用来确认默认仍能正确解码。")
         self.assertIn(
             '"a": 1', " ".join(extract.document(response('{"a":1}', ctype="application/json"))["lines"])
         )

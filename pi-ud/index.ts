@@ -1041,7 +1041,17 @@ export default async function init(pi: ExtensionAPI) {
       run.last = assess("", message.stopReason);
       if (message.stopReason === "error") {
         report(ctx, "model", message.errorMessage, { status: run.responseStatus });
-        if (canLog(ctx)) learnWindow(getAgentDir(), ctx.model, message, run.responseStatus);
+        if (canLog(ctx)) {
+          const learned = learnWindow(getAgentDir(), ctx.model, message, run.responseStatus);
+          // A provider can enforce a smaller window than the configured model
+          // entry says. The limit file applies from the next launch; adopt it
+          // on the live model now so Pi's auto-compaction and fitOutputTokens
+          // both see the real ceiling before the next request overflows again.
+          const model = ctx.model;
+          if (learned && model && typeof model.contextWindow === "number" &&
+              learned < model.contextWindow)
+            model.contextWindow = learned;
+        }
         run.requestErrors++;
         run.lastRequestError = failureKind(message.errorMessage);
         run.last.reason = run.lastRequestError;

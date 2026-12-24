@@ -1,23 +1,16 @@
-import { shipped } from "../../pi-ud/shipped.mjs";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { assetDest, sources } from "./sources.mjs";
 import { buildSuite } from "./suite.mjs";
 import { buildTeam } from "./team.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const assets = join(root, "assets");
 const tmp = mkdtempSync(join(root, ".stage-"));
-// Explicit allowlist, never traverse an installed profile or the workspace.
-const sources = {
-  "pi-ud": shipped(),
-  "pi-ui": "package.json index.ts layout.ts tools.ts agents.ts presentation.ts reply.ts title.ts title-LICENSE.txt btw.ts ultradimension.json".split(" "),
-  "pi-web": "package.json index.ts tool-list.ts knowledge.ts library.ts recall.ts solve.ts evidence.ts reference.ts network.py egress.py tor.py retrieval.py github_public.py discovery.py site_index.py passages.py media.py frame.py ocr.ps1 extract.py pdf_text.py render.py research.py worker.py tab.py knowledge.py knowledge-sources.yaml".split(" "),
-};
 for (const [dir, names] of Object.entries(sources)) {
   for (const name of names) {
     const src = join(root, "..", dir, name);
-    const dest = name === "ultradimension.json" ? join(tmp, "themes", name) :
-      join(tmp, "extensions", dir === "pi-ud" ? "ultradimension" : dir, name);
+    const dest = assetDest(tmp, dir, name);
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(src, dest);
   }

@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { networkInterfaces, tmpdir } from "node:os";
 import {
   provider,
   isUdModel,
+  visibleText,
   failureKind,
   identityPrompt,
   sanitizeHiddenUnicodeText,
@@ -1237,7 +1238,31 @@ test("auto-update cache helpers resolve releases, honor stamp windows and sync a
     assert.equal(readFileSync(join(agentDir, "extensions", "pi-web", "index.ts"), "utf8"), "web\n");
     assert.match(readFileSync(join(backupRoot, "extensions", "ultradimension", "core.ts"), "utf8"), /OLD/);
     assert.equal(syncCachedAssets(cachedDir, agentDir, backupRoot), false);
+    // User state and the web runtime config survive pruning; stale managed
+    // files are still backed up and removed.
+    const udFile = join(agentDir, "ud", "user-note.txt");
+    const webRuntime = join(agentDir, "extensions", "pi-web", "runtime.json");
+    const staleWeb = join(agentDir, "extensions", "pi-web", "old.py");
+    mkdirSync(dirname(udFile), { recursive: true });
+    writeFileSync(udFile, "keep me\n");
+    writeFileSync(webRuntime, '{"python":"keep"}\n');
+    writeFileSync(staleWeb, "stale\n");
+    writeFileSync(join(cachedDir, "package", "assets", "extensions", "pi-web", "index.ts"), "web v2\n");
+    assert.equal(syncCachedAssets(cachedDir, agentDir, backupRoot), true);
+    assert.equal(readFileSync(udFile, "utf8"), "keep me\n");
+    assert.equal(readFileSync(webRuntime, "utf8"), '{"python":"keep"}\n');
+    assert.equal(existsSync(staleWeb), false);
+    assert.match(readFileSync(join(backupRoot, "extensions", "pi-web", "old.py"), "utf8"), /stale/);
+    assert.equal(readFileSync(join(agentDir, "extensions", "pi-web", "index.ts"), "utf8"), "web v2\n");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("visibleText treats null and undefined as empty text, like the runtime mirrors", () => {
+  assert.equal(visibleText(null), "");
+  assert.equal(visibleText(undefined), "");
+  assert.equal(visibleText(""), "");
+  assert.equal(visibleText("<think>hidden</think>可见正文"), "可见正文");
+  assert.equal(visibleText("<analysis>draft</analysis> 答案 "), "答案");
 });

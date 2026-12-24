@@ -146,6 +146,13 @@ function loginOptions(args) {
     if (!Number.isSafeInteger(n) || n < (field==="context-window"? 1024 : 1)) throw Error("无效的 --"+field);
     overrides[field==="context-window"?"contextWindow":"maxTokens"] = n;
   }
+  // The output budget may not exceed a quarter of a known window. Reject an
+  // explicit combination up front instead of silently shrinking it later.
+  if (overrides.contextWindow !== undefined && overrides.maxTokens !== undefined) {
+    const ceiling = Math.max(1, Math.floor(overrides.contextWindow / 4));
+    if (overrides.maxTokens > ceiling)
+      throw Error("--max-output 不能超过 --context-window 的四分之一（最多 " + ceiling + "）");
+  }
   if ((v.manual || Object.keys(overrides).length) && !v.model) throw Error("手动配置需要 --model ID");
   return {v,overrides};
 }
@@ -269,6 +276,15 @@ async function connect(v,overrides,service) {
   p.config = {...p.config,name:service.name ?? p.config?.name ?? id,api,baseUrl,models:p.config?.models??[]};
   (p.models.providers ??= {})[id] = p.config;
   await mergeCatalog(p,rows,pick);
+  // An explicit --max-output must also fit the quarter-window rule against
+  // the catalog's window; refuse instead of persisting a silently clamped value.
+  const explicitOutput = overrides.maxTokens;
+  const chosen = p.config.models.find(model=>model.id===pick);
+  if (explicitOutput !== undefined && chosen?.contextWindow) {
+    const ceiling = Math.max(1, Math.floor(chosen.contextWindow / 4));
+    if (explicitOutput > ceiling)
+      throw Error("--max-output 不能超过上下文窗口的四分之一（当前窗口 " + chosen.contextWindow + "，最多 " + ceiling + "）");
+  }
   // Custom gateways are the case metadata cannot be trusted: probe the
   // selected model once. Preset/official services keep catalog capability
   // unless --probe-tools is given; --manual stays unverified unless forced.
@@ -331,7 +347,13 @@ export async function syncLaunch(args, options) {
   await syncContext(mayRefresh(args), current, false, options);
   if (!existsSync(join(agent, "ud", "limits"))) return;
   for (const id of Object.keys(read("models.json").providers ?? {})) {
-    if (id !== current) await syncContext(false, id, false, options);
+    if (id === current) continue;
+    try {
+      await syncContext(false, id, false, options);
+    } catch {
+      // A different provider whose pin drifted must not block this session;
+      // selecting it later surfaces the mismatch through the normal checks.
+    }
   }
 }
 
@@ -343,6 +365,10 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
     return;
   }
   assertPin(p);
+  // Snapshot the profile as read; p itself is mutated by mergeCatalog and
+  // applyModelContext below, so the concurrent-write check compares the disk
+  // against this snapshot rather than against p.
+  const snapshot = JSON.stringify(p);
   const {state,settings,config,key} = p;
   const name = settings.defaultProvider===id ? settings.defaultModel : config.models[0]?.id;
   const last = state.contexts?.[name];
@@ -361,7 +387,7 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
       if (force) throw e;
       log?.record("models", e, { model: { provider: id, api, id: name }, outcome: "unknown" });
     }
-    if (JSON.stringify(p) !== JSON.stringify(profile(id))) {
+    if (JSON.stringify(profile(id)) !== snapshot) {
       if (force) throw Error("配置已变化，请重试");
       return;
     }
@@ -391,7 +417,15 @@ export async function syncContext(online, id=read("settings.json").defaultProvid
       contexts[model.id] = holder.context;
     }
   }
-  if (persist) saveProfile(p);
+  if (persist) {
+    // Final guard right before the write: any concurrent change during
+    // mergeCatalog/runProbe must not be overwritten by this stale copy.
+    if (JSON.stringify(profile(id)) !== snapshot) {
+      if (force) throw Error("配置已变化，请重试");
+      return;
+    }
+    saveProfile(p);
+  }
   return config.models.find(m=>m.id===name);
 }
 
@@ -416,16 +450,14 @@ export function logout(args=[]) {
 }
 export function signedIn() {
   const {defaultProvider: current} = read("settings.json");
-  const auth = read("auth.json");
-  let active = false;
-  for (const [id,config] of Object.entries(read("models.json").providers ?? {})) {
-    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id)) continue;
-    const state = read(stateFile(id));
-    if (!state.baseUrl) continue;
-    assertPin({id,config,state});
-    if (id === current) active = nonempty(auth[id]?.key);
-  }
-  return active;
+  if (!current || !/^[a-z][a-z0-9_-]{0,63}$/.test(current)) return false;
+  const config = read("models.json").providers?.[current];
+  const state = read(stateFile(current));
+  if (!config || !state.baseUrl) return false;
+  // Only the provider this session will start with must pass the pin check;
+  // a drifted entry for some other provider is that provider's problem.
+  assertPin({id: current, config, state});
+  return nonempty(read("auth.json")[current]?.key);
 }
 
 export async function diagnostics(options = {}) {

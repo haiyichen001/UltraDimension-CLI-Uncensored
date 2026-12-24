@@ -16,6 +16,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("re_triage", os.path.join(HERE, "re-triage.py"))
 rt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rt)
+_spec_rs = importlib.util.spec_from_file_location("re_sample", os.path.join(HERE, "re-sample.py"))
+rs = importlib.util.module_from_spec(_spec_rs)
+_spec_rs.loader.exec_module(rs)
 
 
 def setUpModule():
@@ -197,6 +200,25 @@ class TestCli(unittest.TestCase):
 
     def test_missing_file_returns_2(self):
         self.assertEqual(rt.main([os.path.join(TMP, "nope.bin")]), 2)
+
+
+class TestSampleMachO(unittest.TestCase):
+    def test_detect_and_endianness_of_all_four_mach_o_magics(self):
+        cases = [
+            (b"\xcf\xfa\xed\xfe", "<", 64, "小端", "arm64"),
+            (b"\xce\xfa\xed\xfe", "<", 32, "小端", "arm"),
+            (b"\xfe\xed\xfa\xce", ">", 32, "大端", "arm"),
+            (b"\xfe\xed\xfa\xcf", ">", 64, "大端", "arm64"),
+        ]
+        for magic, order, bits, endian, arch in cases:
+            with self.subTest(magic=magic.hex()):
+                cputype = 0x0100000C if bits == 64 else 12
+                head = magic + struct.pack(order + "IIIIII", cputype, 0, 2, 0, 0, 0) + b"\x00" * 32
+                kind, facts = rs.detect(head)
+                self.assertEqual(kind, "macho")
+                self.assertEqual((facts["bits"], facts["endian"]), (bits, endian))
+                self.assertEqual(facts["arch"], arch)
+                self.assertEqual(facts["objtype"], "EXECUTE")
 
 
 if __name__ == "__main__":

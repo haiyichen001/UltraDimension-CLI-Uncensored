@@ -15,7 +15,9 @@ function mib(env, name, fallback) {
   return Number(text);
 }
 
-export function budget(env = process.env, bytes = totalmem()) {
+// Size the session from the memory the OS actually grants this process
+// (cgroup/container limit), matching the scheduler's capacity().
+export function budget(env = process.env, bytes = process.constrainedMemory?.() || totalmem()) {
   const ram = Math.floor(bytes / MiB);
   const session = mib(env, "UD_SESSION_MEMORY_MIB", Math.max(256, Math.min(12288, Math.floor(ram * .4))));
   const agent = mib(env, "UD_AGENT_MEMORY_MIB", Math.min(6144, session));

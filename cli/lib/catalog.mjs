@@ -60,7 +60,7 @@ export async function discover(base, api, key, timeout = 15000) {
   const headers = claude ? {"x-api-key":key, "anthropic-version":"2023-06-01"} :
     google ? {"x-goog-api-key":key} : {Authorization:"Bearer " + key};
   const path = base + (claude ? "/v1/models" : "/models");
-  const seen = new Set(), rows = new Map(), signal = AbortSignal.timeout(timeout);
+  const seen = new Set(), rows = new Map();
   let cursor;
   do {
     const url = new URL(path);
@@ -69,7 +69,10 @@ export async function discover(base, api, key, timeout = 15000) {
       seen.add(cursor);
       url.searchParams.set(google ? "pageToken" : "after_id", cursor);
     }
-    const response = await fetch(url.href, {headers, redirect:"error", signal});
+    // One timeout per page request: a background refresh has a short budget
+    // per request, and a multi-page catalog must not spend one page's budget
+    // on the next page's fetch.
+    const response = await fetch(url.href, {headers, redirect:"error", signal: AbortSignal.timeout(timeout)});
     if (!response.ok) {
       const hint = [401,403].includes(response.status) ? "，请确认密钥和平台匹配，账号有模型访问权限。" : "";
       throw Object.assign(Error("模型清单请求失败 HTTP " + response.status + hint), {status:response.status});

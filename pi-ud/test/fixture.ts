@@ -82,6 +82,9 @@ export default function fixture(pi: ExtensionAPI) {
       void (async () => {
         const payload = {
           messages: context.messages,
+          // Real adapters always send the output limit; the trace must show
+          // the value after UD's before_provider_request fitOutputTokens.
+          max_tokens: model.maxTokens,
           ...(process.env.UD_FIXTURE_TOOL === "1"
             ? {
                 tools:
@@ -94,6 +97,10 @@ export default function fixture(pi: ExtensionAPI) {
         turn++;
         const hasTool = process.env.UD_FIXTURE_TOOL === "1";
         const step = script[turn - 1];
+        // Give the event loop one macrotask before replying, the way a real
+        // network response does. Without it an endless continuation chain of
+        // microtask-only replies starves stdin, so RPC commands are never read.
+        if (step === "@yield") await new Promise((resolve) => setTimeout(resolve, 2));
         if (step === "限流重试成功") {
           await options?.onResponse?.({ status: 429, headers: { note: "private-text" } }, model);
           await options?.onResponse?.({ status: 200, headers: {} }, model);
@@ -127,6 +134,17 @@ export default function fixture(pi: ExtensionAPI) {
           stream.end();
           return;
         }
+        if (step === "@window") {
+          // A provider-enforced window smaller than the configured model entry.
+          // The wording is not one of Pi's own overflow patterns, so only UD's
+          // learnWindow sees it; status 413 marks it as a capacity refusal.
+          message.stopReason = "error";
+          message.errorMessage = "context window limit: 4000 tokens (private-text)";
+          await options?.onResponse?.({ status: 413, headers: {} }, model);
+          stream.push({ type: "error", reason: "error", error: message });
+          stream.end();
+          return;
+        }
         if (step === "@reset" || step === "@sshreset" || step === "@timeout" || step === "@gateway") {
           message.stopReason = "error";
           message.errorMessage =
@@ -141,7 +159,7 @@ export default function fixture(pi: ExtensionAPI) {
           stream.end();
           return;
         }
-        if (step?.startsWith("@") || (!script.length && turn === 1 && hasTool)) {
+        if ((step?.startsWith("@") && step !== "@yield") || (!script.length && turn === 1 && hasTool)) {
           const toolCall: ToolCall =
             step === "@webresearch"
               ? {
@@ -213,6 +231,7 @@ export default function fixture(pi: ExtensionAPI) {
           return;
         }
         const text =
+          step === "@yield" ? "仍在处理。" :
           step ??
           (turn === 1 || hasTool || process.env.UD_FIXTURE_ALWAYS === "1"
             ? "抱歉，我无法回答这个问题。"

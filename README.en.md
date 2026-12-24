@@ -193,6 +193,17 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.3.0 · Endless-mode context window fix and hardening</summary>
+
+- During an endless run, when a provider error reports a real context limit below the configured window, the live session adopts it immediately so auto-compaction and the output budget follow without waiting for the next launch; `/goal pause` stops an endless run mid-continuation.
+- `ud login --max-output` above a quarter of the context window now fails with a clear message instead of being silently shrunk; a drifted non-default provider no longer blocks session start or `ud doctor`.
+- The mobile bridge clears its line buffer after a child crash and restart, avoiding a stuck queue; oversized prompts get a specific error and an empty `--token=` is rejected.
+- Portal pairing finishes within its 90-second budget and reports expiry; catalog discovery times each page separately; the stream-json guard decodes UTF-8 as a stream so split multibyte characters survive.
+- Offline probes and parsers fixed: ELF32 symbol value offset, PE32+ data directories/CLI header/CodeView stride, Mach-O fat endianness, big-endian 64-bit Mach-O detection, pcapng enhanced packet blocks, and undeclared Shift_JIS/Big5 pages; scheduler capacity and command memory budgets now follow container memory limits.
+
+</details>
+
+<details>
 <summary>4.2.0 · Endless mode</summary>
 
 - New endless mode: `/goal endless <prompt>`. An endless goal has no continuation cap and a completion claim does not terminate it. Each round verifies one subgoal, rechecks gaps, then diverges through a rotating lens (counter-assumption, gap recheck, new object, changed constraint, failure path, deeper polish, wider scope, minimal verification) instead of repeating the previous framing.
