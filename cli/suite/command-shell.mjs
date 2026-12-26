@@ -6,6 +6,7 @@ import {createBashToolDefinition, createPowerShellToolDefinition, getAgentDir} f
 import {createLocalBashOperations} from "../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js";
 import {createLocalPowerShellOperations} from "../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/powershell.js";
 import {backend, budget} from "../lib/command-memory.mjs";
+import {bounded} from "./command-deadline.mjs";
 import {execution} from "./command-spawn.mjs";
 
 const owners = new AsyncLocalStorage();
@@ -59,7 +60,9 @@ export function commandShell(pi) {
               /fatal error:[^\n]*(heap|memory|allocation)/.test(text)) outOfMemory = true;
           return options.onData(chunk);
         }};
-        const result = await execution.run(context, () => local.exec(command, cwd, seen));
+        const result = await bounded(execution.run(context, () => local.exec(command, cwd, seen)), {
+          timeout: options.timeout, signal: options.signal, child: () => context.child,
+        });
         if ((kind === "job" && result.exitCode === limitExit) ||
             (outOfMemory && result.exitCode !== 0)) {
           if (!manual) blocked.add(key);

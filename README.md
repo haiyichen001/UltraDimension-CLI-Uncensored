@@ -206,6 +206,15 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
+<summary>4.3.1 更新 · 本机命令超时后必定返回</summary>
+
+- 本机命令（bash / powershell）超时后不再卡在“执行工具”。此前超时只由固定版本的 Pi 宿主处理：发一次 kill（Windows 上是独立的后台 taskkill，错误被吞掉），然后无限等待输出管道关闭。kill 没打中时（taskkill 失败或太慢、shell 已退出而残留进程还占着输出管道），工具调用永远不返回，整轮对话停住。现在 UD 记录自己启动的子进程，超时宽限期后仍未结束就由 UD 直接终止整个命令进程树（Windows Job 关闭即杀），并以原有的“Command timed out after N seconds”结果交还模型继续；按 Esc 中止也有同样的兜底。
+- 实测本机 taskkill 退出要 5 秒左右，超时命令的返回时间从“超时值 + 约 5 秒”缩短为“超时值 + 约 2 秒”。
+- 新增单元测试 test/command-deadline.test.mjs，以及一条真实 CLI 端到端用例：屏蔽 Pi 的 taskkill 后，超时命令仍然返回超时结果，模型继续收尾。
+
+</details>
+
+<details>
 <summary>4.3.0 更新 · 无尽模式上下文窗口修复与工程化清理</summary>
 
 - 无尽模式续跑中，如果服务商报错写明实际上下文上限小于配置窗口，当前会话立即采用这个真实上限，自动压缩与单次输出预算随之调整，不再等下次启动；`/goal pause` 可在续跑途中随时停下。

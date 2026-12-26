@@ -141,7 +141,7 @@ function installedRevision(): string {
       dir = parent;
     }
   } catch { /* Fall through to the bundled fallback. */ }
-  return "4.3.0";
+  return "4.3.1";
 }
 export const revision = installedRevision();
 export function identityPrompt(tools: readonly string[]): string {

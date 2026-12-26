@@ -193,6 +193,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.3.1 · Local command timeouts always return</summary>
+
+- A timed-out local command (bash / powershell) no longer stays stuck in "running a tool". The timeout used to be handled only by the pinned Pi host: it sends one kill (a detached taskkill on Windows whose errors are swallowed) and then waits for the stdio pipes with no bound. When that kill does not land — taskkill fails or is slow, or the shell has already exited while a leftover process still holds the output pipes — the tool call never returns and the turn stops. UD now records the child it spawned, terminates the command tree itself (the Windows job closes with kill-on-close) if the call is still pending after a grace period, and returns the same "Command timed out after N seconds" result so the model continues; aborting with Esc gets the same backstop.
+- On the test machine taskkill takes about 5 seconds to exit, so a timed-out command now returns after the timeout plus about 2 seconds instead of about 5 more seconds.
+- New unit tests (test/command-deadline.test.mjs) and a real CLI end-to-end case that blocks Pi's taskkill and shows the timeout still returns and the model finishes the turn.
+
+</details>
+
+<details>
 <summary>4.3.0 · Endless-mode context window fix and hardening</summary>
 
 - During an endless run, when a provider error reports a real context limit below the configured window, the live session adopts it immediately so auto-compaction and the output budget follow without waiting for the next launch; `/goal pause` stops an endless run mid-continuation.

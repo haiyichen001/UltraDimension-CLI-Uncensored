@@ -20,12 +20,12 @@ Object.assign(env,{UD_HOME:join(root,"profile"),HOME:root,USERPROFILE:root,TEMP:
   UD_TEST_TRACE:join(root,"trace.jsonl"),GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:join(root,".gitconfig"),
   NODE_OPTIONS:"--import="+new URL("./transport.mjs",import.meta.url).href});
 test.after(()=>rm(root,{recursive:true,force:true,maxRetries:3}));
-function run(args,actions=[],cwd=root) {
+function run(args,actions=[],cwd=root,extra={}) {
   writeFileSync(env.UD_TEST_TRACE,"");
   // Large model replies can exceed the OS environment variable size limit.
   const script=join(root,"fixture-actions.json");
   writeFileSync(script,JSON.stringify(actions));
-  const r=spawnSync(node,[entry,...args],{env:{...env,UD_TEST_ACTIONS_FILE:script},cwd,
+  const r=spawnSync(node,[entry,...args],{env:{...env,...extra,UD_TEST_ACTIONS_FILE:script},cwd,
     encoding:"utf8",timeout:90000,maxBuffer:8*1024*1024,input:"fake-key\n"});
   assert.ifError(r.error);
   assert.equal(r.status,0,r.stderr.slice(-1200)+r.stdout.slice(-1000));
@@ -1163,4 +1163,19 @@ test("Pi Web permits UD's pure checkpoint but still blocks machine tools in the 
     env.PI_OFFLINE="1";
     rmSync(config,{force:true});
   }
+});
+test("a timed-out shell command settles instead of hanging when the backend kill does not land",{skip:process.platform!=="win32",timeout:60000},()=>{
+  // The SDK ends a timeout with a detached taskkill and waits for the pipes
+  // without a bound. Block that kill and the turn must still return with the
+  // timeout notice instead of staying stuck in the tool call forever.
+  const blocker="--import="+new URL("./block-taskkill.mjs",import.meta.url).href;
+  const started=Date.now();
+  const events=lines(run(["-p","--mode","json","--offline","--no-context-files","--no-mcp","--ud-continue","off","运行一个必定超时的命令。"],
+    [["bash",{command:"while true; do sleep 1; done",timeout:1}]],root,{NODE_OPTIONS:env.NODE_OPTIONS+" "+blocker}));
+  const [result]=checkResults(events,[["bash",{}]]);
+  assert.equal(result.error,true);
+  assert.match(text(result),/Command timed out after 1 seconds/);
+  assert.ok(Date.now()-started<30000,"the turn settled instead of waiting for the command to end");
+  assert.ok(events.some(e=>e.type==="message_end"&&e.message.role==="assistant"&&
+    JSON.stringify(e.message.content).includes("END_UD_TEST")),"the model continued after the timeout");
 });
