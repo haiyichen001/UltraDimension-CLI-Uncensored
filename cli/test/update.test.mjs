@@ -130,6 +130,46 @@ test("real archive, failed health check, one-shot update, cached offline dispatc
   assert.deepEqual(calls(),[]);
 });
 
+test("update validation prepares a copy of the real profile, never the real profile",t=>{
+  const {run,dir,home,archive}=fixture(t);
+  const source=join(dir,"release");
+  mkdirSync(join(source,"package"),{recursive:true});
+  copyFileSync(process.execPath,join(source,binary));
+  writeFileSync(join(source,"package","package.json"),JSON.stringify({name:pkg.name,version}));
+  writeFileSync(join(source,"package","ud.mjs"),[
+    'import {existsSync,mkdirSync,writeFileSync} from "node:fs";',
+    'import {join} from "node:path";',
+    'const [command]=process.argv.slice(2);',
+    'const agent=join(process.env.UD_HOME,"agent");',
+    'if (command==="--version") console.log("UltraDimension "+'+JSON.stringify(version)+');',
+    'else if (command==="doctor"){',
+    '  mkdirSync(join(agent,"extensions","ud-team"),{recursive:true});',
+    '  mkdirSync(join(agent,"ud"),{recursive:true});',
+    '  writeFileSync(join(agent,"extensions","ud-team","index.ts"),"staged "+process.env.UD_HOME);',
+    '  writeFileSync(join(agent,"ud","distribution.json"),JSON.stringify({version:'+JSON.stringify(version)+'}));',
+    '  if (process.env.UD_TEST_SAW) writeFileSync(process.env.UD_TEST_SAW,JSON.stringify({settings:existsSync(join(agent,"settings.json")),home:process.env.UD_HOME}));',
+    '}'
+  ].join("\n"));
+  const tar=spawnSync("tar",[process.platform==="win32"?"-acf":"-czf",archiveName(version),"-C","release",binary,"package"],
+    {cwd:dir,encoding:"utf8"});
+  assert.equal(tar.status,0,tar.stderr);
+  writeFileSync(archive+".sha",createHash("sha256").update(readFileSync(archive)).digest("hex"));
+  const agentDir=join(home,"agent");
+  const wrapper=join(agentDir,"extensions","ud-team","index.ts");
+  mkdirSync(join(agentDir,"extensions","ud-team"),{recursive:true});
+  mkdirSync(join(agentDir,"ud"),{recursive:true});
+  writeFileSync(wrapper,"real wrapper");
+  writeFileSync(join(agentDir,"settings.json"),JSON.stringify({theme:"ultradimension"}));
+  writeFileSync(join(agentDir,"ud","distribution.json"),JSON.stringify({version:"1.0.0"}));
+  const saw=join(dir,"saw.json");
+  run(["update"],"",0,{UD_TEST_SAW:saw});
+  assert.equal(readFileSync(wrapper,"utf8"),"real wrapper");
+  assert.equal(JSON.parse(readFileSync(join(agentDir,"ud","distribution.json"),"utf8")).version,"1.0.0");
+  const round=JSON.parse(readFileSync(saw,"utf8"));
+  assert.equal(round.settings,true);
+  assert.notEqual(round.home,home);
+});
+
 test("dev cache sync updates the extension copy, backs up replaced files and is idempotent",t=>{
   const dir=mkdtempSync(join(tmpdir(),"ud dev sync "));
   t.after(()=>rm(dir,{recursive:true,force:true,maxRetries:3}));

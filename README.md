@@ -206,6 +206,15 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
+<summary>4.3.2 更新 · 自动更新自检不再改写真实配置</summary>
+
+- 自动更新在安装前会用暂存包对真实配置跑一轮 `ud doctor` 自检。自检前的准备步骤会把受管的子代理团队入口（`extensions/ud-team/index.ts`）指向暂存目录里的 `team-runtime.mjs`，并把发行版本戳写成新版本；安装完成、暂存目录改名删除后，入口里的路径失效，下次启动报 `Failed to load extension ... Cannot find module ...\.stage-XXXX\bundle\package\team-runtime.mjs`。版本戳已是新版本，启动时的缓存同步也不会再重写它。现在这一轮自检改在真实配置的副本上运行，真实配置在安装完成前保持原样，安装后由下一次启动正常同步资源并重写入口。
+- 从旧版本（4.0.0–4.3.1）升级时，执行自检的是旧版安装器。为让这次升级不再触发上述问题，暂存目录里的发行包运行 `ud doctor` 时不再准备配置（不同步资源、不重写团队入口、不写版本戳），只读取配置输出诊断。
+- 新增回归测试：自动更新自检只修改配置副本，不改真实配置；暂存包对空配置运行 `ud doctor` 不写入任何文件。
+
+</details>
+
+<details>
 <summary>4.3.1 更新 · 本机命令超时后必定返回</summary>
 
 - 本机命令（bash / powershell）超时后不再卡在“执行工具”。此前超时只由固定版本的 Pi 宿主处理：发一次 kill（Windows 上是独立的后台 taskkill，错误被吞掉），然后无限等待输出管道关闭。kill 没打中时（taskkill 失败或太慢、shell 已退出而残留进程还占着输出管道），工具调用永远不返回，整轮对话停住。现在 UD 记录自己启动的子进程，超时宽限期后仍未结束就由 UD 直接终止整个命令进程树（Windows Job 关闭即杀），并以原有的“Command timed out after N seconds”结果交还模型继续；按 Esc 中止也有同样的兜底。

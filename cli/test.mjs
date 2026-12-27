@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
+  symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -216,6 +217,34 @@ test("bootstrap, preservation and offline update checks", () => {
   assert.equal(read("settings.json").hideThinkingBlock,false);
   run(["update",entry,"0".repeat(64)],{},1);
   assert.ok(!existsSync(env.PI_CODING_AGENT_DIR));
+});
+test("a staged update bundle never prepares the profile", () => {
+  // The previous version's installer validates the new bundle with UD_HOME
+  // pointing at the live profile; the staged doctor must leave it untouched.
+  const dir = mkdtempSync(join(tmpdir(), "ud-staged-"));
+  try {
+    const staged = join(dir, ".stage-test", "bundle", "package");
+    mkdirSync(join(staged, "lib"), {recursive: true});
+    mkdirSync(join(staged, "assets", "extensions", "ultradimension"), {recursive: true});
+    copyFileSync(join(import.meta.dirname, "ud.mjs"), join(staged, "ud.mjs"));
+    copyFileSync(join(import.meta.dirname, "package.json"), join(staged, "package.json"));
+    for (const name of readdirSync(join(import.meta.dirname, "lib")))
+      copyFileSync(join(import.meta.dirname, "lib", name), join(staged, "lib", name));
+    for (const name of ["errors.mjs", "runtime.mjs"])
+      copyFileSync(join(import.meta.dirname, "assets", "extensions", "ultradimension", name),
+        join(staged, "assets", "extensions", "ultradimension", name));
+    symlinkSync(join(import.meta.dirname, "node_modules"), join(staged, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir");
+    const home = join(dir, "home");
+    const r = spawnSync(node, [join(staged, "ud.mjs"), "doctor"], {
+      env: {...env, UD_HOME: home}, cwd: dir, encoding: "utf8", timeout: 60000,
+    });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.ok(!existsSync(home), "staged doctor wrote to the profile");
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });
 test("only an untouched UD 3.12 team profile migrates to dynamic scheduling", () => {
   run(["doctor"]);

@@ -193,6 +193,15 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.3.2 · Update self-check no longer rewrites the live profile</summary>
+
+- Before installing, the auto-updater runs a staged `ud doctor` self-check against the real profile. The preparation step that runs first pointed the managed team wrapper (`extensions/ud-team/index.ts`) at `team-runtime.mjs` inside the staging directory and stamped the distribution as the new version; once the install renamed the bundle and removed the staging directory, the wrapper path was gone, the next launch failed with `Failed to load extension ... Cannot find module ...\.stage-XXXX\bundle\package\team-runtime.mjs`, and because the stamp already read the new version the launcher's cache sync did not rewrite it. The second round now runs on a copy of the real profile, leaving the real one untouched until the install completes; the next launch syncs assets and rewrites the wrapper as usual.
+- Upgrades from older releases (4.0.0–4.3.1) are still validated by the previous installer. So that this upgrade cannot trigger the problem again, a bundle running from a staging directory no longer prepares the profile when `ud doctor` runs (no asset sync, team wrapper rewrite or version stamp) and only reports diagnostics.
+- New regression tests: update validation only modifies the profile copy, and a staged bundle running `ud doctor` on an empty profile writes no files.
+
+</details>
+
+<details>
 <summary>4.3.1 · Local command timeouts always return</summary>
 
 - A timed-out local command (bash / powershell) no longer stays stuck in "running a tool". The timeout used to be handled only by the pinned Pi host: it sends one kill (a detached taskkill on Windows whose errors are swallowed) and then waits for the stdio pipes with no bound. When that kill does not land — taskkill fails or is slow, or the shell has already exited while a leftover process still holds the output pipes — the tool call never returns and the turn stops. UD now records the child it spawned, terminates the command tree itself (the Windows job closes with kill-on-close) if the call is still pending after a grace period, and returns the same "Command timed out after N seconds" result so the model continues; aborting with Esc gets the same backstop.

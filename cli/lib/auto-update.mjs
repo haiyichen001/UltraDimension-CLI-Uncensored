@@ -3,8 +3,8 @@
 import {spawn, spawnSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {basename, dirname, join} from "node:path";
-import {existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
-  statSync, unlinkSync, writeFileSync} from "node:fs";
+import {copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
+  renameSync, statSync, unlinkSync, writeFileSync} from "node:fs";
 import {rm} from "node:fs/promises";
 import {agent, app, home, pkg, prepareTeam} from "./profile.mjs";
 import {archiveName, download, latest, newer, stable} from "./releases.mjs";
@@ -137,14 +137,47 @@ function acquire() {
   }
 }
 
+// Node 24.13 on Windows crashes inside cpSync on non-ASCII paths; the copy
+// walks the tree with plain directory and file calls instead.
+function copyTree(from, to) {
+  const entry = lstatSync(from);
+  if (entry.isDirectory()) {
+    mkdirSync(to, { recursive: true });
+    for (const name of readdirSync(from)) copyTree(join(from, name), join(to, name));
+  } else if (entry.isFile()) {
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+  }
+}
+
+// The staged doctor prepares the home it is given: it syncs the staged assets,
+// rewrites the managed team wrapper and the distribution stamp. The real-profile
+// round therefore runs on a copy of the configuration: preparing the real home
+// pointed the team wrapper at the staging directory, which is removed once the
+// install renames the bundle.
+function profileCopy(probe) {
+  const copy = join(dirname(probe), "profile");
+  const target = join(copy, "agent");
+  mkdirSync(target, { recursive: true });
+  for (const name of ["settings.json","models.json","auth.json","models-store.json"])
+    if (existsSync(join(agent,name))) copyFileSync(join(agent,name), join(target,name));
+  for (const name of ["ud","extensions/pi-web/runtime.json"]) {
+    const source = join(agent, ...name.split("/"));
+    if (!existsSync(source)) continue;
+    copyTree(source, join(target, ...name.split("/")));
+  }
+  return copy;
+}
+
 function validate(dir,version,probe) {
   const {node,entry} = inspect(dir,version);
   const base = {cwd:dir,windowsHide:true,encoding:"utf8",timeout:60000,
     env:{...process.env,UD_AUTO_UPDATE:"0",PI_OFFLINE:"1",NODE_OPTIONS:""}};
-  // Two rounds: a pristine probe home proves the bundle stands alone, then
-  // the real profile proves existing configuration survives the upgrade.
-  // Doctor is read-only, so the second round cannot rewrite user config.
-  for (const probeHome of [probe, home]) {
+  // Two rounds: a pristine probe home proves the bundle stands alone, then a
+  // copy of the real profile proves existing configuration survives the
+  // upgrade. The staged doctor prepares the home it is given, so the second
+  // round reads the copy and cannot rewrite the real profile.
+  for (const probeHome of [probe, profileCopy(probe)]) {
     const options = {...base, env:{...base.env,UD_HOME:probeHome}};
     const check = spawnSync(node,[entry,"--version"],options);
     if (check.status!==0 || check.stdout.trim()!=="UltraDimension "+version ||

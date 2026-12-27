@@ -39,7 +39,15 @@ export const save = (name, data) => write(name, JSON.stringify(data, null, 2) + 
 export function prepareTeam(previousVersion, agentDir = agent) {
   team(app, agentDir, (name, data) => write(name, data, agentDir), previousVersion);
 }
+// A staged update bundle (updates/<platform>-<arch>/.stage-*) is only being
+// checked: the previous version's installer still points UD_HOME at the live
+// profile, and the staging directory is removed once the bundle is renamed
+// into place. Preparing from there would write the team wrapper with that
+// vanishing path and stamp the profile as already upgraded. Only an installed
+// bundle prepares the profile.
+const staged = /(^|[\\/])\.stage-/.test(app);
 export function prepare() {
+  if (staged) return;
   const assets = join(app, "assets");
   const settings = read("settings.json");
   const stamp = "ud/distribution.json";
