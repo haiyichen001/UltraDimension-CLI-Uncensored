@@ -10,6 +10,10 @@ import { sessionTitles } from "./title.ts";
 import { answerText, renderReply } from "./reply.ts";
 import { registerBtw } from "./btw.ts";
 
+// A tool call running this long gets an interrupt reminder on the working
+// line, like the model's 30-second quiet notice.
+const TOOL_WAIT_NOTICE_MS = 60_000;
+
 function sessionInfo(pi: ExtensionAPI, ctx: ExtensionContext, ud: boolean): SessionInfo {
   const model = ctx.model;
   return {
@@ -63,8 +67,9 @@ export default function ui(pi: ExtensionAPI) {
   // Pi's loader pads both edges and separates the spinner with one space.
   const loaderWidth = visibleWidth(frames[0]) + 3;
   let run: {
-    start: number; tools: number; pending: number; errors: number; phase: string;
+    start: number; tools: number; errors: number; phase: string;
     outcome: string; first: string | null; lastModelEvent?: number; tick: () => void; delegated: boolean;
+    pending: { id?: string; name?: string; start: number }[];
   } | undefined;
   pi.events?.on("pi-tasks:state", event => {
     task = taskNotice(event, task?.id);
@@ -303,21 +308,34 @@ export default function ui(pi: ExtensionAPI) {
     const tick = () => {
       if (!run) return;
       const now = performance.now();
-      const quiet = run.lastModelEvent !== undefined && now - run.lastModelEvent >= 30_000;
-      const phase = quiet ? "模型已 30 秒以上没有新响应，按 " + interruptKey + " 中断" : run.phase;
       const width = columns - loaderWidth;
-      const line = (background && phase === "子代理执行中" ? "并行处理" : phase) + " · " + elapsedTime(now - start);
+      const tool = run.pending[0];
+      let line: string;
+      if (tool) {
+        // While a tool runs, its own wait is what the user is watching: the
+        // clock starts at this call and stays on the oldest pending call, so
+        // parallel calls cannot reset it. The turn clock resumes afterwards.
+        const waited = now - tool.start;
+        const subject = tool.name ? "工具 " + tool.name : "工具";
+        line = waited >= TOOL_WAIT_NOTICE_MS
+          ? subject + (tool.name ? " " : "") + "已执行 " + elapsedTime(waited) + "，按 " + interruptKey + " 中断"
+          : (tool.name === "subagent" ? (background ? "并行处理" : "子代理执行中") : "执行工具" + (tool.name ? " " + tool.name : "")) + " · " + elapsedTime(waited);
+      } else {
+        const quiet = run.lastModelEvent !== undefined && now - run.lastModelEvent >= 30_000;
+        const phase = quiet ? "模型已 30 秒以上没有新响应，按 " + interruptKey + " 中断" : run.phase;
+        line = (background && phase === "子代理执行中" ? "并行处理" : phase) + " · " + elapsedTime(now - start);
+      }
       ctx.ui.setWorkingMessage(withTaskNotice(visibleWidth(line) > width ? clip(line, width) : line,
         background ? "子代理 " + background : task?.text, width, ctx.ui.theme));
     };
-    run = { start, tools: 0, pending: 0, errors: 0, phase: "处理中",
+    run = { start, tools: 0, pending: [], errors: 0, phase: "处理中",
       outcome: "完成", first: ctx.sessionManager?.getLeafId?.() ?? null, tick, delegated: agentNotice || !!background };
     agentNotice = false;
     tick();
     clock = setInterval(tick, 1000).unref();
   });
   pi.on("before_provider_request", () => {
-    if (!run || run.pending) return;
+    if (!run || run.pending.length) return;
     run.lastModelEvent = performance.now();
     showPhase(run.outcome === "失败" ? "正在重试模型请求" : "等待模型响应");
   });
@@ -340,7 +358,7 @@ export default function ui(pi: ExtensionAPI) {
   pi.on("tool_execution_start", event => {
     if (!run || event.parentToolCallId) return;
     run.lastModelEvent = undefined;
-    run.pending++;
+    run.pending.push({ id: event.toolCallId, name: event.toolName, start: performance.now() });
     if (event.toolName === "subagent") run.delegated = true;
     showPhase(event.toolName === "subagent" ? "子代理执行中" : "执行工具");
   });
@@ -348,8 +366,10 @@ export default function ui(pi: ExtensionAPI) {
     if (!run || event.parentToolCallId) return;
     run.tools++;
     if (event.isError) run.errors++;
-    if (run.pending) run.pending--;
-    if (!run.pending) showPhase("处理中");
+    const index = event.toolCallId ? run.pending.findIndex(tool => tool.id === event.toolCallId) : 0;
+    if (index >= 0) run.pending.splice(index, 1);
+    else if (run.pending.length) run.pending.shift();
+    if (!run.pending.length) showPhase("处理中");
   });
   pi.on("message_end", ({ message }, ctx) => {
     if (message.role === "user" || message.role === "custom") tools.boundary();

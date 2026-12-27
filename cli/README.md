@@ -63,6 +63,12 @@ Windows 拒绝超额申请。收到单条命令的超限通知后，UD 停止该
 
 Linux 需要 cgroup v2 内存控制器、运行中的 systemd 用户管理器及支持 `--expand-environment` 的 systemd-run。该方式仅限制单条命令并禁用其交换空间。缺少这些条件的 Linux 环境和 macOS 仅调整并发。限制适用于已加载 UD 扩展的受管本机 Shell 工具，不覆盖独立的 UD 会话、远程进程、WSL 内部进程或其他扩展自行创建的程序。
 
+## 命令超时
+
+bash 和 powershell 工具未指定 `timeout` 时默认 300 秒超时，手动输入的 `!` 命令不设默认上限。超时后 UD 结束该命令的进程树，工具返回 `Command timed out after N seconds`，模型可带上更大的 `timeout`（秒）重试。启动前设置 `UD_COMMAND_TIMEOUT_SECONDS` 可更改默认值。
+
+工具执行期间，终端运行提示显示当前工具的等待时间，多个并行调用以最早开始的那个为准；单个工具执行超过 60 秒时提示按 `Esc` 中断。等待模型响应的 30 秒静默提醒与此分开计算。
+
 ## 本地错误诊断
 
 `ud errors` 无需登录或联网，默认查看最近 7 个 UTC 日。用 `ud errors --days 30 --json` 查看全部分组。会话里输入 `/ud errors 7` 可直接查看摘要。文本报告优先显示中断次数最多的 12 类问题。

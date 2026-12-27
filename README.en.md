@@ -193,6 +193,16 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.3.3 · Visible tool wait time, default command timeout and long-task rules</summary>
+
+- While a tool runs, the terminal working line now times that tool instead of the whole turn: the clock starts at the call and follows the oldest pending call when several run in parallel, and the turn clock resumes afterwards. The old line showed only total turn time, hiding how long the current tool had been waiting. After 60 seconds in one tool it shows a reminder with the tool name, elapsed time and the interrupt key (for example 工具 bash 已执行 01:23，按 Esc 中断), matching the 30-second quiet notice for model waits.
+- bash / powershell calls that omit `timeout` now get a default 300-second deadline; previously they waited with no bound at all. The call returns the usual "Command timed out after N seconds" and the model can retry with a larger timeout. Manual `!` commands keep no default limit. `UD_COMMAND_TIMEOUT_SECONDS` overrides the default.
+- The tool declaration and system rules state the default timeout: pass an explicit timeout for long jobs, do not poll with sleep loops, and start long tasks in the background before checking with short commands.
+- New tests cover the per-tool timer and 60-second notice, the default-timeout policy and env validation, the declaration and rules text, and an end-to-end case where a command without timeout reaches the default deadline and the turn continues.
+
+</details>
+
+<details>
 <summary>4.3.2 · Update self-check no longer rewrites the live profile</summary>
 
 - Before installing, the auto-updater runs a staged `ud doctor` self-check against the real profile. The preparation step that runs first pointed the managed team wrapper (`extensions/ud-team/index.ts`) at `team-runtime.mjs` inside the staging directory and stamped the distribution as the new version; once the install renamed the bundle and removed the staging directory, the wrapper path was gone, the next launch failed with `Failed to load extension ... Cannot find module ...\.stage-XXXX\bundle\package\team-runtime.mjs`, and because the stamp already read the new version the launcher's cache sync did not rewrite it. The second round now runs on a copy of the real profile, leaving the real one untouched until the install completes; the next launch syncs assets and rewrites the wrapper as usual.

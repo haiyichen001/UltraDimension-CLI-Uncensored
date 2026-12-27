@@ -1179,3 +1179,14 @@ test("a timed-out shell command settles instead of hanging when the backend kill
   assert.ok(events.some(e=>e.type==="message_end"&&e.message.role==="assistant"&&
     JSON.stringify(e.message.content).includes("END_UD_TEST")),"the model continued after the timeout");
 });
+test("a shell command without timeout gets the default deadline",{skip:process.platform!=="win32",timeout:60000},()=>{
+  const started=Date.now();
+  const events=lines(run(["-p","--mode","json","--offline","--no-context-files","--no-mcp","--ud-continue","off","运行一个必定超时的命令。"],
+    [["bash",{command:"while true; do sleep 1; done"}]],root,{UD_COMMAND_TIMEOUT_SECONDS:"1"}));
+  const [result]=checkResults(events,[["bash",{}]]);
+  assert.equal(result.error,true);
+  assert.match(text(result),/Command timed out after 1 seconds/);
+  assert.ok(Date.now()-started<30000,"the default deadline settled the call");
+  assert.ok(events.some(e=>e.type==="message_end"&&e.message.role==="assistant"&&
+    JSON.stringify(e.message.content).includes("END_UD_TEST")),"the model continued after the timeout");
+});

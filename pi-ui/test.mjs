@@ -699,7 +699,7 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   handlers.tool_execution_end({isError:false}, ctx);
   now = 67450;
   tick();
-  assert.equal(messages.at(-1), "执行工具 · 01:07");
+  assert.equal(messages.at(-1), "执行工具 · 00:37");
   handlers.tool_execution_end({isError:false}, ctx);
   handlers.agent_start({}, ctx);
   tick();
@@ -718,6 +718,46 @@ test("clock follows one agent run across tools, stops on settle or shutdown and 
   assert.equal(tick, undefined);
   handlers.agent_start({}, {mode:"rpc"});
   assert.equal(tick, undefined);
+});
+
+test("the working line times the oldest running tool and reminds after a minute", t => {
+  const handlers = loadUI(), messages = [];
+  const ctx = {mode:"tui", ui:{setWorkingMessage(s) { messages.push(s); }, setWidget() {}}};
+  let now = 0, tick;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "setInterval", fn => { tick = fn; return {unref() { return this; }}; });
+  t.mock.method(globalThis, "clearInterval", () => { tick = undefined; });
+  handlers.agent_start({}, ctx);
+  now = 5000;
+  handlers.before_provider_request({}, ctx);
+  now = 20000;
+  tick();
+  assert.equal(messages.at(-1), "等待模型响应 · 00:20");
+  handlers.tool_execution_start({toolCallId:"a", toolName:"bash"}, ctx);
+  assert.equal(messages.at(-1), "执行工具 bash · 00:00");
+  now = 30000;
+  tick();
+  assert.equal(messages.at(-1), "执行工具 bash · 00:10");
+  // A call started later must not reset the wait shown for the first one.
+  handlers.tool_execution_start({toolCallId:"b", toolName:"read"}, ctx);
+  now = 80000;
+  tick();
+  assert.equal(messages.at(-1), "工具 bash 已执行 01:00，按 Esc 中断");
+  handlers.tool_execution_end({toolCallId:"a", isError:false}, ctx);
+  tick();
+  assert.equal(messages.at(-1), "执行工具 read · 00:50");
+  now = 95000;
+  tick();
+  assert.equal(messages.at(-1), "工具 read 已执行 01:05，按 Esc 中断");
+  handlers.tool_execution_end({toolCallId:"b", isError:false}, ctx);
+  assert.equal(messages.at(-1), "处理中 · 01:35");
+  handlers.tool_execution_start({toolCallId:"c", toolName:"subagent"}, ctx);
+  assert.equal(messages.at(-1), "子代理执行中 · 00:00");
+  now = 100000;
+  tick();
+  assert.equal(messages.at(-1), "子代理执行中 · 00:05");
+  handlers.tool_execution_end({toolCallId:"c", isError:false}, ctx);
+  handlers.agent_settled({aborted:false}, ctx);
 });
 
 test("终端区分截断、暂停、中断、失败和重试后完成", async () => {

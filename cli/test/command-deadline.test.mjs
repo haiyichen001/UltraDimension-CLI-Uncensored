@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
-import {bounded} from "../suite/command-deadline.mjs";
+import {bounded, DEFAULT_TIMEOUT_SECONDS, defaultTimeout} from "../suite/command-deadline.mjs";
+import {commandTimeout, shellDefinition, TIMEOUT_GUIDANCE} from "../suite/command-shell.mjs";
 
 const never = () => new Promise(() => {});
 function fakeChild(kill) {
@@ -73,4 +74,30 @@ test("a child spawned after the call started is still reachable", async () => {
   spawned = child;
   await assert.rejects(pending, (e) => e.message === "timeout:0.02");
   assert.equal(child.killed, 1);
+});
+
+test("model shell calls without timeout get the default deadline, manual bash keeps none", () => {
+  assert.equal(DEFAULT_TIMEOUT_SECONDS, 300);
+  assert.equal(commandTimeout(undefined, false), 300);
+  assert.equal(commandTimeout(undefined, true), undefined);
+  assert.equal(commandTimeout(5, false), 5);
+  assert.equal(commandTimeout(0, false), 0);
+  assert.equal(defaultTimeout({UD_COMMAND_TIMEOUT_SECONDS: "45"}), 45);
+  assert.equal(defaultTimeout({}), 300);
+  for (const bad of ["0", "-1", "abc", "Infinity"])
+    assert.throws(() => defaultTimeout({UD_COMMAND_TIMEOUT_SECONDS: bad}), /UD_COMMAND_TIMEOUT_SECONDS/);
+});
+
+test("the shell tool declaration and rules state the default timeout", async () => {
+  const {createBashToolDefinition} = await import("@earendil-works/pi-coding-agent");
+  const operations = {exec: async () => ({exitCode: 0})};
+  const definition = shellDefinition(createBashToolDefinition, operations);
+  assert.match(definition.parameters.properties.timeout.description, /default 300/);
+  assert.equal(definition.promptGuidelines.at(-1), TIMEOUT_GUIDANCE);
+  assert.equal(definition.promptGuidelines.length, 2);
+  assert.match(TIMEOUT_GUIDANCE, /300/);
+  assert.match(TIMEOUT_GUIDANCE, /sleep/);
+  // The host's shared schema must stay as shipped.
+  const builtin = createBashToolDefinition(process.cwd(), {operations});
+  assert.match(builtin.parameters.properties.timeout.description, /no default timeout/);
 });

@@ -14,6 +14,18 @@ export const GRACE_MS = 2000;
 export const SETTLE_MS = 1000;
 // Same idea for an abort signal whose backend kill does not land.
 export const ABORT_GRACE_MS = 2000;
+// A model tool call that omits timeout used to wait with no bound at all.
+// The shell applies this default deadline instead: the call returns the
+// normal timeout result and the model can retry with a larger timeout.
+export const DEFAULT_TIMEOUT_SECONDS = 300;
+export function defaultTimeout(env = process.env) {
+  const text = env.UD_COMMAND_TIMEOUT_SECONDS;
+  if (text === undefined || text === "") return DEFAULT_TIMEOUT_SECONDS;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds <= 0)
+    throw Error("UD_COMMAND_TIMEOUT_SECONDS 须为正数（秒）");
+  return seconds;
+}
 const MAX_TIMER = 2_147_483_647;
 
 function kill(child) {

@@ -206,6 +206,16 @@ node --test --test-name-pattern "指定读取的输入|修改后的测试|全量
 ## 版本记录
 
 <details open>
+<summary>4.3.3 更新 · 工具等待时间可见，默认命令超时与长任务规则</summary>
+
+- 工具执行期间，终端运行提示改为显示当前工具的等待时间：从该工具调用开始时计时，多个并行调用以最早开始的那个为准，工具结束后恢复整轮计时。此前执行工具时显示的是整轮总耗时，看不出当前工具已经等了多久。单个工具执行超过 60 秒时显示「工具 bash 已执行 01:23，按 Esc 中断」，与等待模型 30 秒的静默提醒对应。
+- bash / powershell 工具未指定 `timeout` 时默认 300 秒超时。此前模型不传 timeout 就没有任何上限，命令可以一直等下去。超时后照常返回「Command timed out after N seconds」，模型可带更大的 timeout 重试；手动输入的 `!` 命令不设默认上限。默认值可用 `UD_COMMAND_TIMEOUT_SECONDS` 更改。
+- 工具声明与系统规则同步写明默认超时：预计更久的命令显式传 timeout，不要用 sleep 循环轮询等待，长任务放到后台启动后再用短命令查看结果。
+- 新增测试：单工具计时与 60 秒提醒、默认超时策略与环境变量校验、工具声明和规则文案，以及不传 timeout 的命令到达默认截止并继续对话的端到端用例。
+
+</details>
+
+<details>
 <summary>4.3.2 更新 · 自动更新自检不再改写真实配置</summary>
 
 - 自动更新在安装前会用暂存包对真实配置跑一轮 `ud doctor` 自检。自检前的准备步骤会把受管的子代理团队入口（`extensions/ud-team/index.ts`）指向暂存目录里的 `team-runtime.mjs`，并把发行版本戳写成新版本；安装完成、暂存目录改名删除后，入口里的路径失效，下次启动报 `Failed to load extension ... Cannot find module ...\.stage-XXXX\bundle\package\team-runtime.mjs`。版本戳已是新版本，启动时的缓存同步也不会再重写它。现在这一轮自检改在真实配置的副本上运行，真实配置在安装完成前保持原样，安装后由下一次启动正常同步资源并重写入口。
