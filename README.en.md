@@ -116,7 +116,8 @@ When running from source, replace `ud` with `node cli/ud.mjs` from the repositor
 | `/skill:ud-research question` | Search for and read original sources with web tools enabled |
 | `/web evidence` | Trace citations to source pages and line numbers |
 | `/btw question` | Ask a quick question while the main task continues. Closing the overlay clears the exchange. Run `/btw` to start another question |
-| `/goal goal text` | Set the current session goal and start it right away when idle. Every request carries it, including after compaction and resume. `/goal pause` stops injection and auto-continuation; `/goal resume` restarts it keeping the used count. Auto-continuation runs only while `/ud continue` is on and pauses the goal at the 20-continuation cap. Endless mode: `/goal endless <prompt>` removes the cap and the completion stop; each round verifies a subgoal, rechecks gaps and diverges through a rotating lens until you pause, finish or clear it. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
+| `/goal goal text` | Set the current session goal and start it right away when idle. Every request carries it, including after compaction and resume. `/goal pause` stops injection and auto-continuation; `/goal resume` restarts it keeping the used count. Auto-continuation runs only while `/ud continue` is on and has no continuation cap. Run `/goal` to view it, `/goal done` to finish it, `/goal clear` to remove it |
+| `/endless prompt` | Endless mode, separate from `/goal`: it never stops on a completion claim; each round verifies a subgoal, rechecks gaps and diverges through a rotating lens until you stop it. `/endless` shows status, `/endless pause` pauses, `/endless resume` resumes, `/endless stop` stops it |
 | `/web wide open source speech recognition` | [Search across public indexes](pi-web/README.md#扩大公开网页覆盖面) and prioritize distinct hosts |
 | `/web site developer.mozilla.org AbortSignal` | Match terms locally against the site's sitemap, feeds and home page |
 | `/web recall "blue whale" samples 2024` | [Search previously read pages](pi-web/README.md#在已读网页中跨页查找) for matching lines, duplicate passages and missing terms without another network request |
@@ -193,6 +194,16 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.3.4 · Goals no longer pause at a continuation cap; endless mode starts with /endless</summary>
+
+- The `/goal` auto-pause after 20 continuations is gone. Hitting the cap used to print "UD 已暂停。会话目标连续续跑 20 次仍未达成" and stop injection; a goal now keeps auto-continuing until it writes the completion claim or the user runs `/goal pause`, `/goal done` or `/goal clear`.
+- Endless mode is detached from `/goal`: start it directly with `/endless <prompt>`. It is no longer stored as a goal and ignores the goal's completion claim and stopping rules. Run `/endless` to view it, `/endless pause` to pause, `/endless resume` to resume and `/endless stop` to stop it. Starting or setting either mode replaces the other.
+- Endless mode has its own session entry and survives compaction and session resume; state left by the old `/goal endless` form is not restored as a normal goal.
+- Updated tests and docs cover a goal continuing past 20 continuations to completion, pause and resume keeping the spent count, uncapped `/endless` continuation and stopping with `/endless pause`.
+
+</details>
+
+<details>
 <summary>4.3.3 · Visible tool wait time, default command timeout and long-task rules</summary>
 
 - While a tool runs, the terminal working line now times that tool instead of the whole turn: the clock starts at the call and follows the oldest pending call when several run in parallel, and the turn clock resumes afterwards. The old line showed only total turn time, hiding how long the current tool had been waiting. After 60 seconds in one tool it shows a reminder with the tool name, elapsed time and the interrupt key (for example 工具 bash 已执行 01:23，按 Esc 中断), matching the 30-second quiet notice for model waits.

@@ -141,7 +141,7 @@ function installedRevision(): string {
       dir = parent;
     }
   } catch { /* Fall through to the bundled fallback. */ }
-  return "4.3.3";
+  return "4.3.4";
 }
 export const revision = installedRevision();
 export function identityPrompt(tools: readonly string[]): string {
@@ -459,22 +459,18 @@ export type Outcome = { first: Label; final: Label; reviewed: boolean; verdict?:
 // entry without goal text; marking done keeps the text for /goal to show
 // but stops injection. Entries before a compaction boundary stay on the
 // branch, so the goal survives compaction and session resume.
-export type GoalState = { goal?: string; done?: boolean; paused?: boolean; endless?: boolean; attempts?: number; at: number };
-export const GOAL_MAX_CONTINUATIONS = 20;
+export type GoalState = { goal?: string; done?: boolean; paused?: boolean; attempts?: number; at: number };
 export type GoalArgs =
-  | { action: "set" | "endless"; text: string }
+  | { action: "set"; text: string }
   | { action: "show" | "status" | "done" | "clear" | "pause" | "resume" };
 export function parseGoalArgs(args: string): GoalArgs {
   const text = args.trim();
   if (!text) return { action: "show" };
   if (text === "done" || text === "clear" || text === "pause" || text === "resume" || text === "status")
     return { action: text };
-  if (text === "endless") return { action: "show" };
-  const endlessText = /^endless\s+(.+)$/u.exec(text)?.[1].trim();
-  if (endlessText) return { action: "endless", text: endlessText };
   return { action: "set", text };
 }
-export const GOAL_SUBCOMMANDS = ["endless", "done", "clear", "pause", "resume", "status"] as const;
+export const GOAL_SUBCOMMANDS = ["done", "clear", "pause", "resume", "status"] as const;
 export function goalArgumentCompletions(prefix: string) {
   const wanted = prefix.trim().toLowerCase();
   if (!wanted) return GOAL_SUBCOMMANDS.map((value) => ({ value, label: value }));
@@ -482,6 +478,26 @@ export function goalArgumentCompletions(prefix: string) {
   const matches = GOAL_SUBCOMMANDS.filter((value) => value.startsWith(wanted))
     .map((value) => ({ value, label: value }));
   return matches;
+}
+// Endless mode has its own session entry (ud-endless) and /endless command,
+// independent of /goal. Starting either mode replaces the other.
+export type EndlessState = { prompt?: string; paused?: boolean; attempts?: number; at: number };
+export type EndlessArgs =
+  | { action: "set"; text: string }
+  | { action: "show" | "status" | "pause" | "resume" | "stop" };
+export function parseEndlessArgs(args: string): EndlessArgs {
+  const text = args.trim();
+  if (!text) return { action: "show" };
+  if (text === "pause" || text === "resume" || text === "stop" || text === "status") return { action: text };
+  return { action: "set", text };
+}
+export const ENDLESS_SUBCOMMANDS = ["pause", "resume", "stop", "status"] as const;
+export function endlessArgumentCompletions(prefix: string) {
+  const wanted = prefix.trim().toLowerCase();
+  if (!wanted) return ENDLESS_SUBCOMMANDS.map((value) => ({ value, label: value }));
+  if (ENDLESS_SUBCOMMANDS.some((value) => value === wanted)) return [];
+  return ENDLESS_SUBCOMMANDS.filter((value) => value.startsWith(wanted))
+    .map((value) => ({ value, label: value }));
 }
 export function goalCompleteClaim(text: string | undefined): boolean {
   if (!text) return false;
@@ -498,8 +514,16 @@ export function goalStatusText(state?: GoalState, options: GoalStatusOptions = {
   const detail = options.waiting ? " · 等待子代理"
     : options.autoContinue === false ? " · 自动续跑关闭"
     : "";
-  if (state.endless) return `无尽模式进行中 · 第${round}轮${detail} · /goal 查看`;
   return `目标进行中 · 第${round}轮${detail} · /goal 查看`;
+}
+export function endlessStatusText(state?: EndlessState, options: GoalStatusOptions = {}): string | undefined {
+  if (!state?.prompt) return undefined;
+  if (state.paused) return "无尽模式已暂停 · /endless resume 继续";
+  const round = (state.attempts ?? 0) + 1;
+  const detail = options.waiting ? " · 等待子代理"
+    : options.autoContinue === false ? " · 自动续跑关闭"
+    : "";
+  return `无尽模式进行中 · 第${round}轮${detail} · /endless 查看`;
 }
 // One divergence lens per endless continuation, rotating by attempts so
 // later rounds cannot repeat the previous round's framing.
@@ -516,20 +540,23 @@ const ENDLESS_DIVERGENCE_LENSES = [
 function endlessDivergenceLens(attempts: number): string {
   return ENDLESS_DIVERGENCE_LENSES[attempts % ENDLESS_DIVERGENCE_LENSES.length];
 }
-export function goalContinuation(state?: GoalState): string | undefined {
-  if (!state?.goal || state.done || state.paused) return undefined;
+export function endlessContinuation(state?: EndlessState): string | undefined {
+  if (!state?.prompt || state.paused) return undefined;
   const attempts = state.attempts ?? 0;
-  if (state.endless) return [
+  return [
     "无尽模式继续，不要停下，不要输出完成标记，也不要以收尾或等待确认结束本轮。",
-    "目标：" + state.goal,
+    "目标：" + state.prompt,
     `这是第 ${attempts + 1} 轮无尽续跑。先达成一个可验证的子目标并验证结果，再复查缺口，换到这个角度继续发散执行：${endlessDivergenceLens(attempts)}`,
     "本轮完成后直接进入下一轮；新发现、偏差和新问题都转成下一轮任务，不等待用户确认。",
   ].join("\n");
-  if (attempts >= GOAL_MAX_CONTINUATIONS) return undefined;
+}
+export function goalContinuation(state?: GoalState): string | undefined {
+  if (!state?.goal || state.done || state.paused) return undefined;
+  const attempts = state.attempts ?? 0;
   return [
     "会话目标尚未完成，不要就此停下或只做总结。",
     "目标：" + state.goal,
-    `这是第 ${attempts + 1}/${GOAL_MAX_CONTINUATIONS} 次自动续跑。逐项核对目标条件，继续执行未完成的部分并验证结果。`,
+    `这是第 ${attempts + 1} 次自动续跑。逐项核对目标条件，继续执行未完成的部分并验证结果。`,
     "全部条件确认达成后，在回复最后一行单独写 `目标已完成：<证据摘要>` 并停止；未达成时不要写该标记。",
   ].join("\n");
 }
@@ -543,8 +570,13 @@ export function goalFromEntries(
   let state: GoalState | undefined;
   for (const entry of entries) {
     if (entry.type !== "custom" || entry.customType !== "ud-goal") continue;
-    const data = entry.data as GoalState | undefined;
+    const data = entry.data as (GoalState & { endless?: unknown }) | undefined;
     if (!data || typeof data !== "object" || typeof data.at !== "number") continue;
+    // Endless mode used to be stored as an endless goal; it is no longer a goal.
+    if (data.endless === true) {
+      state = { at: data.at };
+      continue;
+    }
     if (data.goal !== undefined && typeof data.goal !== "string") continue;
     state = {
       goal: typeof data.goal === "string" && data.goal ? data.goal : undefined,
@@ -552,26 +584,45 @@ export function goalFromEntries(
       at: data.at,
     };
     if (data.paused === true) state.paused = true;
-    if (data.endless === true) state.endless = true;
-    if (typeof data.attempts === "number" && Number.isFinite(data.attempts) && data.attempts > 0) {
-      const attempts = Math.floor(data.attempts);
-      state.attempts = state.endless ? attempts : Math.min(attempts, GOAL_MAX_CONTINUATIONS);
-    }
+    if (typeof data.attempts === "number" && Number.isFinite(data.attempts) && data.attempts > 0)
+      state.attempts = Math.floor(data.attempts);
+  }
+  return state;
+}
+export function endlessFromEntries(
+  entries: readonly { type?: string; customType?: string; data?: unknown }[],
+): EndlessState | undefined {
+  let state: EndlessState | undefined;
+  for (const entry of entries) {
+    if (entry.type !== "custom" || entry.customType !== "ud-endless") continue;
+    const data = entry.data as EndlessState | undefined;
+    if (!data || typeof data !== "object" || typeof data.at !== "number") continue;
+    if (data.prompt !== undefined && typeof data.prompt !== "string") continue;
+    state = {
+      prompt: typeof data.prompt === "string" && data.prompt ? data.prompt : undefined,
+      at: data.at,
+    };
+    if (data.paused === true) state.paused = true;
+    if (typeof data.attempts === "number" && Number.isFinite(data.attempts) && data.attempts > 0)
+      state.attempts = Math.floor(data.attempts);
   }
   return state;
 }
 export function goalInstructions(state?: GoalState): string | undefined {
   if (!state?.goal || state.done || state.paused) return undefined;
-  if (state.endless) return [
-    "当前会话处于无尽模式（用户通过 /goal endless 设定，持续到用户明确暂停、完成、清除或设定新目标）：",
-    state.goal,
-    "每轮工作都围绕此目标推进并完成一个可验证子目标；随后复查缺口，换角度发散，再继续执行，不要重复上一轮的思路框架。用户最新明确指令优先：单条消息与目标冲突时按最新指令执行本轮，不因此退出无尽模式；未改变方向时仍继续朝目标推进。不要写完成标记，不要以总结、收尾或等待确认结束回合；即使条件全部达成，也只是进入下一轮完善与发散。自动续跑只在全局自动续做开启时进行，关闭时当前轮结束后停下等待用户。",
-  ].join("\n");
   return [
     "当前会话目标（用户通过 /goal 设定，持续到清除、标记完成或暂停）：",
     state.goal,
     "每轮工作都朝此目标推进。用户最新明确指令优先：单条消息与目标冲突时，按最新指令执行本轮，不因此改写目标；未改变方向时仍继续朝目标推进。目标未达成时不要停下：继续完成剩余部分并逐项验证。自动续跑只在全局自动续做开启时进行，关闭时在当前轮结束后停下等待用户。",
     "只有全部条件确认达成后，才在回复最后一行单独写 `目标已完成：<证据摘要>` 并停止续跑；未达成时不要写该标记，也不要把目标文本当作已通过外部验收的证明。",
+  ].join("\n");
+}
+export function endlessInstructions(state?: EndlessState): string | undefined {
+  if (!state?.prompt || state.paused) return undefined;
+  return [
+    "当前会话处于无尽模式（用户通过 /endless 设定，持续到用户明确暂停或停止）：",
+    state.prompt,
+    "每轮工作都围绕此目标推进并完成一个可验证子目标；随后复查缺口，换角度发散，再继续执行，不要重复上一轮的思路框架。用户最新明确指令优先：单条消息与目标冲突时按最新指令执行本轮，不因此退出无尽模式；未改变方向时仍继续朝目标推进。不要写完成标记，不要以总结、收尾或等待确认结束回合；即使条件全部达成，也只是进入下一轮完善与发散。自动续跑只在全局自动续做开启时进行，关闭时当前轮结束后停下等待用户。",
   ].join("\n");
 }
 // Auto-update cache helpers. The stamp format ("ok" after a successful

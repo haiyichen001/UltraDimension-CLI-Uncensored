@@ -162,33 +162,42 @@ async function runSteps(steps: string[], script: string[] = []) {
         await new Promise(r => setTimeout(r, 25));
       }
     };
-    let settledRuns = 0, stateResponses = 0, endlessKilled = false, endlessActive = false;
-    // A /goal set or resume while idle kicks a run whose continuations race
-    // the next RPC prompt: sent mid-run, that prompt is rejected as
-    // already-streaming and lost. agent_end fires per turn segment, before
-    // the settle boundary decides to continue; agent_settled fires only
-    // when the whole run is idle. Wait for settledRuns after every step so
-    // each following step starts from idle, deterministically.
+    let settledRuns = 0, stateResponses = 0, endlessKilled = false, endlessActive = false, goalActive = false;
+    // A /goal or /endless set or resume while idle kicks a run whose
+    // continuations race the next RPC prompt: sent mid-run, that prompt is
+    // rejected as already-streaming and lost. agent_end fires per turn
+    // segment, before the settle boundary decides to continue;
+    // agent_settled fires only when the whole run is idle. Wait for
+    // settledRuns after every step so each following step starts from idle,
+    // deterministically.
     const kicksGoal = (step: string) => {
       const match = /^\/goal\s+(\S+)/.exec(step.trim());
       return !!match && !["pause", "status", "done", "clear", "show"].includes(match[1]);
     };
-    const stopsEndless = (step: string) => /^\/goal\s+(?:pause|clear|done)(?:\s|$)/.test(step.trim());
+    const kicksEndless = (step: string) => {
+      const match = /^\/endless\s+(\S+)/.exec(step.trim());
+      return !!match && !["pause", "status", "stop"].includes(match[1]);
+    };
+    const stopsGoal = (step: string) => /^\/goal\s+(?:pause|clear|done)(?:\s|$)/.test(step.trim());
+    const stopsEndless = (step: string) => /^\/endless\s+(?:pause|stop)(?:\s|$)/.test(step.trim());
+    const traceCount = () => existsSync(join(dir, "test.jsonl"))
+      ? readFileSync(join(dir, "test.jsonl"), "utf8").split("\n").filter(Boolean).length : 0;
     for (const [index, step] of steps.entries()) {
+      const base = traceCount();
       child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
       if (step.startsWith("/")) {
-        if (/^\/goal\s+endless(?:\s|$)/.test(step.trim())) {
-          const pausedLater = steps.slice(index + 1).some(stopsEndless);
-          if (pausedLater) {
+        if (kicksEndless(step)) {
+          const stoppedLater = stopsEndless(steps[index + 1] ?? "");
+          if (stoppedLater) {
             // With yielding fixture replies the endless run keeps the RPC
-            // channel alive, so a later /goal pause can stop it normally.
-            await waitForTraceRequests(3, step);
+            // channel alive, so a later /endless pause can stop it normally.
+            await waitForTraceRequests(base + 3, step);
             endlessActive = true;
           } else {
             // The synchronous fixture never yields to the event loop, so
-            // while an endless goal spins stdin is never read and abort/clear
+            // while endless mode spins stdin is never read and abort/stop
             // replies never arrive. Stop the fixture child directly once the
-            // trace proves continuations ran past the normal 20-round cap.
+            // trace proves continuations ran past the former 20-round cap.
             // Remaining steps are skipped; the caller asserts on the trace.
             await waitForTraceRequests(25, step);
             endlessKilled = true;
@@ -199,17 +208,26 @@ async function runSteps(steps: string[], script: string[] = []) {
             });
             break;
           }
+        } else if (kicksGoal(step) && stopsGoal(steps[index + 1] ?? "")) {
+          // Yielding replies keep the RPC channel alive while the goal loop
+          // runs, so a later /goal pause can stop it.
+          await waitForTraceRequests(base + 3, step);
+          goalActive = true;
         } else {
           child.stdin.write(JSON.stringify({ type: "get_state" }) + "\n");
           stateResponses++;
           await waitFor(e => e.type === "response" && e.command === "get_state", stateResponses, step);
-          if (kicksGoal(step)) {
-            settledRuns++;
-            await waitFor(e => e.type === "agent_settled", settledRuns, step);
-          } else if (endlessActive && stopsEndless(step)) {
+          if (endlessActive && stopsEndless(step)) {
             settledRuns++;
             await waitFor(e => e.type === "agent_settled", settledRuns, step);
             endlessActive = false;
+          } else if (goalActive && stopsGoal(step)) {
+            settledRuns++;
+            await waitFor(e => e.type === "agent_settled", settledRuns, step);
+            goalActive = false;
+          } else if (kicksGoal(step)) {
+            settledRuns++;
+            await waitFor(e => e.type === "agent_settled", settledRuns, step);
           }
         }
       } else {
@@ -870,12 +888,12 @@ test("/goal 未达成时自动续跑，写出完成标记才停止并收尾", as
   assert.match(goalText(requests[0])!, /GOALMARK-902/);
   assert.ok(!goalText(requests[3]));
 });
-test("/goal endless 无尽模式续跑不封顶且持续发散", async () => {
+test("/endless 无尽模式续跑不封顶且持续发散", async () => {
   const { requests, events } = await runSteps([
-    "/goal endless 持续完善并不断发散 ENDLESS-902",
+    "/endless 持续完善并不断发散 ENDLESS-902",
   ], Array.from({ length: 30 }, () => "仍在处理。"));
   // The harness stops the fixture child after 25 requests in the trace;
-  // a normal goal would already have paused at the 20-continuation cap.
+  // endless mode keeps going with no continuation cap.
   assert.ok(requests.length >= 25);
   const goalText = (r: any): string | undefined => {
     const messages = r.messages;
@@ -896,9 +914,9 @@ test("/goal endless 无尽模式续跑不封顶且持续发散", async () => {
   assert.match(goalText(requests.at(-1))!, /无尽模式/);
   assert.doesNotMatch(JSON.stringify(events), /连续续跑 20 次仍未达成|ud-goal-done|ud-goal-paused/);
 });
-test("/goal endless 运行中可以用 /goal pause 停下，停下后不再续跑", async () => {
+test("/endless 运行中可以用 /endless pause 停下，停下后不再续跑", async () => {
   const { requests, events } = await runSteps(
-    ["/goal endless 持续完善并不断发散 ENDLESS-903", "/goal pause"],
+    ["/endless 持续完善并不断发散 ENDLESS-903", "/endless pause"],
     Array.from({ length: 40 }, () => "@yield"),
   );
   // The run kept going past the kick turn while the pause was sent, then
@@ -911,16 +929,17 @@ test("/goal endless 运行中可以用 /goal pause 停下，停下后不再续�
   assert.equal(settled, 1, "the endless run must settle exactly once after pause");
   assert.doesNotMatch(JSON.stringify(events), /ud-goal-paused|连续续跑 20 次/);
 });
-test("/goal 连续续跑达到上限后自动暂停", async () => {
-  const { requests, events } = await runSteps([
-    "/goal 核对代号 GOALMARK-902 并给出处",
-    "处理样本",
-    "继续处理",
-  ], Array.from({ length: 25 }, () => "仍在处理。"));
-  // Kick turn + 20 continuations reach the cap and auto-pause, then the
-  // two ordinary steps run without a goal.
-  assert.equal(requests.length, 23);
-  assert.match(JSON.stringify(events), /连续续跑 20 次仍未达成/);
+test("/goal 自动续跑没有次数上限，超过 20 次后仍继续直到完成", async () => {
+  const script = Array.from({ length: 24 }, () => "仍在处理。");
+  script.push("目标已完成：已核对 GOALMARK-902 并给出处。");
+  const { requests, events } = await runSteps(["/goal 核对代号 GOALMARK-902 并给出处"], script);
+  // Kick turn + 24 continuations: the goal keeps going past the former
+  // 20-continuation cap until the completion claim.
+  assert.equal(requests.length, 25);
+  assert.match(JSON.stringify(requests[20]), /第 20 次自动续跑/);
+  assert.match(JSON.stringify(requests[21]), /第 21 次自动续跑/);
+  assert.match(JSON.stringify(requests[24]), /第 24 次自动续跑/);
+  assert.doesNotMatch(JSON.stringify(events), /连续续跑|ud-goal-paused/);
   const goalText = (r: any): string | undefined => {
     const messages = r.messages;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -930,20 +949,13 @@ test("/goal 连续续跑达到上限后自动暂停", async () => {
     }
     return undefined;
   };
-  assert.ok(!goalText(requests.at(-1)!));
+  assert.match(goalText(requests.at(-1)!)!, /GOALMARK-902/);
 });
-test("/goal 上限暂停停止注入，resume 保留已用续跑次数并恢复注入", async () => {
-  const { requests } = await runSteps([
-    "/goal 核对代号 GOALMARK-902 并给出处",
-    "/goal pause",
-    "处理样本",
-    "/goal resume",
-    "完成处理",
-  ], ["仍在处理。"]);
-  // Kick turn + 20 continuations reach the cap and auto-pause; the paused
-  // turn carries no goal. Resume preserves attempts=20, so its kick turn
-  // still injects the goal once before the cap pauses it again.
-  assert.equal(requests.length, 24);
+test("/goal 暂停后停止注入，resume 保留已续跑次数并恢复注入", async () => {
+  const { requests, events } = await runSteps(
+    ["/goal 核对代号 GOALMARK-902 并给出处", "/goal pause", "处理样本", "/goal resume", "/goal done"],
+    Array.from({ length: 80 }, () => "@yield"),
+  );
   const goalText = (r: any): string | undefined => {
     const messages = r.messages;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -953,10 +965,26 @@ test("/goal 上限暂停停止注入，resume 保留已用续跑次数并恢复�
     }
     return undefined;
   };
-  assert.match(goalText(requests[0])!, /GOALMARK-902/);
-  assert.ok(!goalText(requests[21]));
-  assert.match(goalText(requests[22])!, /GOALMARK-902/);
-  assert.ok(!goalText(requests[23]));
+  const continued = (r: any) => {
+    const matches = [...JSON.stringify(r.messages).matchAll(/第 (\d+) 次自动续跑/g)].map((m: any) => Number(m[1]));
+    return matches.length ? Math.max(...matches) : 0;
+  };
+  const pausedIndex = requests.findIndex((r: any) => {
+    const lastUser = [...r.messages].reverse().find((m: any) => m.role === "user");
+    return JSON.stringify(lastUser?.content ?? "").includes("处理样本");
+  });
+  assert.ok(pausedIndex > 0, "the paused turn must reach the provider");
+  assert.ok(!goalText(requests[pausedIndex]), "a paused goal must not be injected");
+  const resumed = requests.slice(pausedIndex + 1);
+  assert.ok(resumed.length >= 2, "resume must continue running");
+  assert.match(goalText(resumed[0])!, /GOALMARK-902/);
+  const spent = continued(requests[pausedIndex]);
+  assert.ok(spent > 0, "the goal must have continued before pause: " + spent);
+  assert.match(JSON.stringify(resumed[1].messages), new RegExp(`第 ${spent + 1} 次自动续跑`));
+  assert.ok(continued(requests.at(-1)!) > spent, "resume must keep counting from the spent continuations");
+  const notices = events.filter(e => e.method === "notify").map(e => String(e.message));
+  assert.ok(notices.some(m => m.includes("会话目标已暂停")), "pause notice must be delivered: " + JSON.stringify(notices));
+  assert.doesNotMatch(JSON.stringify(events), /ud-goal-paused|连续续跑/);
 });
 test("provider-enforced smaller context window is adopted on the live model", async () => {
   const { requests } = await runSteps(["说明示例数据", "继续"], ["@window", "QX-902"]);

@@ -34,7 +34,12 @@ import {
   goalCompleteClaim,
   goalContinuation,
   goalStatusText,
-  GOAL_MAX_CONTINUATIONS,
+  endlessFromEntries,
+  endlessInstructions,
+  parseEndlessArgs,
+  endlessArgumentCompletions,
+  endlessContinuation,
+  endlessStatusText,
   isNewerVersion,
   resolveCachedRelease,
   syncCachedAssets,
@@ -1148,7 +1153,7 @@ test("/goal 规范化、恢复最新条目并只在进行中注入", () => {
   assert.equal(goalInstructions(undefined), undefined);
 });
 
-test("/goal 子命令解析、参数补全、完成标记与续跑上限", () => {
+test("/goal 子命令解析、参数补全、完成标记与不设续跑上限", () => {
   assert.deepEqual(parseGoalArgs(""), { action: "show" });
   assert.deepEqual(parseGoalArgs("pause"), { action: "pause" });
   assert.deepEqual(parseGoalArgs("resume"), { action: "resume" });
@@ -1156,14 +1161,16 @@ test("/goal 子命令解析、参数补全、完成标记与续跑上限", () =>
   assert.deepEqual(parseGoalArgs(" 核对代号 X "), { action: "set", text: "核对代号 X" });
   assert.deepEqual(goalArgumentCompletions("do"), [{ value: "done", label: "done" }]);
   assert.deepEqual(goalArgumentCompletions("done"), []);
+  assert.deepEqual(goalArgumentCompletions("en"), []);
   assert.deepEqual(goalArgumentCompletions("核对代号"), []);
   assert.equal(goalCompleteClaim("正文。\n目标已完成：已验证。"), true);
   assert.equal(goalCompleteClaim("目标已完成一半。"), false);
   assert.equal(goalCompleteClaim("处理中。"), false);
   const activeGoal = { goal: "核对代号并给出处", at: 1 };
   assert.match(goalContinuation(activeGoal)!, /自动续跑/);
+  assert.match(goalContinuation(activeGoal)!, /第 1 次自动续跑/);
   assert.match(goalContinuation(activeGoal)!, /目标已完成：/);
-  assert.equal(goalContinuation({ ...activeGoal, attempts: GOAL_MAX_CONTINUATIONS }), undefined);
+  assert.match(goalContinuation({ ...activeGoal, attempts: 57 })!, /第 58 次自动续跑/);
   assert.equal(goalContinuation({ ...activeGoal, paused: true }), undefined);
   assert.equal(goalContinuation({ ...activeGoal, done: true }), undefined);
   assert.equal(goalInstructions({ ...activeGoal, paused: true }), undefined);
@@ -1175,25 +1182,64 @@ test("/goal 子命令解析、参数补全、完成标记与续跑上限", () =>
     goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", paused: true, attempts: 3, at: 5 } }]),
     { goal: "x", done: false, paused: true, attempts: 3, at: 5 },
   );
-  assert.deepEqual(parseGoalArgs("endless 持续完善并不断发散"), { action: "endless", text: "持续完善并不断发散" });
-  assert.deepEqual(parseGoalArgs("endless"), { action: "show" });
-  assert.deepEqual(goalArgumentCompletions("en"), [{ value: "endless", label: "endless" }]);
-  const endlessGoal = { goal: "持续完善并不断发散", endless: true, at: 1 };
-  assert.match(goalContinuation({ ...endlessGoal, attempts: GOAL_MAX_CONTINUATIONS })!, /无尽模式/);
-  assert.match(goalContinuation({ ...endlessGoal, attempts: GOAL_MAX_CONTINUATIONS })!, /第 21 轮/);
-  assert.match(goalContinuation(endlessGoal)!, /反假设/);
-  assert.doesNotMatch(goalContinuation(endlessGoal)!, /目标已完成：/);
-  assert.equal(goalContinuation({ ...endlessGoal, paused: true }), undefined);
-  assert.match(goalInstructions(endlessGoal)!, /无尽模式/);
-  assert.doesNotMatch(goalInstructions(endlessGoal)!, /在回复最后一行单独写/);
-  assert.equal(goalStatusText({ ...endlessGoal, attempts: 22 }), "无尽模式进行中 · 第23轮 · /goal 查看");
-  assert.deepEqual(
-    goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", endless: true, attempts: 57, at: 5 } }]),
-    { goal: "x", done: false, endless: true, attempts: 57, at: 5 },
-  );
   assert.deepEqual(
     goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", attempts: 57, at: 5 } }]),
-    { goal: "x", done: false, attempts: GOAL_MAX_CONTINUATIONS, at: 5 },
+    { goal: "x", done: false, attempts: 57, at: 5 },
+  );
+  // An old endless goal is no longer restored as a normal goal.
+  assert.deepEqual(
+    goalFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", endless: true, attempts: 57, at: 5 } }]),
+    { at: 5 },
+  );
+  assert.deepEqual(
+    goalFromEntries([{ type: "custom", customType: "ud-endless", data: { prompt: "x", at: 5 } }]),
+    undefined,
+  );
+});
+
+test("/endless 独立于 goal：解析、补全、状态、发散透镜与恢复", () => {
+  assert.deepEqual(parseEndlessArgs(""), { action: "show" });
+  assert.deepEqual(parseEndlessArgs("pause"), { action: "pause" });
+  assert.deepEqual(parseEndlessArgs("resume"), { action: "resume" });
+  assert.deepEqual(parseEndlessArgs("stop"), { action: "stop" });
+  assert.deepEqual(parseEndlessArgs("status"), { action: "status" });
+  assert.deepEqual(parseEndlessArgs(" 持续完善并不断发散 "), { action: "set", text: "持续完善并不断发散" });
+  assert.deepEqual(endlessArgumentCompletions("st"), [
+    { value: "stop", label: "stop" },
+    { value: "status", label: "status" },
+  ]);
+  assert.deepEqual(endlessArgumentCompletions("stop"), []);
+  assert.deepEqual(endlessArgumentCompletions("持续"), []);
+  const endless = { prompt: "持续完善并不断发散", at: 1 };
+  assert.match(endlessContinuation(endless)!, /无尽模式继续/);
+  assert.match(endlessContinuation(endless)!, /第 1 轮无尽续跑/);
+  assert.match(endlessContinuation(endless)!, /反假设/);
+  assert.doesNotMatch(endlessContinuation(endless)!, /目标已完成：/);
+  assert.match(endlessContinuation({ ...endless, attempts: 57 })!, /第 58 轮无尽续跑/);
+  assert.match(endlessContinuation({ ...endless, attempts: 57 })!, /缺口复查/);
+  assert.equal(endlessContinuation({ ...endless, paused: true }), undefined);
+  assert.match(endlessInstructions(endless)!, /无尽模式/);
+  assert.match(endlessInstructions(endless)!, /\/endless/);
+  assert.doesNotMatch(endlessInstructions(endless)!, /在回复最后一行单独写/);
+  assert.equal(endlessInstructions({ ...endless, paused: true }), undefined);
+  assert.equal(endlessInstructions(undefined), undefined);
+  assert.equal(endlessStatusText({ ...endless, attempts: 22 }), "无尽模式进行中 · 第23轮 · /endless 查看");
+  assert.equal(endlessStatusText({ ...endless, paused: true }), "无尽模式已暂停 · /endless resume 继续");
+  assert.equal(endlessStatusText({ at: 1 }), undefined);
+  assert.deepEqual(
+    endlessFromEntries([{ type: "custom", customType: "ud-endless", data: { prompt: "x", attempts: 57, paused: true, at: 5 } }]),
+    { prompt: "x", paused: true, attempts: 57, at: 5 },
+  );
+  assert.deepEqual(
+    endlessFromEntries([
+      { type: "custom", customType: "ud-endless", data: { prompt: "x", at: 1 } },
+      { type: "custom", customType: "ud-endless", data: { at: 2 } },
+    ]),
+    { prompt: undefined, at: 2 },
+  );
+  assert.deepEqual(
+    endlessFromEntries([{ type: "custom", customType: "ud-goal", data: { goal: "x", endless: true, at: 5 } }]),
+    undefined,
   );
 });
 

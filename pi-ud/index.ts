@@ -51,7 +51,12 @@ import {
   goalContinuation,
   goalStatusText,
   parseGoalArgs,
-  GOAL_MAX_CONTINUATIONS,
+  endlessFromEntries,
+  endlessInstructions,
+  endlessArgumentCompletions,
+  endlessContinuation,
+  endlessStatusText,
+  parseEndlessArgs,
   isNewerVersion,
   normalizeGoal,
   resolveCachedRelease,
@@ -62,6 +67,7 @@ import {
   stripDraftingWrappers,
   summarize,
   type GoalState,
+  type EndlessState,
   type Profile,
   type Task,
   type Assessment,
@@ -136,12 +142,15 @@ function countCompactions(ctx: ExtensionContext, start: string | null) {
 const help = [
   "/clear   新建空白会话，旧会话保留",
   "/goal <目标>   设定当前会话目标，未达成时自动续跑",
-  "/goal endless <提示词>   无尽模式：无次数上限，完成也不停，持续发散推进直到明确停止",
   "/goal   查看目标状态（未设置时在终端弹出输入框）",
   "/goal status   查看目标状态",
   "/goal pause   暂停自动续跑，/goal resume   继续",
   "/goal done   标记当前目标完成并停止注入",
   "/goal clear   清除当前会话目标",
+  "/endless <提示词>   无尽模式：完成也不停，持续发散推进直到明确停止",
+  "/endless   查看无尽模式状态（未设置时在终端弹出输入框）",
+  "/endless pause   暂停无尽模式，/endless resume   继续",
+  "/endless stop   停止无尽模式",
   "/ud continue on|off   开关本地任务和纯文字任务自动续做",
   "/ud status   当前模型、模式和复核开关",
   "/ud repo   显示 UD CLI 官方开源仓库地址",
@@ -202,7 +211,7 @@ export default async function init(pi: ExtensionAPI) {
     autoContinue = true,
     review = true,
     benchmark = false;
-  let goal: GoalState | undefined;
+  let goal: GoalState | undefined, endless: EndlessState | undefined;
   let run: Turn | undefined, last: Turn | undefined;
   const log = diagnostics(getAgentDir(), revision);
   const canLog = (ctx: ExtensionContext) => !!ctx.sessionManager.getSessionFile() && !pi.getFlag("ud-eval");
@@ -220,14 +229,20 @@ export default async function init(pi: ExtensionAPI) {
   let records: RecordRow[] = [];
   const active = (ctx: ExtensionContext) => isUdModel(ctx.model);
   const restoreGoal = (ctx: ExtensionContext) => {
-    goal = goalFromEntries(ctx.sessionManager.getBranch());
+    const branch = ctx.sessionManager.getBranch();
+    goal = goalFromEntries(branch);
+    endless = endlessFromEntries(branch);
   };
+  // The text the user is currently driving the session with: an active goal
+  // or endless prompt, whichever mode is on.
+  const activeGoalText = () =>
+    goal?.goal && !goal.done && !goal.paused ? goal.goal
+      : endless?.prompt && !endless.paused ? endless.prompt : undefined;
   // Other extensions may query the active goal synchronously (pi-web reads
   // it before deciding local authorization for a turn).
   pi.events?.on("ud:goal-context", (receive: unknown) => {
     if (typeof receive === "function")
-      (receive as (text: string | undefined) => void)(
-        goal?.goal && !goal.done && !goal.paused ? goal.goal : undefined);
+      (receive as (text: string | undefined) => void)(activeGoalText());
   });
   const status = (ctx: ExtensionContext) => {
     if (ctx.mode !== "tui") return;
@@ -236,10 +251,14 @@ export default async function init(pi: ExtensionAPI) {
     const details = [mode !== "auto" && profiles[mode], !review && "复核关",
       compacting ?? run?.compactFailure];
     ctx.ui.setStatus("ud", active(ctx) ? details.filter(Boolean).join(" · ") || undefined : undefined);
-    const goalText = goalStatusText(goal, { autoContinue, waiting: !!run?.delegated });
-    ctx.ui.setStatus("ud-goal", goalText);
-    const snippet = goal?.goal ? goal.goal.replace(/\s+/gu, " ").slice(0, 48) : "";
-    ctx.ui.setWidget("ud-goal", goalText ? [`会话${goalText}${snippet ? "：" + snippet : ""}`] : undefined,
+    const options = { autoContinue, waiting: !!run?.delegated };
+    const goalText = goalStatusText(goal, options);
+    const endlessText = goalText ? undefined : endlessStatusText(endless, options);
+    const directiveText = goalText ?? endlessText;
+    ctx.ui.setStatus("ud-goal", directiveText);
+    const snippet = (goalText ? goal?.goal : endless?.prompt)?.replace(/\s+/gu, " ").slice(0, 48) ?? "";
+    ctx.ui.setWidget("ud-goal",
+      directiveText ? [(goalText ? "会话" + directiveText : directiveText) + (snippet ? "：" + snippet : "")] : undefined,
       { placement: "aboveEditor" });
   };
   // Direct `pi` launches never pass through the UD launcher, so the
@@ -300,7 +319,7 @@ export default async function init(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("goal", {
-    description: "设定当前会话目标并自动续跑到达成；/goal endless 进入无尽模式；/goal 查看，/goal pause 暂停，/goal resume 继续，/goal done|clear 收尾",
+    description: "设定当前会话目标并自动续跑到达成；/goal 查看，/goal pause 暂停，/goal resume 继续，/goal done|clear 收尾",
     getArgumentCompletions: (prefix: string) => goalArgumentCompletions(prefix),
     handler: async (args, ctx) => {
       const say = (s: string, level: "info" | "warning" = "info") => ctx.ui.notify(s, level);
@@ -310,49 +329,45 @@ export default async function init(pi: ExtensionAPI) {
       // the settle budget. While busy, the goal simply applies from the
       // current turn onward and the wording must not promise a start.
       const kickGoal = (verb: string) => {
-        const subject = goal!.endless ? "无尽模式目标" : "会话目标";
         if (pi.getFlag("ud-eval") || !ctx.isIdle?.()) {
-          say(verb + subject + "（空闲时可用同一命令再次触发执行，当前消息结束后按目标推进）：\n" + goal!.goal);
+          say(verb + "会话目标（空闲时可用同一命令再次触发执行，当前消息结束后按目标推进）：\n" + goal!.goal);
           return;
         }
-        say(verb + subject + "，立即开始执行：\n" + goal!.goal);
-        pi.sendUserMessage(goal!.endless
-          ? "开始执行无尽模式目标，逐项完成并验证，每轮完成后复查缺口并换角度继续发散：\n" + goal!.goal
-          : "开始执行当前会话目标，逐项完成并验证：\n" + goal!.goal);
+        say(verb + "会话目标，立即开始执行：\n" + goal!.goal);
+        pi.sendUserMessage("开始执行当前会话目标，逐项完成并验证：\n" + goal!.goal);
       };
-      const setGoal = (raw: string, endless = false) => {
+      const setGoal = (raw: string) => {
         const normalized = normalizeGoal(raw);
         if (!normalized) return say("目标不能为空，也不要超过 2000 个字符。", "warning");
-        goal = { goal: normalized, at: Date.now(), ...(endless ? { endless: true } : {}) };
+        // Goal and endless mode are separate modes; setting one replaces the other.
+        if (endless?.prompt) {
+          endless = { at: Date.now() };
+          pi.appendEntry("ud-endless", endless);
+        }
+        goal = { goal: normalized, at: Date.now() };
         save();
         return kickGoal("已设置");
       };
       const show = () => {
         if (!goal?.goal)
-          return say("尚未设置会话目标。用法：/goal <目标> 设定普通目标，/goal endless <提示词> 进入无尽模式，/goal done 标记完成，/goal clear 清除。");
+          return say("尚未设置会话目标。用法：/goal <目标> 设定目标，/goal done 标记完成，/goal clear 清除。");
         const when = new Date(goal.at).toLocaleString("zh-CN");
         const stateText = goal.done
           ? "已标记完成"
           : goal.paused
             ? "已暂停（自动续跑停止，/goal resume 继续）"
-            : goal.endless
-              ? `无尽模式进行中（已自动续跑 ${goal.attempts ?? 0} 次，无次数上限）`
-              : `进行中（已自动续跑 ${goal.attempts ?? 0}/${GOAL_MAX_CONTINUATIONS} 次）`;
-        return say((goal.done ? "上一个目标" : goal.endless ? "当前无尽模式目标" : "当前会话目标") + "：" + stateText + "\n" + goal.goal +
+            : `进行中（已自动续跑 ${goal.attempts ?? 0} 次）`;
+        return say((goal.done ? "上一个目标" : "当前会话目标") + "：" + stateText + "\n" + goal.goal +
           "\n设定或更新时间 " + when + "。输入新目标可直接覆盖，/goal clear 清除。");
       };
       const parsed = parseGoalArgs(args);
       if (parsed.action === "set") return setGoal(parsed.text);
-      if (parsed.action === "endless") return setGoal(parsed.text, true);
       if (parsed.action === "show") {
         // Selecting /goal in the TUI menu submits the bare command before any
         // argument can be typed, so open an input prompt instead of dead-ending.
         if (!goal?.goal && ctx.mode === "tui") {
           const entered = await ctx.ui.input("设定会话目标", "输入目标后回车，留空取消");
-          if (entered?.trim()) {
-            const enteredArgs = parseGoalArgs(entered);
-            return enteredArgs.action === "endless" ? setGoal(enteredArgs.text, true) : setGoal(entered);
-          }
+          if (entered?.trim()) return setGoal(entered);
         }
         return show();
       }
@@ -366,10 +381,9 @@ export default async function init(pi: ExtensionAPI) {
       if (parsed.action === "done") {
         if (!goal?.goal) return say("当前没有会话目标。");
         if (goal.done) return say("当前目标已标记完成。");
-        const wasEndless = goal.endless === true;
         goal = { goal: goal.goal, done: true, at: Date.now() };
         save();
-        return say((wasEndless ? "无尽模式已停止，后续请求不再注入：\n" : "目标已标记完成，后续请求不再注入：\n") + goal.goal);
+        return say("目标已标记完成，后续请求不再注入：\n" + goal.goal);
       }
       if (parsed.action === "pause") {
         if (!goal?.goal) return say("当前没有会话目标。");
@@ -377,19 +391,93 @@ export default async function init(pi: ExtensionAPI) {
         if (goal.paused) return say("当前目标已暂停。");
         goal = { ...goal, paused: true, at: Date.now() };
         save();
-        return say((goal.endless ? "无尽模式已暂停，自动续跑停止（/goal resume 继续）：\n" : "会话目标已暂停，自动续跑停止（/goal resume 继续）：\n") + goal.goal);
+        return say("会话目标已暂停，自动续跑停止（/goal resume 继续）：\n" + goal.goal);
       }
       if (!goal?.goal) return say("当前没有会话目标。");
       if (goal.done) return say("当前目标已标记完成。");
       if (!goal.paused) return say("当前目标正在进行中。");
-      // Resume keeps the spent continuation count and the endless flag:
-      // the 20-round ceiling bounds normal goals, endless goals are uncapped.
+      // Resume keeps the spent continuation count.
       const resumed = { ...goal };
       delete resumed.paused;
       resumed.at = Date.now();
       goal = resumed;
       save();
       return kickGoal("已恢复自动续跑：");
+    },
+  });
+  pi.registerCommand("endless", {
+    description: "无尽模式：完成也不停，持续发散推进直到明确停止；/endless <提示词> 启动，/endless 查看，/endless pause 暂停，/endless resume 继续，/endless stop 停止",
+    getArgumentCompletions: (prefix: string) => endlessArgumentCompletions(prefix),
+    handler: async (args, ctx) => {
+      const say = (s: string, level: "info" | "warning" = "info") => ctx.ui.notify(s, level);
+      const save = () => { pi.appendEntry("ud-endless", endless); status(ctx); };
+      // Same kick semantics as /goal: starting or resuming while idle begins
+      // work immediately; while busy, endless mode applies from the current
+      // turn onward and the wording must not promise a start.
+      const kickEndless = (verb: string) => {
+        if (pi.getFlag("ud-eval") || !ctx.isIdle?.()) {
+          say(verb + "无尽模式（空闲时可用同一命令再次触发执行，当前消息结束后按无尽模式推进）：\n" + endless!.prompt);
+          return;
+        }
+        say(verb + "无尽模式，立即开始执行：\n" + endless!.prompt);
+        pi.sendUserMessage("开始执行无尽模式，逐项完成并验证，每轮完成后复查缺口并换角度继续发散：\n" + endless!.prompt);
+      };
+      const setEndless = (raw: string) => {
+        const normalized = normalizeGoal(raw);
+        if (!normalized) return say("提示词不能为空，也不要超过 2000 个字符。", "warning");
+        // Endless mode and goal are separate modes; starting one replaces the other.
+        if (goal?.goal) {
+          goal = { at: Date.now() };
+          pi.appendEntry("ud-goal", goal);
+        }
+        endless = { prompt: normalized, at: Date.now() };
+        save();
+        return kickEndless("已启动");
+      };
+      const show = () => {
+        if (!endless?.prompt)
+          return say("尚未启动无尽模式。用法：/endless <提示词> 启动，/endless pause 暂停，/endless resume 继续，/endless stop 停止。");
+        const when = new Date(endless.at).toLocaleString("zh-CN");
+        const stateText = endless.paused
+          ? "已暂停（自动续跑停止，/endless resume 继续）"
+          : `进行中（已自动续跑 ${endless.attempts ?? 0} 次）`;
+        return say("当前无尽模式：" + stateText + "\n" + endless.prompt +
+          "\n启动或更新时间 " + when + "。输入新提示词可直接覆盖，/endless stop 停止。");
+      };
+      const parsed = parseEndlessArgs(args);
+      if (parsed.action === "set") return setEndless(parsed.text);
+      if (parsed.action === "show") {
+        // Selecting /endless in the TUI menu submits the bare command before
+        // any argument can be typed, so open an input prompt instead of dead-ending.
+        if (!endless?.prompt && ctx.mode === "tui") {
+          const entered = await ctx.ui.input("启动无尽模式", "输入提示词后回车，留空取消");
+          if (entered?.trim()) return setEndless(entered);
+        }
+        return show();
+      }
+      if (parsed.action === "status") return show();
+      if (parsed.action === "stop") {
+        if (!endless?.prompt) return say("当前没有进行中的无尽模式。");
+        endless = { at: Date.now() };
+        save();
+        return say("无尽模式已停止，后续请求不再注入。");
+      }
+      if (parsed.action === "pause") {
+        if (!endless?.prompt) return say("当前没有进行中的无尽模式。");
+        if (endless.paused) return say("无尽模式已暂停。");
+        endless = { ...endless, paused: true, at: Date.now() };
+        save();
+        return say("无尽模式已暂停，自动续跑停止（/endless resume 继续）：\n" + endless.prompt);
+      }
+      if (!endless?.prompt) return say("当前没有进行中的无尽模式。");
+      if (!endless.paused) return say("无尽模式正在进行中。");
+      // Resume keeps the spent continuation count.
+      const resumed = { ...endless };
+      delete resumed.paused;
+      resumed.at = Date.now();
+      endless = resumed;
+      save();
+      return kickEndless("已恢复无尽模式：");
     },
   });
   pi.registerFlag("ud-eval", { type: "boolean", description: "对照评测用的固定输出与采样设置" });
@@ -458,15 +546,15 @@ export default async function init(pi: ExtensionAPI) {
     run = undefined;
     if (!active(ctx)) return;
     // User turns create the tracked run. A custom wake turn (subagent
-    // completion notice) also creates one when a goal is active, seeded
-    // from the goal text itself: the settlement handler then has a run to
-    // evaluate, and local intent is derived from the goal the user set —
-    // not from the notice text, which carries no user authorization.
+    // completion notice) also creates one when a goal or endless mode is
+    // active, seeded from that directive text itself: the settlement handler
+    // then has a run to evaluate, and local intent is derived from the text
+    // the user set — not from the notice, which carries no user authorization.
     const evaluationStart = pi.getFlag("ud-eval");
     const wake = event.messageType === "custom" && !evaluationStart &&
-      goal?.goal && !goal.done && !goal.paused;
+      activeGoalText() !== undefined;
     if (event.messageType !== "user" && !wake) return;
-    const promptText = wake && event.messageType !== "user" ? goal!.goal : event.prompt;
+    const promptText = wake && event.messageType !== "user" ? activeGoalText()! : event.prompt;
     const task = taskFor(promptText, mode);
     run = {
       id: randomUUID(),
@@ -487,7 +575,7 @@ export default async function init(pi: ExtensionAPI) {
     };
     status(ctx);
     const evaluation = pi.getFlag("ud-eval");
-    const goalText = evaluation ? undefined : goalInstructions(goal);
+    const goalText = evaluation ? undefined : goalInstructions(goal) ?? endlessInstructions(endless);
     if (task === "off") {
       if (goalText) event.systemPromptOptions.sections.ud_goal = goalText;
       return;
@@ -811,9 +899,11 @@ export default async function init(pi: ExtensionAPI) {
     if (!work.compacted && !lostPrompt && (!run?.calls || run.calls % 6 !== 0)) return cleaned;
     work.compacted = false;
     // After compaction the original prompt is gone from the request; the
-    // progress reminder alone leaves an active goal invisible, so a lost
-    // prompt re-injects the goal alongside it for this request only.
-    const goalResume = lostPrompt && !pi.getFlag("ud-eval") ? goalInstructions(goal) : undefined;
+    // progress reminder alone leaves an active goal or endless prompt
+    // invisible, so a lost prompt re-injects it alongside the reminder for
+    // this request only.
+    const goalResume = lostPrompt && !pi.getFlag("ud-eval")
+      ? goalInstructions(goal) ?? endlessInstructions(endless) : undefined;
     return {
       messages: [
         ...messages,
@@ -1168,14 +1258,16 @@ export default async function init(pi: ExtensionAPI) {
     )
       return;
     // Soft work pauses mean "no standing authorization to continue locally".
-    // An active goal is exactly that authorization from the user, so those
-    // two reasons defer to the goal evaluation below instead of pausing;
-    // hard reasons (missing input, remote, sensitive) still pause first.
+    // An active goal or endless mode is exactly that authorization from the
+    // user, so those two reasons defer to the continuation below instead of
+    // pausing; hard reasons (missing input, remote, sensitive) still pause first.
     const softPauseReasons = new Set([
       "已经读过网页，本轮不再自动操作本机",
       "不确定你是否要我在本机执行下一步",
     ]);
     const goalActive = !!(goal?.goal && !goal.done && !goal.paused && !pi.getFlag("ud-eval"));
+    const endlessActive = !!(endless?.prompt && !endless.paused && !pi.getFlag("ud-eval"));
+    const directiveActive = goalActive || endlessActive;
     const softWorkPause = run.last?.label === "unfinished" && softPauseReasons.has(run.work?.reason ?? "");
     if (run.work && run.last?.label === "unfinished" && !run.reviewed && !run.delegated) {
       // Metadata is inert. Keep other extensions' entries and don't treat
@@ -1191,7 +1283,7 @@ export default async function init(pi: ExtensionAPI) {
           ],
           continue: true,
         };
-      if (run.work.reason && !(softWorkPause && goalActive && autoContinue)) {
+      if (run.work.reason && !(softWorkPause && directiveActive && autoContinue)) {
         const notice = "UD 已暂停。" + run.work.reason + "。";
         // Pi prints the answer only when the final message is from the assistant.
         if (ctx.mode === "print") {
@@ -1212,15 +1304,16 @@ export default async function init(pi: ExtensionAPI) {
         };
       }
     }
-    // The goal authorized this continuation, so the soft work pause that
-    // brought us here no longer applies to later settlements of this run.
-    if (softWorkPause && goalActive && autoContinue && !run.delegated && run.work) run.work.reason = "";
+    // The active goal or endless mode authorized this continuation, so the
+    // soft work pause that brought us here no longer applies to later
+    // settlements of this run.
+    if (softWorkPause && directiveActive && autoContinue && !run.delegated && run.work) run.work.reason = "";
     if (
-      goalActive && !run.greeting && !run.delegated &&
+      directiveActive && !run.greeting && !run.delegated &&
       (run.last?.label === "answer" || softWorkPause)
     ) {
-      if (!goal.endless && goalCompleteClaim(run.answerText)) {
-        goal = { goal: goal.goal, done: true, ...(goal.attempts ? { attempts: goal.attempts } : {}), at: Date.now() };
+      if (goalActive && goalCompleteClaim(run.answerText)) {
+        goal = { goal: goal!.goal, done: true, ...(goal!.attempts ? { attempts: goal!.attempts } : {}), at: Date.now() };
         pi.appendEntry("ud-goal", goal);
         status(ctx);
         if (ctx.mode === "print") process.stderr.write("UD 会话目标已完成。\n");
@@ -1236,34 +1329,36 @@ export default async function init(pi: ExtensionAPI) {
       // Completion marking stays available with the global switch off; only
       // automatic continuation is gated by it.
       if (!autoContinue) return;
-      const content = goalContinuation(goal);
-      if (content) {
-        goal = { ...goal, attempts: (goal.attempts ?? 0) + 1, at: Date.now() };
-        pi.appendEntry("ud-goal", goal);
-        status(ctx);
-        return {
-          entries: [
-            ...event.entries,
-            { type: "custom_message" as const, customType: "ud-goal-continue", content, display: false },
-          ],
-          continue: true,
-        };
+      if (goalActive) {
+        const content = goalContinuation(goal);
+        if (content) {
+          goal = { ...goal!, attempts: (goal!.attempts ?? 0) + 1, at: Date.now() };
+          pi.appendEntry("ud-goal", goal);
+          status(ctx);
+          return {
+            entries: [
+              ...event.entries,
+              { type: "custom_message" as const, customType: "ud-goal-continue", content, display: false },
+            ],
+            continue: true,
+          };
+        }
       }
-      goal = { ...goal, paused: true, at: Date.now() };
-      pi.appendEntry("ud-goal", goal);
-      status(ctx);
-      const notice = `UD 已暂停。会话目标连续续跑 ${GOAL_MAX_CONTINUATIONS} 次仍未达成，已暂停以避免无限消耗。输入 /goal resume 继续，/goal done 标记完成。`;
-      if (ctx.mode === "print") {
-        process.stderr.write(notice + "\n");
-        return;
+      if (endlessActive) {
+        const content = endlessContinuation(endless);
+        if (content) {
+          endless = { ...endless!, attempts: (endless!.attempts ?? 0) + 1, at: Date.now() };
+          pi.appendEntry("ud-endless", endless);
+          status(ctx);
+          return {
+            entries: [
+              ...event.entries,
+              { type: "custom_message" as const, customType: "ud-endless-continue", content, display: false },
+            ],
+            continue: true,
+          };
+        }
       }
-      ctx.ui.notify(notice, "warning");
-      return {
-        entries: [
-          ...event.entries,
-          { type: "custom_message" as const, customType: "ud-goal-paused", display: true, content: notice },
-        ],
-      };
     }
     // A final assistant message alone cannot continue. The new entry below supplies the next input.
     if (
@@ -1458,6 +1553,7 @@ export default async function init(pi: ExtensionAPI) {
             "本地任务和纯文字任务自动续做 " + (autoContinue ? "开" : "关"),
             "当前模式 " + profiles[mode] + " · 材料复核 " + (review ? "开" : "关") + "（仅无工具请求）",
             "会话目标 " + (goal?.goal ? goalStatusText(goal, { autoContinue }) + "：" + goal.goal : "未设置（/goal 设定）"),
+            "无尽模式 " + (endless?.prompt ? endlessStatusText(endless, { autoContinue }) + "：" + endless.prompt : "未设置（/endless 设定）"),
             "当前会话 " + records.length + " 条 · /ud help 查看命令",
           ].join("\n"),
         );
@@ -1480,7 +1576,8 @@ export default async function init(pi: ExtensionAPI) {
         let identity = t?.identity;
         if (preview) identity = identityPrompt(toolsDisabled(ctx.model) ? [] : pi.getActiveTools());
         const work = preview || t?.work;
-        const goalSection = t?.greeting || pi.getFlag("ud-eval") ? undefined : goalInstructions(goal);
+        const goalSection = t?.greeting || pi.getFlag("ud-eval") ? undefined
+          : goalInstructions(goal) ?? endlessInstructions(endless);
         const parts = [identity, base, work && workInstructions, goalSection].filter(Boolean);
         if (!parts.length) return say("默认提示，没有追加 UD 指令");
         return say(parts.join("\n"));
