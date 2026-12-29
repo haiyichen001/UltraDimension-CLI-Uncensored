@@ -148,7 +148,7 @@ node cli/ud.mjs
 
 查阅格式规范或使用许可时，运行 `ud web install` 安装可选工具，或用 `ud web use` 指定已有的 Python 环境。欢迎页和底栏不再常驻显示工具开关。需要时输入 `/web status` 查看实际状态，使用 `/web off` 或 `/web on` 切换。
 
-在手机上继续对话：在电脑运行 `ud mobile`，用安卓手机浏览器打开终端打印的地址。模拟器或 USB 连接时，先执行 `adb reverse tcp:18765 tcp:18765`。详见[手机端](cli/README.md#手机端)。
+在手机上继续对话：在电脑运行 `ud mobile`，用安卓手机浏览器打开终端打印的地址。模拟器或 USB 连接时，先执行 `adb reverse tcp:18765 tcp:18765`。详见[手机端](cli/README.md#手机端)。手机端已停止更新，保持现状，后续只维护电脑端 UD CLI。
 
 阅读原文后输入 `/web evidence`，查看[引用对应的网页和行号](pi-web/README.md#检索证据)。如需再操作本地文件，请另起一轮。
 
