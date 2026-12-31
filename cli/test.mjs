@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
   symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import pkg from "./package.json" with { type: "json" };
 import { applyModelContext, clearManagedBudget, endpointLimits } from "./lib/context.mjs";
@@ -12,6 +12,7 @@ import { createStreamJsonLineGuard } from "./lib/stdout-guard.mjs";
 import { createMobileServer } from "./lib/mobile.mjs";
 
 const entry = resolve(process.env.UD_TEST_ENTRY || join(import.meta.dirname, "ud.mjs"));
+const bundleRoot = dirname(entry);
 const node = process.env.UD_TEST_NODE || process.execPath;
 const scratch = mkdtempSync(join(tmpdir(), "ud smoke 中文 "));
 const env = {...process.env, UD_HOME: join(scratch,"profile"), PI_CODING_AGENT_DIR:join(scratch,"other"),
@@ -226,14 +227,14 @@ test("a staged update bundle never prepares the profile", () => {
     const staged = join(dir, ".stage-test", "bundle", "package");
     mkdirSync(join(staged, "lib"), {recursive: true});
     mkdirSync(join(staged, "assets", "extensions", "ultradimension"), {recursive: true});
-    copyFileSync(join(import.meta.dirname, "ud.mjs"), join(staged, "ud.mjs"));
-    copyFileSync(join(import.meta.dirname, "package.json"), join(staged, "package.json"));
-    for (const name of readdirSync(join(import.meta.dirname, "lib")))
-      copyFileSync(join(import.meta.dirname, "lib", name), join(staged, "lib", name));
+    copyFileSync(entry, join(staged, "ud.mjs"));
+    copyFileSync(join(bundleRoot, "package.json"), join(staged, "package.json"));
+    for (const name of readdirSync(join(bundleRoot, "lib")))
+      copyFileSync(join(bundleRoot, "lib", name), join(staged, "lib", name));
     for (const name of ["errors.mjs", "runtime.mjs"])
-      copyFileSync(join(import.meta.dirname, "assets", "extensions", "ultradimension", name),
+      copyFileSync(join(bundleRoot, "assets", "extensions", "ultradimension", name),
         join(staged, "assets", "extensions", "ultradimension", name));
-    symlinkSync(join(import.meta.dirname, "node_modules"), join(staged, "node_modules"),
+    symlinkSync(join(bundleRoot, "node_modules"), join(staged, "node_modules"),
       process.platform === "win32" ? "junction" : "dir");
     const home = join(dir, "home");
     const r = spawnSync(node, [join(staged, "ud.mjs"), "doctor"], {
