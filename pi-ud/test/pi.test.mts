@@ -162,7 +162,7 @@ async function runSteps(steps: string[], script: string[] = []) {
         await new Promise(r => setTimeout(r, 25));
       }
     };
-    let settledRuns = 0, stateResponses = 0, endlessKilled = false, endlessActive = false, goalActive = false;
+    let settledRuns = 0, stateResponses = 0, compactResponses = 0, endlessKilled = false, endlessActive = false, goalActive = false;
     // A /goal or /endless set or resume while idle kicks a run whose
     // continuations race the next RPC prompt: sent mid-run, that prompt is
     // rejected as already-streaming and lost. agent_end fires per turn
@@ -184,6 +184,12 @@ async function runSteps(steps: string[], script: string[] = []) {
       ? readFileSync(join(dir, "test.jsonl"), "utf8").split("\n").filter(Boolean).length : 0;
     for (const [index, step] of steps.entries()) {
       const base = traceCount();
+      if (step === "__compact__") {
+        child.stdin.write(JSON.stringify({ type: "compact" }) + "\n");
+        compactResponses++;
+        await waitFor(e => e.type === "response" && e.command === "compact", compactResponses, step);
+        continue;
+      }
       child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
       if (step.startsWith("/")) {
         if (kicksEndless(step)) {
@@ -694,6 +700,27 @@ test("Pi 压缩丢掉指定本地规格后把原文放回模型请求，无额�
   assert.match(JSON.stringify(requests[1].messages), /Verified read token 419/);
   assert.doesNotMatch(JSON.stringify(records), /Verified read token 419/);
   assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
+});
+test("第二次压缩时过长的上一份摘要先被缩短，不再触发输出上限失败", async () => {
+  const longSummary = "## Goal\n首份摘要完成。\n" + "s".repeat(40000);
+  const { requests, events } = await runSteps([
+    "OLDMARK-434 " + "x".repeat(120000),
+    "MIDMARK-434 " + "y".repeat(100000),
+    "保留最近的这一轮",
+    "__compact__",
+    "NEWOLD-434 " + "x".repeat(120000),
+    "NEWMID-434 " + "y".repeat(100000),
+    "保留最近的这一轮",
+    "__compact__",
+  ], ["首轮完成。", "第二轮完成。", "最近一轮完成。", longSummary,
+      "新首轮完成。", "新第二轮完成。", "最近一轮完成。", "## Goal\n第二份摘要。"]);
+  assert.equal(requests.length, 8);
+  const second = JSON.stringify(requests[7]);
+  assert.match(second, /context summarization assistant/);
+  assert.match(second, /NEWOLD-434/);
+  assert.match(second, /MIDMARK-434/);
+  assert.doesNotMatch(second, /s{2000,}/);
+  assert.doesNotMatch(JSON.stringify(events), /Auto-compaction failed/);
 });
 test("证据不足的结论标记为未核实，不误报权限错误或自动重试", () => {
   const { requests, events, records } = run("核对这台机器的配置", [], false, true, [

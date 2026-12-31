@@ -19,6 +19,10 @@ import {
   evaluationBudget,
   estimateRequestTokens,
   fitOutputTokens,
+  fitSummarizationRequest,
+  isSummarizationPayload,
+  fitPreviousSummary,
+  summarizationBudgetInstruction,
   isLoopback,
   taskFor,
   profiles,
@@ -1049,6 +1053,70 @@ test("摘要输出上限收紧到剩余窗口内，充裕与未知窗口不变",
   assert.equal(fitOutputTokens(inConfig, 256000).config.generationConfig.maxOutputTokens, 6911);
   const huge = { max_tokens: 8192, messages: [{ content: "x".repeat(256000 * 4 + 4000) }] };
   assert.equal(fitOutputTokens(huge, 256000).max_tokens, 256);
+});
+test("摘要请求按可用额度注入长度上限并去掉推理占用", () => {
+  const openai = { max_tokens: 8192, reasoning_effort: "xhigh", messages: [
+    { role: "system", content: "You are a context summarization assistant. Only output the structured summary." },
+    { role: "user", content: "<conversation>旧对话</conversation>\n\nPRESERVE all existing information from the previous summary" },
+  ] };
+  const shaped = fitSummarizationRequest(openai, 256000);
+  assert.notEqual(shaped, openai);
+  assert.equal(shaped.reasoning_effort, undefined);
+  assert.match(shaped.messages[1].content, /at most 6144 tokens/);
+  assert.match(shaped.messages[1].content, /Compress the previous summary/);
+  assert.equal(openai.messages[1].content.includes("UD output budget"), false);
+  assert.equal(isSummarizationPayload(openai), true);
+  // Anthropic shape: system field, disabled-by-removal thinking, block text.
+  const anthropic = { system: "You are a context summarization assistant.", thinking: { type: "enabled", budget_tokens: 64000 },
+    max_tokens: 8192, messages: [{ role: "user", content: [{ type: "text", text: "<conversation>x</conversation>" }] }] };
+  const a = fitSummarizationRequest(anthropic, undefined);
+  assert.equal(a.thinking, undefined);
+  assert.match(a.messages[0].content[0].text, /at most 6144 tokens/);
+  // Google shape: systemInstruction and generationConfig thinking budget.
+  const google = { systemInstruction: { parts: [{ text: "You are a context summarization assistant." }] },
+    generationConfig: { maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 32000 } },
+    contents: [{ role: "user", parts: [{ text: "<conversation>x</conversation>" }] }] };
+  const g = fitSummarizationRequest(google, 256000);
+  assert.equal(g.generationConfig.thinkingConfig.thinkingBudget, 0);
+  assert.match(g.contents[0].parts[0].text, /at most 6144 tokens/);
+  // Near a full window the budget follows the same remaining-space cap as
+  // fitOutputTokens instead of the payload's own limit.
+  const tightPayload = { max_tokens: 8192, messages: [
+    { role: "system", content: "You are a context summarization assistant." },
+    { role: "user", content: "x".repeat(991236) },
+  ] };
+  const margin = Math.max(512, Math.floor(256000 * 0.005));
+  const expected = Math.max(256, Math.floor(Math.min(256000 - estimateRequestTokens(tightPayload) - margin, 8192) * 0.75));
+  const tight = fitSummarizationRequest(tightPayload, 256000);
+  assert.match(tight.messages[1].content, new RegExp("at most " + expected + " tokens"));
+  assert.ok(expected < 6144);
+  // Ordinary requests pass through untouched, reasoning included.
+  const ordinary = { max_tokens: 8192, reasoning_effort: "xhigh", messages: [{ role: "user", content: "继续处理" }] };
+  assert.equal(fitSummarizationRequest(ordinary, 256000), ordinary);
+  assert.equal(isSummarizationPayload(ordinary), false);
+  assert.equal(isSummarizationPayload(null), false);
+  assert.equal(isSummarizationPayload("context summarization assistant"), false);
+});
+test("过长的上一份摘要按章节确定性缩短，短摘要原样保留", () => {
+  assert.match(summarizationBudgetInstruction(1000, 8192, 256000), /at most 6144 tokens/);
+  assert.match(summarizationBudgetInstruction(247809, 8192, 256000), /at most 5183 tokens/);
+  assert.equal(fitPreviousSummary("## Goal\n短", 512), "## Goal\n短");
+  const bullets = (label: string, ch: string) =>
+    Array.from({ length: 60 }, (_, i) => "- " + label + " " + i + " " + ch.repeat(200));
+  const long = ["## Goal", "目标甲", ...bullets("旧进展甲", "a"),
+    "## Critical Context", "- file-a.ts", ...bullets("上下文甲", "b")].join("\n");
+  const fitted = fitPreviousSummary(long, 512);
+  assert.ok(Math.ceil(fitted.length / 4) <= 512, "fitted summary must fit the token budget: " + fitted.length);
+  assert.match(fitted, /## Goal/);
+  assert.match(fitted, /目标甲/);
+  assert.match(fitted, /旧进展甲 0/);
+  assert.match(fitted, /## Critical Context/);
+  assert.match(fitted, /file-a\.ts/);
+  assert.match(fitted, /上下文甲 0/);
+  const single = fitPreviousSummary("## Goal\n" + "s".repeat(40000), 512);
+  assert.ok(single.length <= 2048);
+  assert.match(single, /## Goal/);
+  assert.doesNotMatch(single, /s{2000,}/);
 });
 test("索要材料、权限受限和示例允许同时命中", () => {
   assert.deepEqual(textSignals("无法直接访问资料。请提供文本。以下仅作示例。"), {

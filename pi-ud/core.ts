@@ -141,7 +141,7 @@ function installedRevision(): string {
       dir = parent;
     }
   } catch { /* Fall through to the bundled fallback. */ }
-  return "4.3.4";
+  return "4.3.5";
 }
 export const revision = installedRevision();
 export function identityPrompt(tools: readonly string[]): string {
@@ -276,6 +276,213 @@ export function fitOutputTokens<T>(payload: T, contextWindow?: number): T {
     }
   }
   return changed ? result as T : payload;
+}
+
+// Pi discards a compaction summary that stops at the output cap
+// (stopReason "length"), and the update prompt tells the model to preserve
+// the previous summary verbatim, so a long session's summary ratchets past
+// the cap and every later compaction fails the same way. Reasoning spends
+// the same budget before any summary text exists. Shape summarization
+// requests before they leave: drop reasoning, and put a hard token budget
+// (three quarters of the effective output cap) on the last user text so the
+// model compresses instead of reproducing. Only ever lowers reasoning;
+// unknown windows fall back to the payload's own output limit. Note Pi's
+// compaction path calls agent.streamFunction directly without onPayload,
+// so in practice the session_before_compact handler shortening the previous
+// summary (fitPreviousSummary) is what reaches compaction requests; this
+// shaping covers any path where the provider-request hook does run.
+export function summarizationBudgetInstruction(estimatedTokens: number, outputLimit: number | undefined,
+    contextWindow?: number): string {
+  let cap = outputLimit && Number.isFinite(outputLimit) && outputLimit > 0 ? Math.floor(outputLimit) : 8192;
+  if (Number.isSafeInteger(contextWindow) && contextWindow! > 0) {
+    const margin = Math.max(512, Math.floor(contextWindow! * 0.005));
+    cap = Math.min(cap, Math.max(256, contextWindow! - Math.max(0, Math.floor(estimatedTokens)) - margin));
+  }
+  const budget = Math.max(256, Math.floor(cap * 0.75));
+  return "UD output budget (overrides any preserve-verbatim instruction above): " +
+    `write at most ${budget} tokens in total. Compress the previous summary instead of copying it word for word. ` +
+    "Use terse fragments; keep goals, constraints, current progress, decisions, next steps, and critical exact " +
+    "paths, names and errors; drop completed or superseded detail.";
+}
+
+// Deterministically shorten a previous compaction summary to a token budget
+// while keeping every section heading, each section's first content line,
+// and a proportional share of the remaining lines. Used at compaction time
+// so the update prompt's preserve-verbatim rule cannot ratchet the summary
+// past the model's output cap; the model then has room to add new material.
+export function fitPreviousSummary(summary: string, maxTokens: number): string {
+  const limit = Math.max(256, Math.floor(maxTokens));
+  const maxChars = limit * 4;
+  const text = summary.trim();
+  if (Math.ceil(text.length / 4) <= limit) return summary;
+  const capped = (line: string) => line.length > 1000 ? line.slice(0, 1000) + "…" : line;
+  const heading = (line: string) => /^#{1,6}\s/.test(line);
+  type Row = { line: string; index: number };
+  const sections: Row[][] = [[]];
+  text.split("\n").forEach((line, index) => {
+    if (heading(line) && sections.at(-1)!.length > 0) sections.push([]);
+    sections.at(-1)!.push({ line: capped(line), index });
+  });
+  const totalChars = sections.flat().reduce((sum, row) => sum + row.line.length + 1, 0);
+  const selected = new Set<number>();
+  let mandatoryChars = 0;
+  const quotas = sections.map((rows) => {
+    let used = 0, first = true;
+    for (const row of rows) {
+      const mandatory = heading(row.line) || (first && row.line.trim().length > 0);
+      if (mandatory) { selected.add(row.index); used += row.line.length + 1; first = false; }
+    }
+    mandatoryChars += used;
+    const sectionChars = rows.reduce((sum, row) => sum + row.line.length + 1, 0);
+    return { used, quota: 0, sectionChars };
+  });
+  const remaining = Math.max(0, maxChars - mandatoryChars);
+  sections.forEach((rows, i) => {
+    quotas[i].quota = totalChars > 0 ? remaining * quotas[i].sectionChars / totalChars : 0;
+    for (const row of rows) {
+      if (selected.has(row.index)) continue;
+      const cost = row.line.length + 1;
+      if (quotas[i].used + cost > quotas[i].used + quotas[i].quota) break;
+      if (mandatoryChars + quotas[i].used + cost > maxChars) break;
+      selected.add(row.index);
+      quotas[i].used += cost;
+    }
+  });
+  const ordered = sections.flat()
+    .filter((row) => selected.has(row.index))
+    .sort((a, b) => a.index - b.index)
+    .map((row) => row.line)
+    .join("\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+  return ordered.length > maxChars ? ordered.slice(0, maxChars) : ordered;
+}
+const SUMMARIZATION_SYSTEM_MARKER = "context summarization assistant";
+function systemTexts(payload: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const push = (value: unknown): void => {
+    if (typeof value === "string") out.push(value);
+    else if (Array.isArray(value)) value.forEach(push);
+    else if (value && typeof value === "object") Object.values(value).forEach(push);
+  };
+  for (const key of ["system", "systemPrompt", "systemInstruction", "instructions"])
+    if (key in payload) push(payload[key]);
+  for (const key of ["messages", "contents", "input"]) {
+    const list = payload[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      if (record.role === "system" || record.role === "developer") {
+        push(record.content);
+        push(record.parts);
+        push(record.text);
+      }
+    }
+  }
+  return out;
+}
+export function isSummarizationPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  return systemTexts(payload as Record<string, unknown>)
+    .some((text) => text.includes(SUMMARIZATION_SYSTEM_MARKER));
+}
+const OUTPUT_FIELDS: string[][] = [
+  ["max_tokens", "max_completion_tokens", "max_output_tokens"],
+  ["max_tokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens"],
+];
+function outputLimits(payload: Record<string, unknown>): number[] {
+  const found: number[] = [];
+  const containers = [payload];
+  for (const path of [["config"], ["generationConfig"], ["config", "generationConfig"]]) {
+    let node: unknown = payload;
+    for (const part of path)
+      node = node && typeof node === "object" ? (node as Record<string, unknown>)[part] : undefined;
+    if (node && typeof node === "object") containers.push(node as Record<string, unknown>);
+  }
+  containers.forEach((node, index) => {
+    for (const field of OUTPUT_FIELDS[index ? 1 : 0]) {
+      const value = node[field];
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) found.push(value);
+    }
+  });
+  return found;
+}
+function appendSummarizationBudget(root: Record<string, unknown>, instruction: string): boolean {
+  const tryItem = (item: unknown, listKey: string): boolean => {
+    if (!item || typeof item !== "object") return false;
+    const record = item as Record<string, unknown>;
+    if (typeof record.content === "string") {
+      record.content += instruction;
+      return true;
+    }
+    if (Array.isArray(record.content)) {
+      for (let i = record.content.length - 1; i >= 0; i--) {
+        const block = record.content[i] as Record<string, unknown> | undefined;
+        if (block && typeof block === "object" && typeof block.text === "string") {
+          block.text += instruction;
+          return true;
+        }
+      }
+      record.content.push({ type: listKey === "input" ? "input_text" : "text", text: instruction });
+      return true;
+    }
+    if (Array.isArray(record.parts)) {
+      for (let i = record.parts.length - 1; i >= 0; i--) {
+        const part = record.parts[i] as Record<string, unknown> | undefined;
+        if (part && typeof part === "object" && typeof part.text === "string") {
+          part.text += instruction;
+          return true;
+        }
+      }
+      record.parts.push({ text: instruction });
+      return true;
+    }
+    if (typeof record.text === "string") {
+      record.text += instruction;
+      return true;
+    }
+    return false;
+  };
+  for (const listKey of ["messages", "contents", "input"]) {
+    const list = root[listKey];
+    if (!Array.isArray(list) || !list.length) continue;
+    for (const wanted of ["user", undefined]) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i] as Record<string, unknown> | null;
+        if (!item || typeof item !== "object") continue;
+        if (wanted ? item.role === wanted : item.role === undefined) {
+          if (tryItem(item, listKey)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+export function fitSummarizationRequest<T>(payload: T, contextWindow?: number): T {
+  if (!isSummarizationPayload(payload)) return payload;
+  const source = payload as Record<string, unknown>;
+  const limits = outputLimits(source);
+  const instruction = "\n\n" + summarizationBudgetInstruction(
+    estimateRequestTokens(payload), limits.length ? Math.min(...limits) : undefined, contextWindow);
+  const clone = structuredClone(source) as Record<string, unknown>;
+  const stripReasoning = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    delete record.reasoning_effort;
+    delete record.reasoning;
+    delete record.thinking;
+    const thinkingConfig = record.thinkingConfig;
+    if (thinkingConfig && typeof thinkingConfig === "object")
+      (thinkingConfig as Record<string, unknown>).thinkingBudget = 0;
+  };
+  stripReasoning(clone);
+  stripReasoning(clone.config);
+  stripReasoning(clone.generationConfig);
+  if (clone.config && typeof clone.config === "object")
+    stripReasoning((clone.config as Record<string, unknown>).generationConfig);
+  appendSummarizationBudget(clone, instruction);
+  return clone as T;
 }
 
 export const profiles = {

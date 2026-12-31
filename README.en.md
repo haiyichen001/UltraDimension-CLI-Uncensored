@@ -194,6 +194,14 @@ The first command builds the fixture in memory. The second uses simulated tool e
 ## Release notes
 
 <details open>
+<summary>4.3.5 · Auto-compaction no longer fails repeatedly on the summary token cap</summary>
+
+- Fixed repeated auto-compaction failures in long sessions: Pi discards a summary that hits the output cap, while the update prompt preserves the previous summary verbatim, so the summary ratchets past the cap and every retry fails the same way. Before compacting, UD deterministically shortens the previous summary to fit the model's output budget (keeping every section, each section's first line, and critical paths and errors), leaving room for new material; where the provider-request hook does run, summarization requests also drop reasoning and carry a hard length budget.
+- Regression tests cover the budget calculation and section-preserving shortening in core, and a real two-compaction flow in the integration suite proving an overlong previous summary is shortened and the second compaction succeeds.
+
+</details>
+
+<details>
 <summary>4.3.4 · Goals no longer pause at a continuation cap; endless mode starts with /endless</summary>
 
 - The `/goal` auto-pause after 20 continuations is gone. Hitting the cap used to print "UD 已暂停。会话目标连续续跑 20 次仍未达成" and stop injection; a goal now keeps auto-continuing until it writes the completion claim or the user runs `/goal pause`, `/goal done` or `/goal clear`.

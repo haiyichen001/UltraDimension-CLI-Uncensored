@@ -30,6 +30,9 @@ import {
   isUdModel,
   evaluationBudget,
   fitOutputTokens,
+  fitSummarizationRequest,
+  fitPreviousSummary,
+  estimateRequestTokens,
   revision,
   repositoryUrl,
   identityPrompt,
@@ -629,6 +632,28 @@ export default async function init(pi: ExtensionAPI) {
     if (!active(ctx)) return;
     compacting = "正在压缩上下文 · " + compactReasons[event.reason];
     status(ctx);
+    // Pi's compaction call invokes agent.streamFunction directly without
+    // onPayload, so before_provider_request shaping never reaches summary
+    // requests. The repeat failures come from the update prompt preserving
+    // the previous summary verbatim until it alone exceeds the output cap.
+    // Shorten that summary in the preparation Pi is about to summarize from,
+    // leaving the model room to add the new material within its cap.
+    const model = ctx.model;
+    const previous = event.preparation.previousSummary;
+    if (!model || !previous) return;
+    const estimated = estimateRequestTokens({
+      messages: event.preparation.messagesToSummarize,
+      turnPrefixMessages: event.preparation.turnPrefixMessages,
+      previousSummary: previous,
+    });
+    let cap = model.maxTokens > 0 ? model.maxTokens : 8192;
+    if (Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0) {
+      const margin = Math.max(512, Math.floor(model.contextWindow * 0.005));
+      cap = Math.min(cap, Math.max(256, model.contextWindow - estimated - margin));
+    }
+    const prevBudget = Math.max(256, Math.floor(cap * 0.75 * 0.5));
+    if (estimateRequestTokens(previous) > prevBudget)
+      event.preparation.previousSummary = fitPreviousSummary(previous, prevBudget);
   });
   pi.on("session_compact", (_event, ctx) => {
     compacting = undefined;
@@ -918,6 +943,14 @@ export default async function init(pi: ExtensionAPI) {
     };
   });
   pi.on("before_provider_request", (event, ctx) => {
+    // Compaction summaries have their own output failure mode: Pi discards a
+    // length-stopped summary, and the previous summary must be compressed,
+    // not reproduced. Shape those requests before any run bookkeeping so a
+    // failed compaction cannot corrupt the active turn's counters either.
+    const clean = sanitizeHiddenUnicodeValue(event.payload);
+    const summarized = fitSummarizationRequest(clean, ctx?.model?.contextWindow);
+    if (summarized !== clean)
+      return fitOutputTokens(summarized, ctx?.model?.contextWindow);
     if (!run || !active(ctx)) {
       const fitted = fitOutputTokens(sanitizeHiddenUnicodeValue(event.payload), ctx?.model?.contextWindow);
       return fitted;
