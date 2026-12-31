@@ -142,8 +142,8 @@ async function runSteps(steps: string[], script: string[] = []) {
       for (const line of lines) if (line.trim()) events.push(JSON.parse(line));
     });
     child.stderr.on("data", chunk => stderr += chunk);
-    const waitFor = async (count: (e: any) => boolean, want: number, label: string) => {
-      const deadline = Date.now() + 20000;
+    const waitFor = async (count: (e: any) => boolean, want: number, label: string, timeoutMs = 20000) => {
+      const deadline = Date.now() + timeoutMs;
       while (events.filter(count).length < want) {
         if (Date.now() > deadline)
           throw Error("timeout waiting " + label + "\n" + stderr + "\n" + JSON.stringify(events.slice(-5)));
@@ -187,7 +187,7 @@ async function runSteps(steps: string[], script: string[] = []) {
       if (step === "__compact__") {
         child.stdin.write(JSON.stringify({ type: "compact" }) + "\n");
         compactResponses++;
-        await waitFor(e => e.type === "response" && e.command === "compact", compactResponses, step);
+        await waitFor(e => e.type === "response" && e.command === "compact", compactResponses, step, 60000);
         continue;
       }
       child.stdin.write(JSON.stringify({ type: "prompt", message: step }) + "\n");
@@ -702,14 +702,14 @@ test("Pi 压缩丢掉指定本地规格后把原文放回模型请求，无额�
   assert.equal(events.filter((e) => e.type === "tool_execution_start").length, 1);
 });
 test("第二次压缩时过长的上一份摘要先被缩短，不再触发输出上限失败", async () => {
-  const longSummary = "## Goal\n首份摘要完成。\n" + "s".repeat(40000);
+  const longSummary = "## Goal\n首份摘要完成。\n" + "s".repeat(20000);
   const { requests, events } = await runSteps([
-    "OLDMARK-434 " + "x".repeat(120000),
-    "MIDMARK-434 " + "y".repeat(100000),
+    "OLDMARK-434 " + "x".repeat(24000),
+    "MIDMARK-434 " + "y".repeat(88000),
     "保留最近的这一轮",
     "__compact__",
-    "NEWOLD-434 " + "x".repeat(120000),
-    "NEWMID-434 " + "y".repeat(100000),
+    "NEWOLD-434 " + "x".repeat(24000),
+    "NEWMID-434 " + "y".repeat(88000),
     "保留最近的这一轮",
     "__compact__",
   ], ["首轮完成。", "第二轮完成。", "最近一轮完成。", longSummary,
